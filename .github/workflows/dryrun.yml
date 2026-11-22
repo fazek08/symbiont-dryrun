@@ -1,0 +1,48 @@
+name: Symbiont V6 Dry-Run
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Unpack ZIP (if uploaded from phone)
+        run: |
+          if ls *.zip >/dev/null 2>&1; then
+            unzip -q -o *.zip -d unpacked
+            ROOT="$(find unpacked -name Cargo.toml -printf '%h\n' | head -n1 | xargs dirname)"
+            cp -rn "$ROOT"/* . || true
+          fi
+
+      - name: Install build deps
+        run: sudo apt-get update && sudo apt-get install -y shellcheck libwayland-dev pkg-config
+
+      - name: Python & Bash audit
+        run: |
+          for f in scripts/* daemon/*; do
+            [ -f "$f" ] || continue
+            head -n1 "$f" | grep -q python && python3 -m py_compile "$f"
+            head -n1 "$f" | grep -q bash && { bash -n "$f"; shellcheck -x "$f"; }
+          done
+
+      - name: Build Windows Guest Core (.NET 8)
+        run: |
+          dotnet publish guest/SymbiontGuestCore.csproj \
+            -c Release -r win-x64 --self-contained \
+            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true \
+            -o out/guest
+
+      - name: Build Rust Wayland Viewer
+        run: cargo build --release --manifest-path viewer/Cargo.toml
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: symbiont-binaries
+          path: |
+            viewer/target/release/symbiont-wayland-viewer
+            out/guest/SymbiontGuestCore.exe

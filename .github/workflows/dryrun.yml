@@ -16,7 +16,12 @@ jobs:
             unzip -q -o *.zip -d unpacked
             ROOT="$(find unpacked -name Cargo.toml -printf '%h\n' | head -n1 | xargs dirname)"
             cp -rn "$ROOT"/* . || true
+            KEEP="$(ls -S guest/*.cs | head -n1)"
+            find guest -maxdepth 1 -name '*.cs' ! -path "$KEEP" -delete
+            [ "$KEEP" = "guest/SymbiontGuestCore.cs" ] || mv "$KEEP" guest/SymbiontGuestCore.cs
           fi
+
+        
 
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y shellcheck libwayland-dev pkg-config

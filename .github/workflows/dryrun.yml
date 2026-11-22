@@ -27,7 +27,7 @@ jobs:
         
 
       - name: Install build deps
-        run: sudo apt-get update && sudo apt-get install -y shellcheck libwayland-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y shellcheck libwayland-dev libxkbcommon-dev pkg-config
 
       - name: Python & Bash audit
         run: |

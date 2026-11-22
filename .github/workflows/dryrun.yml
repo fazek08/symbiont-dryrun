@@ -60,6 +60,62 @@ jobs:
               m = re.search(r'(?s)(wl_data_device::Event::.*?\n)(        \})', s)
               if m and "_ => {}," not in m.group(1):
                   s = s[:m.start(2)] + "            _ => {},\n" + s[m.start(2):]
+
+              if "let (msg_bytes, mut recv_fds)" not in s:
+                  s = s.replace("msg.bytes", "msg_bytes")
+                  s = re.sub(
+                      r'let mut fds = Vec::new\(\);\s*if let Ok\(cmsgs\) = msg\.cmsgs\(\) \{.*?\n\s{16}\}',
+                      'let fds = recv_fds;',
+                      s,
+                      flags=re.S,
+                      count=1,
+                  )
+                  s = re.sub(
+                      r'let mut cursor_fd = None;\s*if let Ok\(cmsgs\) = msg\.cmsgs\(\) \{.*?\n\s{16}\}\s*let fd = cursor_fd\?;',
+                      'let fd = recv_fds.drain(..).next()?;',
+                      s,
+                      flags=re.S,
+                      count=1,
+                  )
+                  s = re.sub(
+                      r'let mut iov = \[IoSliceMut::new\(&mut buf\)\];\s*'
+                      r'let mut cmsg = nix::cmsg_space!\(\[RawFd; 16\]\);\s*'
+                      r'let msg = match recvmsg::<\(\)>\(raw_fd, &mut iov, Some\(&mut cmsg\), MsgFlags::MSG_CMSG_CLOEXEC\) \{\s*'
+                      r'Ok\(m\) => m,\s*'
+                      r'Err\(nix::errno::Errno::EAGAIN\) => return None,\s*'
+                      r'Err\(_\) => \{\s*'
+                      r'self\.frame_fd = None;\s*'
+                      r'self\.frame_source_registered = false;\s*'
+                      r'return None;\s*'
+                      r'\}\s*'
+                      r'\};',
+                      '''let (msg_bytes, mut recv_fds) = {
+            let mut iov = [IoSliceMut::new(&mut buf)];
+            let mut cmsg = nix::cmsg_space!([RawFd; 16]);
+            let msg = match recvmsg::<()>(raw_fd, &mut iov, Some(&mut cmsg), MsgFlags::MSG_CMSG_CLOEXEC) {
+                Ok(m) => m,
+                Err(nix::errno::Errno::EAGAIN) => return None,
+                Err(_) => {
+                    self.frame_fd = None;
+                    self.frame_source_registered = false;
+                    return None;
+                }
+            };
+            let mut fds = Vec::new();
+            if let Ok(cmsgs) = msg.cmsgs() {
+                for cmsg in cmsgs {
+                    if let ControlMessageOwned::ScmRights(raw_fds) = cmsg {
+                        for fd in raw_fds {
+                            fds.push(unsafe { OwnedFd::from_raw_fd(fd) });
+                        }
+                    }
+                }
+            }
+            (msg.bytes, fds)
+        };''',
+                      s,
+                      count=1,
+                  )
               open(rs_path, "w").write(s)
           PY
 

@@ -154,3 +154,4 @@ jobs:
           path: |
             viewer/target/release/symbiont-wayland-viewer
             out/guest/SymbiontGuestCore.exe
+            viewer/src/main.rs

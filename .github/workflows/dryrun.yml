@@ -19,6 +19,8 @@ jobs:
             KEEP="$(ls -S guest/*.cs | head -n1)"
             find guest -maxdepth 1 -name '*.cs' ! -path "$KEEP" -delete
             [ "$KEEP" = "guest/SymbiontGuestCore.cs" ] || mv "$KEEP" guest/SymbiontGuestCore.cs
+                        sed -i 's/class ClipboardMessageWindow : NativeWindow/class ClipboardMessageWindow : NativeWindow, IDisposable/; s/NativeMethods.AddClipboardFormatListener(Handle);/NativeMethods.AddClipboardFormatListener(Handle); } public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle();/' guest/SymbiontGuestCore.cs
+                        
           fi
 
         

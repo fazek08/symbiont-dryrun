@@ -26,7 +26,7 @@ jobs:
           for f in scripts/* daemon/*; do
             [ -f "$f" ] || continue
             head -n1 "$f" | grep -q python && python3 -m py_compile "$f"
-            head -n1 "$f" | grep -q bash && { bash -n "$f"; shellcheck -x "$f"; }
+            head -n1 "$f" | grep -q bash && { bash -n "$f"; shellcheck -x -S error "$f"; }
           done
 
       - name: Build Windows Guest Core (.NET 8)

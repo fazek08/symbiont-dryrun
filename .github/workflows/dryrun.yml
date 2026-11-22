@@ -47,17 +47,19 @@ jobs:
 
           rs_path = "viewer/src/main.rs"
           if os.path.exists(rs_path):
-              lines = open(rs_path).readlines()
-              if len(lines) > 1164 and lines[1163].strip() == "}," and "_ => {}" not in lines[1164]:
-                  lines.insert(1164, "            _ => {},\n")
-              s = "".join(lines)
+              s = open(rs_path).read()
               if "use smithay_client_toolkit::shell::WaylandSurface;" not in s:
                   s = "use smithay_client_toolkit::shell::WaylandSurface;\n" + s
               s = s.replace("ShmState", "Shm")
+              s = s.replace("registry_handlers![OutputState, SeatState, Shm];", "registry_handlers![OutputState, SeatState];")
               s = s.replace("smithay_client_toolkit::registry::registry_queue_init", "wayland_client::globals::registry_queue_init")
               s = s.replace("Primaries::Bt709", "Primaries::Srgb")
+              s = s.replace("dw.window.wl_surface().frame(&self.qh, ());", "dw.window.wl_surface().frame(&self.qh, dw.window.wl_surface().clone());")
               s = re.sub(r'(?m)^[^\n]*fn surface_(?:enter|leave)\([^\n]*\n', '', s)
               s = re.sub(r'(_:\s*Modifiers,\s*\n)\s*_:\s*u32,\s*\n', r'\1', s)
+              m = re.search(r'(?s)(wl_data_device::Event::.*?\n)(        \})', s)
+              if m and "_ => {}," not in m.group(1):
+                  s = s[:m.start(2)] + "            _ => {},\n" + s[m.start(2):]
               open(rs_path, "w").write(s)
           PY
 

@@ -77,6 +77,32 @@ jobs:
                       flags=re.S,
                       count=1,
                   )
+                  repl = (
+                      "let (msg_bytes, mut recv_fds) = {\n"
+                      "            let mut iov = [IoSliceMut::new(&mut buf)];\n"
+                      "            let mut cmsg = nix::cmsg_space!([RawFd; 16]);\n"
+                      "            let msg = match recvmsg::<()>(raw_fd, &mut iov, Some(&mut cmsg), MsgFlags::MSG_CMSG_CLOEXEC) {\n"
+                      "                Ok(m) => m,\n"
+                      "                Err(nix::errno::Errno::EAGAIN) => return None,\n"
+                      "                Err(_) => {\n"
+                      "                    self.frame_fd = None;\n"
+                      "                    self.frame_source_registered = false;\n"
+                      "                    return None;\n"
+                      "                }\n"
+                      "            };\n"
+                      "            let mut fds = Vec::new();\n"
+                      "            if let Ok(cmsgs) = msg.cmsgs() {\n"
+                      "                for cmsg in cmsgs {\n"
+                      "                    if let ControlMessageOwned::ScmRights(raw_fds) = cmsg {\n"
+                      "                        for fd in raw_fds {\n"
+                      "                            fds.push(unsafe { OwnedFd::from_raw_fd(fd) });\n"
+                      "                        }\n"
+                      "                    }\n"
+                      "                }\n"
+                      "            }\n"
+                      "            (msg.bytes, fds)\n"
+                      "        };"
+                  )
                   s = re.sub(
                       r'let mut iov = \[IoSliceMut::new\(&mut buf\)\];\s*'
                       r'let mut cmsg = nix::cmsg_space!\(\[RawFd; 16\]\);\s*'
@@ -89,30 +115,7 @@ jobs:
                       r'return None;\s*'
                       r'\}\s*'
                       r'\};',
-                      '''let (msg_bytes, mut recv_fds) = {
-            let mut iov = [IoSliceMut::new(&mut buf)];
-            let mut cmsg = nix::cmsg_space!([RawFd; 16]);
-            let msg = match recvmsg::<()>(raw_fd, &mut iov, Some(&mut cmsg), MsgFlags::MSG_CMSG_CLOEXEC) {
-                Ok(m) => m,
-                Err(nix::errno::Errno::EAGAIN) => return None,
-                Err(_) => {
-                    self.frame_fd = None;
-                    self.frame_source_registered = false;
-                    return None;
-                }
-            };
-            let mut fds = Vec::new();
-            if let Ok(cmsgs) = msg.cmsgs() {
-                for cmsg in cmsgs {
-                    if let ControlMessageOwned::ScmRights(raw_fds) = cmsg {
-                        for fd in raw_fds {
-                            fds.push(unsafe { OwnedFd::from_raw_fd(fd) });
-                        }
-                    }
-                }
-            }
-            (msg.bytes, fds)
-        };''',
+                      repl,
                       s,
                       count=1,
                   )

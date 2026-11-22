@@ -10,7 +10,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Unpack ZIP (if uploaded from phone)
+      - name: Unpack ZIP & apply patches
         run: |
           if ls *.zip >/dev/null 2>&1; then
             unzip -q -o *.zip -d unpacked
@@ -19,34 +19,54 @@ jobs:
             KEEP="$(ls -S guest/*.cs | head -n1)"
             find guest -maxdepth 1 -name '*.cs' ! -path "$KEEP" -delete
             [ "$KEEP" = "guest/SymbiontGuestCore.cs" ] || mv "$KEEP" guest/SymbiontGuestCore.cs
-                        sed -i 's/class ClipboardMessageWindow : NativeWindow/class ClipboardMessageWindow : NativeWindow, IDisposable/; s/NativeMethods.AddClipboardFormatListener(Handle);/NativeMethods.AddClipboardFormatListener(Handle); } public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle();/' guest/SymbiontGuestCore.cs
-                      sed -i 's/"unistd", //g; s/, "unistd"//g; s/smithay-client-toolkit = .*/smithay-client-toolkit = "0.18"/' viewer/Cargo.toml
           fi
-            python3 - <<'PY'
-            import re
-            p = "viewer/src/main.rs"
-            lines = open(p).readlines()
-            if lines[1163].strip() == "},":
-                lines.insert(1164, "            _ => {},\n")
-            s = "".join(lines)
-            s = "use smithay_client_toolkit::shell::WaylandSurface;\n" + s
-            s = s.replace("ShmState", "Shm")
-            s = s.replace("smithay_client_toolkit::registry::registry_queue_init", "wayland_client::globals::registry_queue_init")
-            s = s.replace("Primaries::Bt709", "Primaries::Srgb")
-            s = re.sub(r'(?m)^[^\n]*fn surface_(?:enter|leave)\([^\n]*\n', '', s)
-            s = re.sub(r'(_:\s*Modifiers,\s*\n)\s*_:\s*u32,\s*\n', r'\1', s)
-            open(p, "w").write(s)
-            PY
 
-        
+          python3 - <<'PY'
+          import os, re
+
+          cs_path = "guest/SymbiontGuestCore.cs"
+          if os.path.exists(cs_path):
+              cs = open(cs_path).read()
+              if "class ClipboardMessageWindow : NativeWindow\n" in cs or "class ClipboardMessageWindow : NativeWindow\r\n" in cs:
+                  cs = cs.replace(
+                      "class ClipboardMessageWindow : NativeWindow",
+                      "class ClipboardMessageWindow : NativeWindow, IDisposable",
+                  )
+                  cs = cs.replace(
+                      "NativeMethods.AddClipboardFormatListener(Handle);",
+                      "NativeMethods.AddClipboardFormatListener(Handle); }\n            public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle();",
+                  )
+                  open(cs_path, "w").write(cs)
+
+          toml_path = "viewer/Cargo.toml"
+          if os.path.exists(toml_path):
+              t = open(toml_path).read()
+              t = t.replace('"unistd", ', '').replace(', "unistd"', '')
+              t = re.sub(r'smithay-client-toolkit\s*=\s*.*', 'smithay-client-toolkit = "0.18"', t)
+              open(toml_path, "w").write(t)
+
+          rs_path = "viewer/src/main.rs"
+          if os.path.exists(rs_path):
+              lines = open(rs_path).readlines()
+              if len(lines) > 1164 and lines[1163].strip() == "}," and "_ => {}" not in lines[1164]:
+                  lines.insert(1164, "            _ => {},\n")
+              s = "".join(lines)
+              if "use smithay_client_toolkit::shell::WaylandSurface;" not in s:
+                  s = "use smithay_client_toolkit::shell::WaylandSurface;\n" + s
+              s = s.replace("ShmState", "Shm")
+              s = s.replace("smithay_client_toolkit::registry::registry_queue_init", "wayland_client::globals::registry_queue_init")
+              s = s.replace("Primaries::Bt709", "Primaries::Srgb")
+              s = re.sub(r'(?m)^[^\n]*fn surface_(?:enter|leave)\([^\n]*\n', '', s)
+              s = re.sub(r'(_:\s*Modifiers,\s*\n)\s*_:\s*u32,\s*\n', r'\1', s)
+              open(rs_path, "w").write(s)
+          PY
 
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y shellcheck libwayland-dev libxkbcommon-dev pkg-config
 
       - name: Python & Bash audit
         run: |
-          for f in scri 1 
-          pts/* daemon/*; do
+          for f in scripts/* daemon/*; do
             [ -f "$f" ] || continue
             if head -n1 "$f" | grep -q python; then
               python3 -m py_compile "$f"

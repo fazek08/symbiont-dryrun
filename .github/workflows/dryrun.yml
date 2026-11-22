@@ -21,6 +21,7 @@ jobs:
             [ "$KEEP" = "guest/SymbiontGuestCore.cs" ] || mv "$KEEP" guest/SymbiontGuestCore.cs
                         sed -i 's/class ClipboardMessageWindow : NativeWindow/class ClipboardMessageWindow : NativeWindow, IDisposable/; s/NativeMethods.AddClipboardFormatListener(Handle);/NativeMethods.AddClipboardFormatListener(Handle); } public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle();/' guest/SymbiontGuestCore.cs
                       sed -i 's/"unistd", //g; s/, "unistd"//g; s/smithay-client-toolkit = .*/smithay-client-toolkit = "0.18"/' viewer/Cargo.toml
+          fi
             python3 - <<'PY'
             import re
             p = "viewer/src/main.rs"
@@ -36,8 +37,6 @@ jobs:
             s = re.sub(r'(_:\s*Modifiers,\s*\n)\s*_:\s*u32,\s*\n', r'\1', s)
             open(p, "w").write(s)
             PY
-            
-          fi
 
         
 
@@ -46,7 +45,8 @@ jobs:
 
       - name: Python & Bash audit
         run: |
-          for f in scripts/* daemon/*; do
+          for f in scri 1 
+          pts/* daemon/*; do
             [ -f "$f" ] || continue
             if head -n1 "$f" | grep -q python; then
               python3 -m py_compile "$f"

@@ -1,4 +1,4 @@
-name: Symbiont V6 Dry-Run
+name: Symbiont V6 Dry-Run & Contract Audit
 on: [push, workflow_dispatch]
 
 jobs:
@@ -137,6 +137,178 @@ jobs:
             fi
           done
 
+      - name: PowerShell syntax & guest gotcha audit
+        run: |
+          pwsh -NoProfile -Command '
+            $files = Get-ChildItem -Path scripts,guest -Filter *.ps1 -ErrorAction SilentlyContinue
+            if (-not $files) { Write-Host "No .ps1 files found"; exit 0 }
+            $failed = $false
+            foreach ($f in $files) {
+              $tokens = $null; $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                $failed = $true
+                foreach ($e in $errors) { Write-Error "$($f.Name):$($e.Extent.StartLineNumber): $($e.Message)" }
+              } else {
+                Write-Host "OK PS1 syntax: $($f.FullName)"
+              }
+            }
+            $setup = $files | Where-Object { $_.Name -eq "guest-setup.ps1" } | Select-Object -First 1
+            if ($setup) {
+              $active = (Get-Content -Raw $setup.FullName) -replace "(?m)^\s*#.*$", ""
+              if ($active -notmatch "XORCURSORSUPPORTLEVEL") { Write-Warning "Missing XORCURSORSUPPORTLEVEL in guest-setup.ps1" }
+              if ($active -match "(?i)-o\s+DirectIO") { Write-Error "FORBIDDEN: -o DirectIO found in guest-setup.ps1"; $failed = $true }
+              if ($active -match "(?i)mklink.*Adobe Desktop Common") { Write-Error "FORBIDDEN: Adobe Desktop Common junction found (Error 1603 risk)"; $failed = $true }
+            }
+            if ($failed) { exit 1 }
+          '
+
+      - name: ABI, Protocol & Architecture Contract audit
+        run: |
+          python3 - <<'PY'
+          import ast, glob, importlib.util, os, re, sys
+
+          errors, warnings = [], []
+
+          def read(p):
+              return open(p, encoding="utf-8", errors="ignore").read() if os.path.exists(p) else ""
+
+          cs = read("guest/SymbiontGuestCore.cs")
+          rs = read("viewer/src/main.rs")
+          daemon = read("daemon/symbiont-host-daemon.py")
+          spawn = read("scripts/symbiont-spawn.sh")
+          boot = read("scripts/bootstrap.sh")
+          qemu = read("scripts/qemu-launch.py")
+
+          cs_sizes = {"byte": 1, "sbyte": 1, "ushort": 2, "short": 2, "uint": 4, "int": 4, "ulong": 8, "long": 8, "float": 4, "double": 8}
+          rs_sizes = {"u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "u64": 8, "i64": 8, "f32": 4, "f64": 8}
+
+          m_cs = re.search(r'struct\s+InputPacket\s*\{(.*?)\}', cs, re.S)
+          m_rs = re.search(r'struct\s+InputPacket\s*\{(.*?)\}', rs, re.S)
+          if m_cs and m_rs:
+              cs_body = re.sub(r'//.*', '', m_cs.group(1))
+              rs_body = re.sub(r'//.*', '', m_rs.group(1))
+              cs_fields = re.findall(r'public\s+(\w+)\s+(\w+)\s*;', cs_body)
+              rs_fields = re.findall(r'(?:pub\s+)?(\w+)\s*:\s*(\w+)\s*,?', rs_body)
+              cs_bytes = sum(cs_sizes.get(t, 0) for t, _ in cs_fields)
+              rs_bytes = sum(rs_sizes.get(t, 0) for _, t in rs_fields)
+              print(f"ABI InputPacket: C#={len(cs_fields)} fields/{cs_bytes}B, Rust={len(rs_fields)} fields/{rs_bytes}B")
+              if cs_bytes != rs_bytes or len(cs_fields) != len(rs_fields):
+                  errors.append(f"InputPacket ABI mismatch: C# ({len(cs_fields)}f, {cs_bytes}B) != Rust ({len(rs_fields)}f, {rs_bytes}B)")
+              if "Pack = 1" not in cs:
+                  errors.append("C# InputPacket missing Pack = 1")
+              if not re.search(r'#\[repr\(C\b', rs[:m_rs.start()][-120:]):
+                  warnings.append("Rust InputPacket missing #[repr(C)] / #[repr(C, packed)]")
+          else:
+              errors.append("InputPacket struct not found in C# or Rust")
+
+          for port, files in [("5001", {"C#": cs, "Rust": rs}), ("5002", {"C#": cs, "Daemon": daemon}), ("5003", {"C#": cs, "Daemon": daemon})]:
+              missing = [name for name, txt in files.items() if txt and port not in txt]
+              if missing:
+                  errors.append(f"VSOCK port {port} missing in: {', '.join(missing)}")
+              else:
+                  print(f"OK VSOCK port {port} matched across {', '.join(files.keys())}")
+
+          contracts = [
+              ("SPAWN_HEAD", [("C#", cs), ("Spawn/Daemon", spawn + daemon)]),
+              ("OPEN_HEAD", [("C#/Spawn", cs + spawn), ("Rust", rs)]),
+              ("CLOSE_HEAD", [("C#", cs), ("Rust/Daemon", rs + daemon)]),
+              ("SYNC_HEADS", [("C#", cs), ("Daemon/Rust", daemon + rs)]),
+              ("HOLLOW_TILE", [("C#", cs), ("Daemon", daemon)]),
+              ("PREPARE_S4", [("C#", cs), ("Daemon", daemon)]),
+              ("SLEEP_S3", [("C#", cs), ("Daemon", daemon)]),
+              ("HIBERNATE_NOW", [("C#", cs), ("Daemon", daemon)]),
+              ("CLIPBOARD_HOST", [("C#", cs), ("Daemon/Rust", daemon + rs)]),
+          ]
+          for cmd, sides in contracts:
+              missing = [name for name, txt in sides if txt and cmd not in txt]
+              if missing:
+                  errors.append(f"Protocol command '{cmd}' missing on side: {', '.join(missing)}")
+          print(f"OK checked {len(contracts)} control protocol commands")
+
+          if boot:
+              for ds in ("win_apps", "adobe_scratch", "creative_projects"):
+                  if ds in boot and "casesensitivity=insensitive" not in boot:
+                      errors.append(f"bootstrap.sh missing casesensitivity=insensitive for {ds}")
+          if qemu:
+              if "-no-shutdown" not in qemu:
+                  warnings.append("qemu-launch.py missing -no-shutdown")
+              if "hv-relaxed" not in qemu:
+                  warnings.append("qemu-launch.py missing Hyper-V enlightenments")
+          if rs and "FOURCC_XR24" not in rs:
+              warnings.append("viewer/src/main.rs missing FOURCC_XR24")
+
+          for pyf in sorted(glob.glob("scripts/*.py") + glob.glob("daemon/*.py")):
+              tree = ast.parse(read(pyf), filename=pyf)
+              for node in ast.walk(tree):
+                  mods = []
+                  if isinstance(node, ast.Import):
+                      mods = [a.name.split(".")[0] for a in node.names]
+                  elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                      mods = [node.module.split(".")[0]]
+                  for m in mods:
+                      if importlib.util.find_spec(m) is None:
+                          warnings.append(f"{pyf}: non-stdlib module '{m}'")
+              print(f"OK Python AST & imports audited: {pyf}")
+
+          for w in warnings:
+              print(f"::warning::{w}")
+          for e in errors:
+              print(f"::error::{e}")
+          if errors:
+              sys.exit(1)
+          PY
+
+      - name: Systemd unit syntax & timer audit
+        run: |
+          python3 - <<'PY'
+          import configparser, glob, shutil, subprocess, sys
+
+          units = sorted(glob.glob("configs/*.service") + glob.glob("configs/*.timer"))
+          if not units:
+              print("No systemd units in configs/")
+              sys.exit(0)
+
+          has_sa = shutil.which("systemd-analyze") is not None
+          errors = []
+          for u in units:
+              cp = configparser.ConfigParser(interpolation=None, strict=False)
+              cp.optionxform = str
+              try:
+                  with open(u, encoding="utf-8") as f:
+                      cp.read_file(f)
+              except Exception as ex:
+                  errors.append(f"{u}: parse error: {ex}")
+                  continue
+
+              if "Unit" not in cp:
+                  errors.append(f"{u}: missing [Unit] section")
+              if u.endswith(".service") and "Service" not in cp:
+                  errors.append(f"{u}: missing [Service] section")
+              if u.endswith(".timer"):
+                  if "Timer" not in cp:
+                      errors.append(f"{u}: missing [Timer] section")
+                  elif has_sa:
+                      for key in ("OnCalendar",):
+                          if key in cp["Timer"]:
+                              val = cp["Timer"][key]
+                              r = subprocess.run(["systemd-analyze", "calendar", val], capture_output=True, text=True)
+                              if r.returncode != 0:
+                                  errors.append(f"{u}: invalid {key}={val}: {r.stderr.strip()}")
+                      for key in ("OnBootSec", "OnUnitActiveSec", "OnActiveSec", "AccuracySec", "RandomizedDelaySec"):
+                          if key in cp["Timer"]:
+                              val = cp["Timer"][key]
+                              r = subprocess.run(["systemd-analyze", "timespan", val], capture_output=True, text=True)
+                              if r.returncode != 0:
+                                  errors.append(f"{u}: invalid {key}={val}: {r.stderr.strip()}")
+              print(f"OK systemd unit: {u}")
+
+          for e in errors:
+              print(f"::error::{e}")
+          if errors:
+              sys.exit(1)
+          PY
+
       - name: Build Windows Guest Core (.NET 8)
         run: |
           dotnet publish guest/SymbiontGuestCore.csproj \
@@ -154,4 +326,3 @@ jobs:
           path: |
             viewer/target/release/symbiont-wayland-viewer
             out/guest/SymbiontGuestCore.exe
-            viewer/src/main.rs

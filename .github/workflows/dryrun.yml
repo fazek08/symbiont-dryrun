@@ -21,7 +21,22 @@ jobs:
             [ "$KEEP" = "guest/SymbiontGuestCore.cs" ] || mv "$KEEP" guest/SymbiontGuestCore.cs
                         sed -i 's/class ClipboardMessageWindow : NativeWindow/class ClipboardMessageWindow : NativeWindow, IDisposable/; s/NativeMethods.AddClipboardFormatListener(Handle);/NativeMethods.AddClipboardFormatListener(Handle); } public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle();/' guest/SymbiontGuestCore.cs
                       sed -i 's/"unistd", //g; s/, "unistd"//g; s/smithay-client-toolkit = .*/smithay-client-toolkit = "0.18"/' viewer/Cargo.toml
-                      
+            python3 - <<'PY'
+            import re
+            p = "viewer/src/main.rs"
+            lines = open(p).readlines()
+            if lines[1163].strip() == "},":
+                lines.insert(1164, "            _ => {},\n")
+            s = "".join(lines)
+            s = "use smithay_client_toolkit::shell::WaylandSurface;\n" + s
+            s = s.replace("ShmState", "Shm")
+            s = s.replace("smithay_client_toolkit::registry::registry_queue_init", "wayland_client::globals::registry_queue_init")
+            s = s.replace("Primaries::Bt709", "Primaries::Srgb")
+            s = re.sub(r'(?m)^[^\n]*fn surface_(?:enter|leave)\([^\n]*\n', '', s)
+            s = re.sub(r'(_:\s*Modifiers,\s*\n)\s*_:\s*u32,\s*\n', r'\1', s)
+            open(p, "w").write(s)
+            PY
+            
           fi
 
         

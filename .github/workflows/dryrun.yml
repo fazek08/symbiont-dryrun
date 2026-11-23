@@ -358,7 +358,26 @@ jobs:
               store_dir = tmp_path / "store"
               (store_dir / "setup").mkdir(parents=True)
               gh_run.mkdir(parents=True)
-              (store_dir / "setup/setup.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+              # Felderítjük a Guesthouse forrásból, pontosan milyen driver-útvonalat vár a GUESTHOUSE_STORE alatt
+              setup_ctx = ""
+              for rel, txt in gh_rs.items():
+                  if "Setup has not unpacked the guest driver yet" in txt:
+                      idx = txt.index("Setup has not unpacked the guest driver yet")
+                      setup_ctx = txt[max(0, idx - 1200):idx + 200]
+                      print(f"Info [3B] Driver check context ({rel}):\n{setup_ctx}")
+                      for sub in re.findall(r'"([a-zA-Z0-9_./-]{2,40})"', setup_ctx):
+                          if sub.endswith(".json") or "/" in sub or sub in ("driver", "drivers", "guest", "guest-driver", "nvidia", "unpacked"):
+                              target = store_dir / sub
+                              if "." in target.name and not target.name.endswith(".json"):
+                                  target.parent.mkdir(parents=True, exist_ok=True)
+                                  target.write_bytes(b"MOCK")
+                              elif not sub.endswith(".json"):
+                                  target.mkdir(parents=True, exist_ok=True)
+                                  (target / "nv_dispig.inf").write_text("; mock\n", encoding="utf-8")
+              for d in ("driver", "drivers", "guest-driver", "setup/driver"):
+                  (store_dir / d).mkdir(parents=True, exist_ok=True)
+                  (store_dir / d / "nv_dispig.inf").write_text("; mock\n", encoding="utf-8")
+              (store_dir / "setup/setup.json").write_text(json.dumps({"version": 1, "driver_dir": str(store_dir / "driver"), "guest_driver": str(store_dir / "driver")}), encoding="utf-8")
 
               # Pontosan a scripts/qemu-launch.py handover szekvenciája:
               fd_iomem = os.memfd_create("gpupv-iomem", 0)

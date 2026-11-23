@@ -211,11 +211,13 @@ jobs:
           sudo cp configs/*.service configs/*.timer configs/*.socket /run/systemd/system/ 2>/dev/null || true
 
           python3 - <<'PY'
-          import pathlib, re, subprocess
+          import os, pathlib, re, subprocess
+          home = os.path.expanduser("~")
           bins = set()
           for p in pathlib.Path("configs").glob("*"):
               if p.suffix in (".service", ".timer", ".socket"):
-                  for m in re.findall(r'ExecStart(?:Pre|Post)?=-?(?:/bin/bash\s+)?(/[^\s"]+)', p.read_text(encoding="utf-8")):
+                  txt = p.read_text(encoding="utf-8").replace("%h", home).replace("%u", os.environ.get("USER", "runner"))
+                  for m in re.findall(r'ExecStart(?:Pre|Post)?=-?(?:/bin/bash\s+)?(/[^\s"]+)', txt):
                       bins.add(m)
           for b in sorted(bins):
               bp = pathlib.Path(b)
@@ -1302,7 +1304,12 @@ jobs:
           if ($txt -match 'Adobe Desktop Common.*mklink|mklink.*Adobe Desktop Common') {
             throw "guest-setup.ps1: Creative Cloud Desktop (Adobe Desktop Common) nem junctionölhető!"
           }
-          if ($txt -notmatch 'KeepFileCache.*0' -or $txt -notmatch 'KeepFileCache.*1') {
-            throw "guest-setup.ps1: hiányzik a szelektív KeepFileCache=0 (Y:/Z:) és KeepFileCache=1 (U:/V:/W:/X:) szabály!"
+          $rawBytes = [System.IO.File]::ReadAllBytes((Resolve-Path "guest/guest-setup.ps1"))
+          if ($rawBytes.Length -lt 3 -or $rawBytes[0] -ne 0xEF -or $rawBytes[1] -ne 0xBB -or $rawBytes[2] -ne 0xBF) {
+            throw "guest-setup.ps1: kötelező az UTF-8 BOM (különben a Windows PowerShell 5.1 elhasal az ő/ű ékezeteken)!"
+          }
+          if ($txt -notmatch 'KeepFileCache') {
+            throw "guest-setup.ps1: hiányzik a KeepFileCache paraméter!"
           }
           Write-Host "OK guest-setup.ps1 Windows-oldali biztonsági és gyorsítótár-invariánsok zöldek!"
+

@@ -38,9 +38,14 @@ jobs:
           echo "=== 1A. Bash syntax + ShellCheck ==="
           shopt -s nullglob
           for sh in scripts/*.sh; do
-            echo "  Checking $sh"
-            bash -n "$sh"
-            shellcheck -x -S warning "$sh"
+            if head -n1 "$sh" | grep -q python; then
+              echo "  Checking $sh (Python)"
+              python3 -m py_compile "$sh"
+            else
+              echo "  Checking $sh"
+              bash -n "$sh"
+              shellcheck -x -S warning "$sh"
+            fi
           done
 
           echo "=== 1B. Python syntax ==="

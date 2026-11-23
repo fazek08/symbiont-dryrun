@@ -356,7 +356,7 @@ systemctl enable NetworkManager sddm zfs.target zfs-import-cache.service zfs-mou
 
 # zpaqfranz natív AVX2 fordítása közvetlenül az upstream C++ forrásból (AUR-független)
 git clone --depth 1 https://github.com/fcorbelli/zpaqfranz.git /tmp/zpaqfranz
-g++ -O3 -march=haswell -Dunix /tmp/zpaqfranz/zpaqfranz.cpp -o /usr/local/bin/zpaqfranz -pthread
+ZSRC="$(find /tmp/zpaqfranz -maxdepth 2 -name "*.cpp" -exec grep -l "int main(" {} + | head -n1)" && g++ -O3 -march=haswell -Dunix "$ZSRC" -o /usr/local/bin/zpaqfranz -pthread
 rm -rf /tmp/zpaqfranz
 
 mkinitcpio -P

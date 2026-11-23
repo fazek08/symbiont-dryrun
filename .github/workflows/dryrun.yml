@@ -606,8 +606,7 @@ jobs:
 
                   # 5. Viewer socket forwarding
                   await daemon.forward_to_viewer("OPEN_HEAD 1 2560 1440 adobe-photoshop Photoshop")
-        await asyncio.sleep(0.05)
-        await asyncio.sleep(0.05)
+                  await asyncio.sleep(0.05)
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
 
                   # 6. 64 Hz scaler expansion trigger

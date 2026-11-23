@@ -1007,7 +1007,7 @@ jobs:
           gpupv_args = ql.load_gpupv_flags()
           assert any("vmbus-bridge" in a for a in gpupv_args)
           assert any("id=gpio" in a and "fd/12" in a for a in gpupv_args)
-assert any("gpupv-global" in a and "iomem=gpio" in a for a in gpupv_args)
+          assert any("gpupv-global" in a and "iomem=gpio" in a for a in gpupv_args)
           assert any("gpupv-render" in a for a in gpupv_args)
 
           with tempfile.TemporaryDirectory(prefix="symbiont-qemu-dry-") as qtmp:

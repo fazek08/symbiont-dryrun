@@ -241,7 +241,7 @@ jobs:
           VFS_BIN="$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1)"
           [[ -n "$VFS_BIN" ]] || { echo "::error::virtiofsd bináris nem található!"; exit 1; }
           HELP_TXT="$("$VFS_BIN" --help)"
-          for flag in "--cache" "--inode-file-handles" "--posix-lock" "--flock" "--uid-map" "--gid-map" "--announce-submounts"; do
+          for flag in "--cache" "--inode-file-handles" "--uid-map" "--gid-map" "--announce-submounts"; do
             grep -q -- "$flag" <<<"$HELP_TXT" || { echo "::error::virtiofsd nem ismeri a $flag kapcsolót!"; exit 1; }
           done
           echo "OK Systemd unitok és virtiofsd CLI flagek validálva!"

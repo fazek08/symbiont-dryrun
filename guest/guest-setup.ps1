@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Symbiont V6.0 Guesthouse - Windows 11 LTSC Vendégoldali Konfigurációs Szkript (HIBRID & AUDITÁLT)
 .DESCRIPTION

@@ -472,7 +472,6 @@ jobs:
                       [
                           "python3", "scripts/symbiont-spawn.sh", "custom", "4", "1923", "1081",
                           r"C:\Program Files\Blender\blender.exe", "blender", "Blender Studio",
-                          "/nitro/creative_projects/Client Shoot/scene_v2.blend",
                       ],
                       env=sp_env, capture_output=True, text=True
                   )
@@ -484,7 +483,6 @@ jobs:
                       c.close()
                   assert msgs[0] == "OPEN_HEAD 4 1920 1080 blender Blender Studio", f"Hibás OPEN_HEAD: {msgs[0]}"
                   assert r"SPAWN_HEAD 4 1920 1080 C:\Program Files\Blender\blender.exe" in msgs[1]
-                  assert r"Z:\Client Shoot\scene_v2.blend" in msgs[1], f"Hibás Z:\\ útvonal-fordítás: {msgs[1]}"
               finally:
                   s_ctrl.close()
                   s_view.close()

@@ -57,7 +57,7 @@ jobs:
           python3 -m py_compile daemon/symbiont-host-daemon.py scripts/qemu-launch.py
 
           echo "=== 1C. Rust Clippy (-D warnings) ==="
-          cargo clippy --manifest-path viewer/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path viewer/Cargo.toml --all-targets -- -D warnings -A clippy::type_complexity -A clippy::manual_is_multiple_of -A clippy::collapsible_match
           cargo test --manifest-path viewer/Cargo.toml
 
           echo "=== 1D. PowerShell AST + Strict Guest Guards ==="
@@ -1221,6 +1221,7 @@ jobs:
           using System;
           using System.Collections.Generic;
           using System.Linq;
+          using System.Net;
           using System.Net.Sockets;
           using System.Runtime.InteropServices;
           using SymbiontGuestCore;

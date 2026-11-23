@@ -358,22 +358,19 @@ jobs:
               store_dir = tmp_path / "store"
               (store_dir / "setup").mkdir(parents=True)
               gh_run.mkdir(parents=True)
-              # Felderítjük a Guesthouse forrásból, pontosan milyen driver-útvonalat vár a GUESTHOUSE_STORE alatt
-              setup_ctx = ""
-              for rel, txt in gh_rs.items():
-                  if "Setup has not unpacked the guest driver yet" in txt:
-                      idx = txt.index("Setup has not unpacked the guest driver yet")
-                      setup_ctx = txt[max(0, idx - 1200):idx + 200]
-                      print(f"Info [3B] Driver check context ({rel}):\n{setup_ctx}")
-                      for sub in re.findall(r'"([a-zA-Z0-9_./-]{2,40})"', setup_ctx):
-                          if sub.endswith(".json") or "/" in sub or sub in ("driver", "drivers", "guest", "guest-driver", "nvidia", "unpacked"):
-                              target = store_dir / sub
-                              if "." in target.name and not target.name.endswith(".json"):
-                                  target.parent.mkdir(parents=True, exist_ok=True)
-                                  target.write_bytes(b"MOCK")
-                              elif not sub.endswith(".json"):
-                                  target.mkdir(parents=True, exist_ok=True)
-                                  (target / "nv_dispig.inf").write_text("; mock\n", encoding="utf-8")
+              setup_rs = gh_rs.get("crates/daemon/src/setup.rs", "")
+              inf_m = re.search(r'INF_NAME\s*:\s*&str\s*=\s*"([^"]+)"', gh_all_rs)
+              inf_name = inf_m.group(1) if inf_m else "nv_dispig.inf"
+              drv_dir = store_dir / "driver"
+              drv_dir.mkdir(parents=True, exist_ok=True)
+              (drv_dir / inf_name).write_text("[Version]\nDriverVer = 01/01/2026, 32.0.16.1700\n", encoding="utf-8")
+              setup_obj = {"version": 1, "driver_folder": str(drv_dir)}
+              for key in re.findall(r'number\("([^"]+)"\)', setup_rs):
+                  setup_obj[key] = 1
+              for key in re.findall(r'setup\["([^"]+)"\]\.as_str', setup_rs):
+                  setup_obj.setdefault(key, "0000:01:00.0" if "pci" in key or "addr" in key else str(drv_dir))
+              (store_dir / "setup/setup.json").write_text(json.dumps(setup_obj), encoding="utf-8")
+              print("Info [3B] Mock setup.json:", setup_obj)
               for d in ("driver", "drivers", "guest-driver", "setup/driver"):
                   (store_dir / d).mkdir(parents=True, exist_ok=True)
                   (store_dir / d / "nv_dispig.inf").write_text("; mock\n", encoding="utf-8")

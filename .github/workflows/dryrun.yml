@@ -366,15 +366,11 @@ jobs:
               (drv_dir / inf_name).write_text("[Version]\nDriverVer = 01/01/2026, 32.0.16.1700\n", encoding="utf-8")
               setup_obj = {"version": 1, "driver_folder": str(drv_dir)}
               for key in re.findall(r'number\("([^"]+)"\)', setup_rs):
-                  setup_obj[key] = 1
+                  setup_obj[key] = {"vendor": 0x10DE, "device": 0x1E87, "revision": 0xA1}.get(key, 1)
               for key in re.findall(r'setup\["([^"]+)"\]\.as_str', setup_rs):
                   setup_obj.setdefault(key, "0000:01:00.0" if "pci" in key or "addr" in key else str(drv_dir))
               (store_dir / "setup/setup.json").write_text(json.dumps(setup_obj), encoding="utf-8")
               print("Info [3B] Mock setup.json:", setup_obj)
-              for d in ("driver", "drivers", "guest-driver", "setup/driver"):
-                  (store_dir / d).mkdir(parents=True, exist_ok=True)
-                  (store_dir / d / "nv_dispig.inf").write_text("; mock\n", encoding="utf-8")
-              (store_dir / "setup/setup.json").write_text(json.dumps({"version": 1, "driver_dir": str(store_dir / "driver"), "guest_driver": str(store_dir / "driver")}), encoding="utf-8")
 
               # Pontosan a scripts/qemu-launch.py handover szekvenciája:
               fd_iomem = os.memfd_create("gpupv-iomem", 0)

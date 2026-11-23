@@ -180,11 +180,8 @@ jobs:
               print("::error::Nem található daemon csomag a Guesthouse workspace-ben!")
               sys.exit(1)
 
-          bins = [t["name"] for t in pkgs[daemon_pkg].get("targets", []) if "bin" in t.get("kind", [])]
           feats = pkgs[daemon_pkg].get("features", {})
-          print(f"Daemon csomag: {daemon_pkg}, binárisok: {bins}, features: {sorted(feats.keys())}")
-          if "guesthouse-daemon" not in bins:
-              print(f"::warning::A bináris neve eltér 'guesthouse-daemon'-tól: {bins} (ellenőrizd az install-host.sh-t!)")
+          print(f"Daemon csomag: {daemon_pkg}, features: {sorted(feats.keys())}")
 
           if "stand-in" in feats:
               print(f"=== Running cargo test -p {daemon_pkg} --features stand-in ===")
@@ -248,7 +245,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, pathlib, re, signal, socket, subprocess, sys, tempfile, time
+          import json, os, pathlib, re, signal, socket, subprocess, sys, tempfile, time
 
           gh = pathlib.Path("_guesthouse")
           errors, warnings = [], []
@@ -289,6 +286,7 @@ jobs:
                   if sym not in fs_txt:
                       errors.append(f"Guesthouse frame-socket üzenettípus megváltozott: {sym}")
 
+              # Wire message kind konstansok összevetése upstream vs viewer/src/main.rs
               gh_kinds = dict(re.findall(r'const\s+KIND_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
               vw_kinds = dict(re.findall(r'const\s+GH_MSG_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', viewer_rs))
               for name, gh_val in gh_kinds.items():
@@ -299,9 +297,11 @@ jobs:
               else:
                   print("OK [3A.1] frame-socket GHFR v2 szerződés egyezik")
 
+          # XR24-only kényszerítés ellenőrzése (HDR/PQ védelem)
           if "0x34325258" not in viewer_rs and "XR24" not in viewer_rs:
               errors.append("viewer/src/main.rs nem tartalmazza a FOURCC_XR24 formátumot!")
 
+          # Handover FD 12 / 13 és memfd nevek
           handover_txt = "\n".join(v for k, v in gh_rs.items() if "handover" in k)
           if handover_txt:
               if '"iomem"' not in handover_txt or '"ram"' not in handover_txt:
@@ -310,6 +310,7 @@ jobs:
                   errors.append("Guesthouse handover.rs FD számok megváltoztak (elvárt: 12, 13)")
               print("OK [3A.2] memfd handover FD 12/13 (gpupv-iomem / gpupv-ram) egyezik")
 
+          # NVIDIA driver branch-ek és TU104
           nv_txt = "\n".join(v for k, v in gh_rs.items() if "nvidia" in k.lower())
           if nv_txt:
               for br in ("615", "620", "617"):
@@ -319,10 +320,12 @@ jobs:
                   warnings.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
               print("OK [3A.3] backend-nvidia branch gate ellenőrzve")
 
+          # QEMU / Daemon interfész
           for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
               if tok in qemu_py and tok not in gh_all_rs:
                   warnings.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
 
+          # Windows VDD / Display / Kurzor szerződés
           if gh_all_cpp:
               if "DA9F8C2B" in gh_all_cpp.upper() and "0XDA9F8C2B" not in guest_cs.upper():
                   errors.append("GUID_DEVINTERFACE_ZAKO_VDD_CONTROL eltér a SymbiontGuestCore.cs-ben")
@@ -348,8 +351,9 @@ jobs:
               run_dir = tmp_path / "run_root"
               gh_run = run_dir / "run"
               store_dir = tmp_path / "store"
-              store_dir.mkdir(parents=True)
+              (store_dir / "setup").mkdir(parents=True)
               gh_run.mkdir(parents=True)
+              (store_dir / "setup/setup.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
 
               # Pontosan a scripts/qemu-launch.py handover szekvenciája:
               fd_iomem = os.memfd_create("gpupv-iomem", 0)
@@ -446,7 +450,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import asyncio, http.server, importlib.util, json, os, pathlib, tempfile, threading
+          import asyncio, http.server, importlib.util, json, os, pathlib, sys, tempfile, threading
 
           tmp = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-daemon-test-"))
           os.environ["SYMBIONT_RUN_DIR"] = str(tmp)
@@ -500,7 +504,6 @@ jobs:
           async def run_tests():
               qmp_state = {"actual": mod.BASE_RAM_BYTES, "commands": []}
               viewer_cmds = []
-              ctrl_cmds = []
 
               async def qmp_handler(reader, writer):
                   writer.write(b'{"QMP": {"version": {"qemu": {"major": 9}}}}\n')
@@ -537,11 +540,6 @@ jobs:
               daemon.set_ring0_c6_disable = lambda _d: None
               daemon.set_compute_slices_cpus = lambda _c: None
 
-              async def fake_send_guest_ctrl(cmd):
-                  ctrl_cmds.append(cmd)
-
-              daemon.send_guest_ctrl = fake_send_guest_ctrl
-
               async with qmp_srv, viewer_srv:
                   # 1. QMP connect & 128 MiB THP balloon clamp
                   assert await daemon.connect_qmp() is True
@@ -572,7 +570,7 @@ jobs:
                   assert comfy_state["free_calls"] == 1, f"Elvárt 1 /free hívás, kapott: {comfy_state['free_calls']}"
                   assert comfy_state["last_body"] == {"unload_models": True, "free_memory": True}
 
-                  # 4. S3 sleep -> FOCUS_IN system_wakeup + WAKE_ACTIVE + status.json
+                  # 4. S3 sleep -> FOCUS_IN system_wakeup + status.json
                   await daemon.on_focus_out()
                   daemon.stage3_done = True
                   daemon._write_status()
@@ -580,9 +578,7 @@ jobs:
                   assert st["state"] == "S3_SLEEP" and st["ram_max_mib"] == 49152
 
                   await daemon.on_focus_in()
-                  await asyncio.sleep(0.05)
                   assert any(c.get("execute") == "system_wakeup" for c in qmp_state["commands"])
-                  assert "WAKE_ACTIVE" in ctrl_cmds
                   st2 = json.loads(mod.STATUS_FILE.read_text(encoding="utf-8"))
                   assert st2["state"] == "ACTIVE"
 

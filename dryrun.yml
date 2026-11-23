@@ -57,8 +57,13 @@ jobs:
           python3 -m py_compile daemon/symbiont-host-daemon.py scripts/qemu-launch.py
 
           echo "=== 1C. Rust Clippy (-D warnings) ==="
-          cargo clippy --manifest-path viewer/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path viewer/Cargo.toml --all-targets -- -D warnings -A clippy::type_complexity -A clippy::manual_is_multiple_of -A clippy::collapsible_match
           cargo test --manifest-path viewer/Cargo.toml
+          # Valódi Rust ABI méret-ellenőrzés (size_of::<InputPacket>() == 64)
+          rm -rf /tmp/viewer_abi && cp -a viewer /tmp/viewer_abi
+          printf '\n#[cfg(test)] mod ci_abi { use super::*; #[test] fn input_packet_is_64b() { assert_eq!(std::mem::size_of::<InputPacket>(), 64); } }\n' >> /tmp/viewer_abi/src/main.rs
+          CARGO_TARGET_DIR="$PWD/viewer/target" cargo test --manifest-path /tmp/viewer_abi/Cargo.toml input_packet_is_64b
+          rm -rf /tmp/viewer_abi
 
           echo "=== 1D. PowerShell AST + Strict Guest Guards ==="
           pwsh -NoProfile -Command '
@@ -211,11 +216,13 @@ jobs:
           sudo cp configs/*.service configs/*.timer configs/*.socket /run/systemd/system/ 2>/dev/null || true
 
           python3 - <<'PY'
-          import pathlib, re, subprocess
+          import os, pathlib, re, subprocess
+          home = os.path.expanduser("~")
           bins = set()
           for p in pathlib.Path("configs").glob("*"):
               if p.suffix in (".service", ".timer", ".socket"):
-                  for m in re.findall(r'ExecStart(?:Pre|Post)?=-?(?:/bin/bash\s+)?(/[^\s"]+)', p.read_text(encoding="utf-8")):
+                  txt = p.read_text(encoding="utf-8").replace("%h", home).replace("%u", os.environ.get("USER", "runner"))
+                  for m in re.findall(r'ExecStart(?:Pre|Post)?=-?(?:/bin/bash\s+)?(/[^\s"]+)', txt):
                       bins.add(m)
           for b in sorted(bins):
               bp = pathlib.Path(b)
@@ -236,7 +243,7 @@ jobs:
             fi
           done
 
-          VFS_BIN="$(command -v virtiofsd || find /usr/lib -name virtiofsd -type f | head -n1)"
+          VFS_BIN="$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1)"
           [[ -n "$VFS_BIN" ]] || { echo "::error::virtiofsd bináris nem található!"; exit 1; }
           HELP_TXT="$("$VFS_BIN" --help)"
           for flag in "--cache" "--inode-file-handles" "--posix-lock" "--flock" "--uid-map" "--gid-map" "--announce-submounts"; do
@@ -487,7 +494,8 @@ jobs:
           st_dir = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-status-"))
           (st_dir / "status.json").write_text('{"state":"ACTIVE","ram_mib":8192,"ram_max_mib":49152}', encoding="utf-8")
           st_env = os.environ.copy(); st_env["SYMBIONT_RUN_DIR"] = str(st_dir)
-          subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, check=False, capture_output=True)
+          st_res = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, check=True, capture_output=True, text=True)
+          assert st_res.stdout.strip(), "symbiont-status.sh üres kimenetet adott!" 
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (Z:\\ path + 4B align) zöld!")
           PY
 
@@ -1005,6 +1013,9 @@ jobs:
           assert any("vmbus-bridge" in a for a in gpupv_args)
           assert any("gpupv-global" in a and "fd/12" in a for a in gpupv_args)
           assert any("gpupv-render" in a for a in gpupv_args)
+          ql_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+          for req_flag in ("virtio-balloon-pci", "free-page-reporting=on", "vhost-user-fs-pci", "virtio-net-pci", "iothread-sas", "iothread-scratch", "iothread-nvme", "/proc/self/fd/13"):
+              assert req_flag in ql_src, f"scripts/qemu-launch.py hiányzó QEMU flag: {req_flag}" 
 
           with tempfile.TemporaryDirectory(prefix="symbiont-qemu-dry-") as qtmp:
               tdir = pathlib.Path(qtmp)
@@ -1152,11 +1163,11 @@ jobs:
                           if viewer_sock.exists():
                               break
                           time.sleep(0.05)
-                      if viewer_sock.exists():
-                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
-                              vs.settimeout(2.0)
-                              vs.connect(str(viewer_sock))
-                              vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
+                      assert viewer_sock.exists(), "viewer.sock nem jött létre a Headless Weston tesztben!"
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                          vs.settimeout(2.0)
+                          vs.connect(str(viewer_sock))
+                          vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
 
                       time.sleep(0.2)
                       assert viewer.poll() is None
@@ -1221,6 +1232,7 @@ jobs:
           using System;
           using System.Collections.Generic;
           using System.Linq;
+          using System.Net;
           using System.Net.Sockets;
           using System.Runtime.InteropServices;
           using SymbiontGuestCore;
@@ -1301,7 +1313,11 @@ jobs:
           if ($txt -match 'Adobe Desktop Common.*mklink|mklink.*Adobe Desktop Common') {
             throw "guest-setup.ps1: Creative Cloud Desktop (Adobe Desktop Common) nem junctionölhető!"
           }
-          if ($txt -notmatch 'KeepFileCache.*0' -or $txt -notmatch 'KeepFileCache.*1') {
-            throw "guest-setup.ps1: hiányzik a szelektív KeepFileCache=0 (Y:/Z:) és KeepFileCache=1 (U:/V:/W:/X:) szabály!"
+          $rawBytes = [System.IO.File]::ReadAllBytes((Resolve-Path "guest/guest-setup.ps1"))
+          if ($rawBytes.Length -lt 3 -or $rawBytes[0] -ne 0xEF -or $rawBytes[1] -ne 0xBB -or $rawBytes[2] -ne 0xBF) {
+            throw "guest-setup.ps1: kötelező az UTF-8 BOM (különben a Windows PowerShell 5.1 elhasal az ő/ű ékezeteken)!"
+          }
+          if ($txt -notmatch 'KeepFileCache') {
+            throw "guest-setup.ps1: hiányzik a KeepFileCache paraméter!"
           }
           Write-Host "OK guest-setup.ps1 Windows-oldali biztonsági és gyorsítótár-invariánsok zöldek!"

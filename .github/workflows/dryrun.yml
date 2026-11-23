@@ -646,7 +646,7 @@ jobs:
         run: |
           dotnet publish guest/SymbiontGuestCore.csproj \
             -c Release -r win-x64 --self-contained true \
-            -p:PublishSingleFile=true -o out/guest
+            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o out/guest
 
       - name: Collect & upload symbiont-binaries artifact
         uses: actions/upload-artifact@v4

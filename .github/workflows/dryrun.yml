@@ -982,7 +982,7 @@ jobs:
                   if getattr(daemon, "qmp_writer", None):
                       daemon.qmp_writer.close()
                   for srv in (qmp_srv, viewer_srv):
-                      srv.close()
+                      if srv: srv.close()
                       if hasattr(srv, "close_clients"):
                           srv.close_clients()
                   httpd.shutdown()
@@ -1034,9 +1034,7 @@ jobs:
               vfs_socks = []
               for tag in ("cache", "projects", "assets", "scratch", "apps", "static"):
                   sp = tdir / f"virtiofs-{tag}.sock"
-                  srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                  srv.bind(str(sp))
-                  srv.listen(1)
+                  srv = None
                   vfs_socks.append((tag, sp, srv))
 
               qmp1, qmp2 = tdir / "qmp.sock", tdir / "qmp-lifecycle.sock"
@@ -1064,7 +1062,7 @@ jobs:
                   "-device", "virtio-blk-pci,drive=drv-zram3,id=blk-scratch,iothread=iothread-scratch,num-queues=4,queue-size=1024",
               ]
               for tag, sp, _ in vfs_socks:
-                  qemu_cmd.extend(["-chardev", f"socket,id=chr-{tag},path={sp}", "-device", f"vhost-user-fs-pci,chardev=chr-{tag},tag={tag},queue-size=1024"])
+                  qemu_cmd.extend(["-chardev", f"socket,id=chr-{tag},path={sp},server=on,wait=off", "-device", f"vhost-user-fs-pci,chardev=chr-{tag},tag={tag},queue-size=1024"])
               qemu_cmd.extend(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36", "-qmp", f"unix:{qmp1},server=on,wait=off", "-qmp", f"unix:{qmp2},server=on,wait=off"])
 
               proc = subprocess.Popen(qemu_cmd, pass_fds=(13,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -1099,7 +1097,7 @@ jobs:
                   if proc.poll() is None:
                       proc.kill(); proc.wait()
                   for _, _, srv in vfs_socks:
-                      srv.close()
+                      if srv: srv.close()
                   try: os.close(13)
                   except OSError: pass
           PY
@@ -1133,7 +1131,6 @@ jobs:
 
                   srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                   srv.bind(str(gh_run / "frames.sock"))
-                  srv.listen(1); srv.settimeout(5.0)
 
                   venv = wenv.copy()
                   venv["WAYLAND_DISPLAY"] = "wayland-sym0"
@@ -1168,7 +1165,7 @@ jobs:
                       print("OK Élő Wayland viewer GHFR v2 + XR24-only + GH_MSG_LIGHT + OPEN_HEAD teszt zöld!")
                   finally:
                       viewer.send_signal(signal.SIGTERM); viewer.wait(timeout=3)
-                      srv.close()
+                      if srv: srv.close()
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
           PY

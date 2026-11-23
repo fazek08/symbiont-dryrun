@@ -368,6 +368,8 @@ jobs:
       - name: Behavioral tests for symbiont-nvenc-watcher.sh & symbiont-spawn.sh
         run: |
           set -euo pipefail
+          sudo mkdir -p /nitro && sudo chown -R "$USER:$USER" /nitro
+          trap 'sudo rm -rf /nitro' EXIT
           python3 - <<'PY'
           import os, pathlib, signal, socket, subprocess, tempfile, time
 

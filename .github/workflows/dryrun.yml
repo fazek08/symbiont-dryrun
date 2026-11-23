@@ -282,7 +282,7 @@ jobs:
           # 3B. Valódi loopback ZFS + symbiont-zfs-sync.sh + symbiont-tiering-gc.sh + restore
           sudo modprobe zfs
           git clone --depth 1 https://github.com/fcorbelli/zpaqfranz.git /tmp/zpaqfranz_src
-          ZSRC=$(find /tmp/zpaqfranz_src -maxdepth 2 -name "*.cpp" -exec grep -l "int main(" {} + | head -n1) && g++ -O2 -Dunix -pthread "$ZSRC" -o /tmp/zpaqfranz
+          make -C /tmp/zpaqfranz_src ENABLE_SFTP=no && cp /tmp/zpaqfranz_src/zpaqfranz /tmp/zpaqfranz
           sudo install -m 0755 /tmp/zpaqfranz /usr/local/bin/zpaqfranz
 
           sudo install -m 0755 scripts/symbiont-zfs-sync.sh /usr/local/bin/symbiont-zfs-sync.sh

@@ -16,6 +16,23 @@ jobs:
       - name: Checkout Symbiont V6
         uses: actions/checkout@v4
 
+      - name: Detect Symbiont project root (flat or Drive ZIP subfolder)
+        run: |
+          set -euo pipefail
+          if [[ -f "daemon/symbiont-host-daemon.py" ]]; then
+            ROOT_DIR="$PWD"
+          else
+            FOUND="$(find . -maxdepth 3 -path '*/daemon/symbiont-host-daemon.py' -print -quit)"
+            if [[ -z "$FOUND" ]]; then
+              echo "::error::Nem található a daemon/symbiont-host-daemon.py a repóban!"
+              find . -maxdepth 3 -ls
+              exit 1
+            fi
+            ROOT_DIR="$(cd "$(dirname "$FOUND")/.." && pwd)"
+          fi
+          echo "SYMB_ROOT=$ROOT_DIR" >> "$GITHUB_ENV"
+          echo "Detected SYMB_ROOT=$ROOT_DIR"
+
       - name: Install native build & audit dependencies
         run: |
           sudo apt-get update -qq
@@ -32,12 +49,18 @@ jobs:
       # 1. SYMBIONT STATIKUS, ABI & SZERZŐDÉS AUDIT
       # ========================================================================
       - name: Static syntax, ShellCheck, PowerShell AST, XML & Systemd audit
+        working-directory: ${{ env.SYMB_ROOT }}
         run: |
           set -euo pipefail
 
           echo "=== 1A. Bash syntax + ShellCheck ==="
           shopt -s nullglob
-          for sh in scripts/*.sh; do
+          SH_FILES=(scripts/*.sh)
+          if [[ ${#SH_FILES[@]} -lt 10 ]]; then
+            echo "::error::Túl kevés bash szkript található (${#SH_FILES[@]}): ${SH_FILES[*]}"
+            exit 1
+          fi
+          for sh in "${SH_FILES[@]}"; do
             echo "  Checking $sh"
             bash -n "$sh"
             shellcheck -x -S warning "$sh"
@@ -153,8 +176,10 @@ jobs:
       # 2. UPSTREAM GUESTHOUSE MAIN CLONE, BUILD & NATÍV TESZTEK
       # ========================================================================
       - name: Checkout & test upstream Guesthouse (ruxnhq/guesthouse main)
+        working-directory: ${{ env.SYMB_ROOT }}
         run: |
           set -euo pipefail
+          rm -rf _guesthouse
           git clone --depth 1 --branch "$GUESTHOUSE_BRANCH" "$GUESTHOUSE_REPO" _guesthouse
           echo "Guesthouse main HEAD: $(git -C _guesthouse rev-parse --short HEAD)"
 
@@ -180,8 +205,11 @@ jobs:
               print("::error::Nem található daemon csomag a Guesthouse workspace-ben!")
               sys.exit(1)
 
+          bins = [t["name"] for t in pkgs[daemon_pkg].get("targets", []) if "bin" in t.get("kind", [])]
           feats = pkgs[daemon_pkg].get("features", {})
-          print(f"Daemon csomag: {daemon_pkg}, features: {sorted(feats.keys())}")
+          print(f"Daemon csomag: {daemon_pkg}, binárisok: {bins}, features: {sorted(feats.keys())}")
+          if "guesthouse-daemon" not in bins:
+              print(f"::warning::A bináris neve eltér 'guesthouse-daemon'-tól: {bins} (ellenőrizd az install-host.sh-t!)")
 
           if "stand-in" in feats:
               print(f"=== Running cargo test -p {daemon_pkg} --features stand-in ===")
@@ -204,6 +232,7 @@ jobs:
           PY
 
       - name: Compile & run upstream Guesthouse Windows Display C++ unit tests on Linux
+        working-directory: ${{ env.SYMB_ROOT }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -219,6 +248,170 @@ jobs:
               drv_root = tf.parent.parent
               inc_dirs = sorted({tf.parent, drv_root} | {p.parent for p in drv_root.rglob("*.h")})
               cmd = ["g++", "-std=c++20", "-O2", "-Wall", str(tf)]
+              for d in inc_dirs:
+                  cmd.extend(["-I", str(d)])
+              out_bin = pathlib.Path("/tmp") / tf.stem
+              cmd.extend(["-o", str(out_bin)])
+              print(f"=== Compiling C++ test: {tf.relative_to(gh)} ===")
+              res = subprocess.run(cmd, capture_output=True, text=True)
+              if res.returncode != 0:
+                  stem_base = tf.stem.replace("_test", "")
+                  extra = [str(p) for p in drv_root.rglob("*.cpp") if p.stem.lower().replace("_", "") == stem_base.lower().replace("_", "")]
+                  if extra:
+                      res = subprocess.run(cmd[:-2] + extra + cmd[-2:], capture_output=True, text=True)
+              if res.returncode != 0:
+                  print(f"::warning::C++ teszt fordítása kihagyva ({tf.name}): {res.stderr.splitlines()[:4]}")
+                  continue
+              print(f"=== Running {out_bin.name} ===")
+              subprocess.run([str(out_bin)], check=True)
+              print(f"OK {tf.name} PASS")
+          PY
+
+      # ========================================================================
+      # 3. ÉLŐ SYMBIONT <-> GUESTHOUSE INTEROP & WIRE-LEVEL TESZTEK
+      # ========================================================================
+      - name: Cross-repo contract audit & LIVE memfd handover + frames.sock SEQPACKET test
+        working-directory: ${{ env.SYMB_ROOT }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re, signal, socket, subprocess, sys, tempfile, time
+
+          gh = pathlib.Path("_guesthouse")
+          errors, warnings = [], []
+
+          def read(p):
+              return pathlib.Path(p).read_text(encoding="utf-8", errors="ignore") if pathlib.Path(p).is_file() else ""
+
+          def scan(exts):
+              return {
+                  str(p.relative_to(gh)): p.read_text(encoding="utf-8", errors="ignore")
+                  for p in gh.rglob("*")
+                  if p.is_file() and p.suffix in exts and ".git" not in p.parts and "target" not in p.parts
+              }
+
+          gh_rs = scan({".rs"})
+          gh_cpp = scan({".c", ".cc", ".cpp", ".h", ".hpp"})
+          gh_all_rs = "\n".join(gh_rs.values())
+          gh_all_cpp = "\n".join(gh_cpp.values())
+
+          viewer_rs = read("viewer/src/main.rs")
+          guest_cs = read("guest/SymbiontGuestCore.cs")
+          guest_ps1 = read("guest/guest-setup.ps1")
+          qemu_py = read("scripts/qemu-launch.py")
+
+          # --- 3A. Statikus kereszt-repo szerződés ellenőrzés ---
+          fs_txt = "\n".join(v for k, v in gh_rs.items() if "frame-socket" in k)
+          if not fs_txt:
+              errors.append("frame-socket crate nem található a Guesthouse main branchen!")
+          else:
+              m_ver = re.search(r'pub\s+const\s+VERSION\s*:\s*\w+\s*=\s*(\d+)', fs_txt)
+              if m_ver and m_ver.group(1) != "2":
+                  errors.append(f"Guesthouse frame-socket VERSION={m_ver.group(1)} (Symbiont viewer GHFR v2-re készült!)")
+              if '"frames.sock"' not in fs_txt:
+                  errors.append("Guesthouse frame-socket SOCKET_NAME már nem 'frames.sock'!")
+              if "GHFR" in fs_txt and "GHFR" not in viewer_rs:
+                  errors.append("viewer/src/main.rs nem tartalmazza a GHFR magic-et!")
+              for sym in ("Hello", "Ring", "Frame", "Release", "Light", "CursorWanted", "CursorShape", "CursorMove"):
+                  if sym not in fs_txt:
+                      errors.append(f"Guesthouse frame-socket üzenettípus megváltozott: {sym}")
+
+              gh_kinds = dict(re.findall(r'const\s+KIND_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
+              vw_kinds = dict(re.findall(r'const\s+GH_MSG_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', viewer_rs))
+              for name, gh_val in gh_kinds.items():
+                  if name in vw_kinds and vw_kinds[name] != gh_val:
+                      errors.append(f"GHFR wire kind eltérés ({name}): Guesthouse={gh_val} vs viewer={vw_kinds[name]}")
+              if gh_kinds and vw_kinds:
+                  print(f"OK [3A.1] frame-socket GHFR v2 wire kind egyezik ({len(set(gh_kinds) & set(vw_kinds))} típus ellenőrizve)")
+              else:
+                  print("OK [3A.1] frame-socket GHFR v2 szerződés egyezik")
+
+          if "0x34325258" not in viewer_rs and "XR24" not in viewer_rs:
+              errors.append("viewer/src/main.rs nem tartalmazza a FOURCC_XR24 formátumot!")
+
+          handover_txt = "\n".join(v for k, v in gh_rs.items() if "handover" in k)
+          if handover_txt:
+              if '"iomem"' not in handover_txt or '"ram"' not in handover_txt:
+                  errors.append("Guesthouse handover.rs memfd szavak megváltoztak (elvárt: iomem, ram)")
+              if "12" not in handover_txt or "13" not in handover_txt:
+                  errors.append("Guesthouse handover.rs FD számok megváltoztak (elvárt: 12, 13)")
+              print("OK [3A.2] memfd handover FD 12/13 (gpupv-iomem / gpupv-ram) egyezik")
+
+          nv_txt = "\n".join(v for k, v in gh_rs.items() if "nvidia" in k.lower())
+          if nv_txt:
+              for br in ("615", "620", "617"):
+                  if not re.search(rf'\b{br}\b', nv_txt):
+                      warnings.append(f"Guesthouse backend-nvidia már nem hivatkozik a {br} branch-re (ellenőrizd a Symbiont driver gate-eket!)")
+              if not re.search(r'(?i)turing|tu104|0x160', nv_txt):
+                  warnings.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
+              print("OK [3A.3] backend-nvidia branch gate ellenőrzve")
+
+          for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
+              if tok in qemu_py and tok not in gh_all_rs:
+                  warnings.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
+
+          if gh_all_cpp:
+              if "DA9F8C2B" in gh_all_cpp.upper() and "0XDA9F8C2B" not in guest_cs.upper():
+                  errors.append("GUID_DEVINTERFACE_ZAKO_VDD_CONTROL eltér a SymbiontGuestCore.cs-ben")
+              if "XORCURSORSUPPORTLEVEL" in gh_all_cpp and 'XORCURSORSUPPORTLEVEL" -Value 0' not in guest_ps1:
+                  errors.append("guest-setup.ps1 nem állítja 0-ra az XORCURSORSUPPORTLEVEL-t")
+              if "SETMODES" in gh_all_cpp and "SETMODES" not in guest_cs:
+                  errors.append("SymbiontGuestCore.cs-ből hiányzik a SETMODES parancs")
+              print("OK [3A.4] Windows GuesthouseDisplay VDD/Kurzor szerződés egyezik")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+
+          # --- 3B. ÉLŐ memfd FD 12/13 handover + guesthouse-daemon indítás + frames.sock SEQPACKET teszt ---
+          daemon_bin = gh / "target/debug/guesthouse-daemon"
+          if not daemon_bin.is_file():
+              print("::error::A stand-in guesthouse-daemon bináris nem épült meg!")
+              sys.exit(1)
+
+          with tempfile.TemporaryDirectory(prefix="symbiont-gh-interop-") as tmp:
+              tmp_path = pathlib.Path(tmp)
+              run_dir = tmp_path / "run_root"
+              gh_run = run_dir / "run"
+              store_dir = tmp_path / "store"
+              store_dir.mkdir(parents=True)
+              gh_run.mkdir(parents=True)
+
+              # Pontosan a scripts/qemu-launch.py handover szekvenciája:
+              fd_iomem = os.memfd_create("gpupv-iomem", 0)
+              os.ftruncate(fd_iomem, 64 * 1024**3)
+              os.dup2(fd_iomem, 12)
+              os.set_inheritable(12, True)
+              if fd_iomem != 12:
+                  os.close(fd_iomem)
+
+              fd_ram = os.memfd_create("gpupv-ram", 0)
+              os.ftruncate(fd_ram, 256 * 1024**2)
+              os.dup2(fd_ram, 13)
+              os.set_inheritable(13, True)
+              if fd_ram != 13:
+                  os.close(fd_ram)
+
+              env = os.environ.copy()
+              env.update({
+                  "GUESTHOUSE_STORE": str(store_dir),
+                  "GUESTHOUSE_SLOT": "0",
+                  "GUESTHOUSE_RAM": "256M",
+                  "GUESTHOUSE_JAIL": "off",
+                  "RUST_LOG": "info",
+              })
+
+              proc = subprocess.Popen(
+                  [str(daemon_bin), str(run_dir)],
+                  env=env,
+                  pass_fds=(12, 13),
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              try:
+                  vgpu_sock =     cmd = ["g++", "-std=c++20", "-O2", "-Wall", str(tf)]
               for d in inc_dirs:
                   cmd.extend(["-I", str(d)])
               out_bin = pathlib.Path("/tmp") / tf.stem

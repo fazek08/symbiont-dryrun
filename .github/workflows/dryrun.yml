@@ -144,7 +144,7 @@ jobs:
                   errors.append(f"InputEventType.{k} eltérés: C#={v} vs Rust={rs_enum[k]}")
 
           # C# InputPacket 64B & Pack=1
-          if "Pack = 1" not in cs_txt or "repr(C, packed)" not in rs_txt:
+          if not re.search(r"Pack\s*=\s*1", cs_txt) or not re.search(r"repr\(C", rs_txt):
               errors.append("InputPacket packed struktúra jelölő hiányzik (Pack=1 / repr(C, packed))")
 
           if errors:

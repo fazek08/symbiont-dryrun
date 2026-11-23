@@ -71,7 +71,7 @@ if [[ "$SKIP_GH" -eq 1 && -x /usr/local/bin/guesthouse-daemon ]]; then
     echo "[SKIP] /usr/local/bin/guesthouse-daemon már telepítve."
 else
     if [[ ! -d "${GH_SRC_DIR}/.git" ]]; then
-        run_as_user git clone --depth 1 https://github.com/d0gkiller87/guesthouse.git "$GH_SRC_DIR"
+        run_as_user git clone --depth 1 https://github.com/ruxnhq/guesthouse.git "$GH_SRC_DIR"
     else
         run_as_user git -C "$GH_SRC_DIR" pull --ff-only || true
     fi

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Symbiont V6 Guesthouse ZFS Maintenance Timer
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Symbiont V6.0 - Continuous ZFS Snapshot Replication (nitro -> pool/backup_nitro)
+After=zfs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/symbiont-zfs-sync.sh
+CPUAffinity=8-13,24-29
+Nice=19
+IOSchedulingClass=idle
+
+TimeoutStopSec=150s

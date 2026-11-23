@@ -1,0 +1,13 @@
+[Unit]
+Description=Symbiont V6.0 - 80% Watermark & 30-Day ZPAQ Idle Micro-Batch Archiver
+After=zfs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/symbiont-tiering-gc.sh
+CPUAffinity=8-13,24-29
+Nice=19
+IOSchedulingClass=idle
+
+KillMode=mixed
+TimeoutStopSec=180s

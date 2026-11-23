@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/x-symbiont-archived;
+Actions=restoreSymbiontArchive;
+X-KDE-Priority=TopLevel
+X-KDE-StartupNotify=false
+
+[Desktop Action restoreSymbiontArchive]
+Name=Symbiont archívum visszaállítása (ZPAQ)
+Icon=archive-extract
+Exec=bash -c 'f="$1"; name="$(basename "$f" .archived)"; kdialog --title "Symbiont ZPAQ" --yesno "Visszaállítod a(z) $name projektet a /nitro/creative_projects/ mappába?" && { /usr/local/bin/symbiont-restore-archive.sh "$f" && kdialog --passivepopup "Visszaállítva: $name" 4 || kdialog --error "Visszaállítási hiba: $name"; }' _ %f

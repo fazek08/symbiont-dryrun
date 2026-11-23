@@ -1,0 +1,9 @@
+[Unit]
+Description=Symbiont V6 Guesthouse ZFS Maintenance (Scrub, Trim, Snapshot Pruning)
+After=zfs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/symbiont-zfs-maint.sh
+Nice=19
+IOSchedulingClass=idle

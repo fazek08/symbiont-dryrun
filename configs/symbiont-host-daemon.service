@@ -1,0 +1,21 @@
+[Unit]
+Description=Symbiont V6.0 Guesthouse - 64Hz QMP Memory Micro-Scaler & Focus Lifecycle Daemon
+After=local-fs.target zfs.target systemd-modules-load.service
+Wants=local-fs.target
+
+[Service]
+Type=simple
+Environment=PYTHONOPTIMIZE=1
+ExecStart=/usr/bin/python3 /usr/local/bin/symbiont-host-daemon.py
+Restart=always
+RestartSec=1
+
+TimeoutStopSec=120s
+CPUAffinity=8-13,24-29
+Nice=-5
+MemoryHigh=128M
+MemoryMax=256M
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

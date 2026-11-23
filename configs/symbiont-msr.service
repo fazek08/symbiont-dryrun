@@ -1,0 +1,12 @@
+[Unit]
+Description=Symbiont V6 MSR Uncore Lock (3.0 GHz), PCIe MRRS & Asymmetric L2 Prefetcher Tuner
+After=systemd-modules-load.service systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/bin/msr-init.sh
+RemainAfterExit=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Symbiont V6 ComfyUI AF_VSOCK (Port 8188) Listener
+
+[Socket]
+ListenStream=vsock::8188
+Accept=no
+
+[Install]
+WantedBy=sockets.target

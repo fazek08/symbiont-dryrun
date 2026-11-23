@@ -1,0 +1,10 @@
+[Unit]
+Description=Symbiont V6.0 - 5-Minute ZFS Snapshot Replication Timer
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

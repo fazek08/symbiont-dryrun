@@ -1,0 +1,9 @@
+[Unit]
+Description=Symbiont V6 Guesthouse Silent Health-Check
+After=zfs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/symbiont-health.sh
+Nice=19
+IOSchedulingClass=idle

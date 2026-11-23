@@ -1,0 +1,17 @@
+[Unit]
+Description=Symbiont V6.0 Guesthouse - Windows 11 Creative VM & GPU-PV Subsystem
+After=zfs.target systemd-udev-settle.service systemd-modules-load.service symbiont-msr.service symbiont-host-daemon.service
+Wants=symbiont-host-daemon.service
+Before=shutdown.target reboot.target halt.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/qemu-launch.py
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=240
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

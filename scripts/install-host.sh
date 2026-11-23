@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# SYMBIONT V6 GUESTHOUSE - UNIFIED HOST INSTALLER (CachyOS Post-Reboot)
+# Egyetlen parancsban elvégzi:
+#   1. Guesthouse 0.6.1+ fordítás és telepítés (natív TU104, patch nélkül)
+#   2. Rust Wayland Viewer natív release fordítás és telepítés
+#   3. Összes host szkript, démon, systemd unit, desktop fájl és NUT/backup konfig
+#   4. Összes háttér-szolgáltatás, timer és VSOCK socket engedélyezése
+#   5. symbiont-preflight.sh ellenőrzés
+#   6. Opcionálisan (--win-iso) a zero-touch Windows 11 LTSC telepítés és VM indítás
+# ==============================================================================
+
+[[ $EUID -eq 0 ]] || { echo "HIBA: Root jogosultság szükséges (futtasd sudo-val)!" >&2; exit 1; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+SYMB_USER="${SUDO_USER:-$(id -nu 1000 2>/dev/null || echo developer)}"
+SYMB_UID="$(id -u "$SYMB_USER")"
+SYMB_GID="$(id -g "$SYMB_USER")"
+SYMB_HOME="$(getent passwd "$SYMB_USER" | cut -d: -f6)"
+[[ -n "$SYMB_HOME" ]] || SYMB_HOME="/home/${SYMB_USER}"
+
+SKIP_GH=0
+SKIP_VIEWER=0
+WIN_ISO=""
+GH_CMD=""
+GH_DISK=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --skip-guesthouse) SKIP_GH=1; shift ;;
+        --skip-viewer)     SKIP_VIEWER=1; shift ;;
+        --win-iso)         WIN_ISO="${2:?Hiányzó érték a --win-iso kapcsolóhoz}"; shift 2 ;;
+        --gh-cmd)          GH_CMD="${2:?Hiányzó érték a --gh-cmd kapcsolóhoz}"; shift 2 ;;
+        --gh-disk)         GH_DISK="${2:?Hiányzó érték a --gh-disk kapcsolóhoz}"; shift 2 ;;
+        -h|--help)
+            cat << 'USAGE'
+Használat: sudo ./scripts/install-host.sh [opciók]
+  --skip-guesthouse    Kihagyja a guesthouse-daemon fordítását (ha már telepítve van)
+  --skip-viewer        Kihagyja a symbiont-wayland-viewer fordítását
+  --win-iso <útvonal>  Preflight után azonnal elindítja a zero-touch Windows telepítést és a VM-et
+  --gh-cmd <parancs>   Továbbadva a guesthouse-import.sh-nak
+  --gh-disk <útvonal>  Továbbadva a guesthouse-import.sh-nak
+USAGE
+            exit 0
+            ;;
+        *) echo "Ismeretlen kapcsoló: $1" >&2; exit 1 ;;
+    esac
+done
+
+run_as_user() {
+    sudo -u "$SYMB_USER" -H env \
+        HOME="$SYMB_HOME" \
+        USER="$SYMB_USER" \
+        XDG_RUNTIME_DIR="/run/user/${SYMB_UID}" \
+        "$@"
+}
+
+echo "=================================================================="
+echo " SYMBIONT V6 GUESTHOUSE - EGYSÉGES HOST TELEPÍTŐ (${SYMB_USER})   "
+echo "=================================================================="
+
+# ------------------------------------------------------------------------------
+echo -e "\n=== [1/6] Guesthouse 0.6.1+ (Natív RTX 2080 / TU104) ==="
+# ------------------------------------------------------------------------------
+GH_SRC_DIR="${SYMB_HOME}/guesthouse"
+if [[ "$SKIP_GH" -eq 1 && -x /usr/local/bin/guesthouse-daemon ]]; then
+    echo "[SKIP] /usr/local/bin/guesthouse-daemon már telepítve."
+else
+    if [[ ! -d "${GH_SRC_DIR}/.git" ]]; then
+        run_as_user git clone --depth 1 https://github.com/d0gkiller87/guesthouse.git "$GH_SRC_DIR"
+    else
+        run_as_user git -C "$GH_SRC_DIR" pull --ff-only || true
+    fi
+    run_as_user cargo build --release --features nvidia --manifest-path "${GH_SRC_DIR}/Cargo.toml"
+    install -m 0755 "${GH_SRC_DIR}/target/release/guesthouse-daemon" /usr/local/bin/guesthouse-daemon
+    echo "[OK] /usr/local/bin/guesthouse-daemon telepítve."
+fi
+
+# ------------------------------------------------------------------------------
+echo -e "\n=== [2/6] Natív Rust Wayland Viewer Fordítása ==="
+# ------------------------------------------------------------------------------
+if [[ "$SKIP_VIEWER" -eq 1 && -x /usr/local/bin/symbiont-wayland-viewer ]]; then
+    echo "[SKIP] /usr/local/bin/symbiont-wayland-viewer már telepítve."
+else
+    [[ -f "${REPO_DIR}/viewer/Cargo.toml" ]] || { echo "HIBA: Hiányzik a ${REPO_DIR}/viewer/Cargo.toml!" >&2; exit 1; }
+    run_as_user cargo build --release --manifest-path "${REPO_DIR}/viewer/Cargo.toml"
+    install -m 0755 "${REPO_DIR}/viewer/target/release/symbiont-wayland-viewer" /usr/local/bin/symbiont-wayland-viewer
+    echo "[OK] /usr/local/bin/symbiont-wayland-viewer telepítve."
+fi
+
+# ------------------------------------------------------------------------------
+echo -e "\n=== [3/6] Szkriptek, Démon, Systemd Unitok és Konfigurációk ==="
+# ------------------------------------------------------------------------------
+shopt -s nullglob
+for f in "${REPO_DIR}"/scripts/*.sh "${REPO_DIR}"/scripts/*.py "${REPO_DIR}"/daemon/*.py; do
+    install -m 0755 "$f" "/usr/local/bin/$(basename "$f")"
+done
+
+for u in "${REPO_DIR}"/configs/*.service "${REPO_DIR}"/configs/*.timer "${REPO_DIR}"/configs/*.socket; do
+    base="$(basename "$u")"
+    [[ "$base" == "comfyui.service" ]] && continue
+    install -m 0644 "$u" "/etc/systemd/system/${base}"
+done
+rm -f /etc/systemd/system/comfyui.service
+
+if [[ -f "${REPO_DIR}/configs/comfyui.service" ]]; then
+    install -d -m 0755 -o "$SYMB_USER" -g "$SYMB_GID" "${SYMB_HOME}/.config/systemd/user"
+    install -m 0644 -o "$SYMB_USER" -g "$SYMB_GID" "${REPO_DIR}/configs/comfyui.service" "${SYMB_HOME}/.config/systemd/user/comfyui.service"
+fi
+
+if [[ -f "${REPO_DIR}/configs/symbiont-restore.desktop" ]]; then
+    install -d -m 0755 -o "$SYMB_USER" -g "$SYMB_GID" "${SYMB_HOME}/.local/share/applications"
+    install -m 0644 -o "$SYMB_USER" -g "$SYMB_GID" "${REPO_DIR}/configs/symbiont-restore.desktop" "${SYMB_HOME}/.local/share/applications/symbiont-restore.desktop"
+    run_as_user update-desktop-database "${SYMB_HOME}/.local/share/applications" 2>/dev/null || true
+fi
+
+install -d -m 0755 /etc/symbiont
+if [[ ! -f /etc/symbiont/offsite-backup.conf ]]; then
+    cat << 'EOF' > /etc/symbiont/offsite-backup.conf
+# Symbiont V6 3-2-1 Off-Site Rclone konfiguráció
+# Állítsd be a titkosított rclone remote nevét (pl. "gdrive_crypt:symbiont-v6"):
+RCLONE_REMOTE=""
+RCLONE_BWLIMIT="0"
+EOF
+    chmod 0600 /etc/symbiont/offsite-backup.conf
+fi
+
+if [[ -d /etc/nut && -f "${REPO_DIR}/configs/upsmon-symbiont.conf" ]]; then
+    install -m 0640 -o root -g nut "${REPO_DIR}/configs/upsmon-symbiont.conf" /etc/nut/upsmon-symbiont.conf 2>/dev/null || \
+        install -m 0644 "${REPO_DIR}/configs/upsmon-symbiont.conf" /etc/nut/upsmon-symbiont.conf
+    if [[ -f /etc/nut/upsmon.conf ]] && ! grep -q "symbiont-ups-shutdown.sh" /etc/nut/upsmon.conf; then
+        printf '\n# Symbiont V6 S4 + ZFS atomikus vészleállítás\nSHUTDOWNCMD "/usr/local/bin/symbiont-ups-shutdown.sh"\n' >> /etc/nut/upsmon.conf
+    fi
+fi
+shopt -u nullglob
+echo "[OK] Binárisok (/usr/local/bin), unitok (/etc/systemd/system) és konfigok telepítve."
+
+# ------------------------------------------------------------------------------
+echo -e "\n=== [4/6] Systemd Szolgáltatások és Timerek Engedélyezése ==="
+# ------------------------------------------------------------------------------
+systemctl daemon-reload
+
+HOST_UNITS=(
+    symbiont-msr.service
+    symbiont-host-daemon.service
+    symbiont-zfs-sync.timer
+    symbiont-tiering-gc.timer
+    symbiont-nvenc-watcher.service
+    symbiont-health.timer
+    symbiont-zfs-maint.timer
+    symbiont-offsite-backup.timer
+    symbiont-comfy-vsock.socket
+)
+
+for unit in "${HOST_UNITS[@]}"; do
+    if [[ -f "/etc/systemd/system/${unit}" ]]; then
+        systemctl enable --now "$unit"
+        echo "  -> Engedélyezve és elindítva: ${unit}"
+    fi
+done
+
+if [[ -f "${SYMB_HOME}/.config/systemd/user/comfyui.service" && -d "/run/user/${SYMB_UID}" ]]; then
+    run_as_user systemctl --user daemon-reload || true
+    if [[ -x "${SYMB_HOME}/ComfyUI/.venv/bin/python" ]]; then
+        run_as_user systemctl --user enable --now comfyui.service || true
+        echo "  -> User unit engedélyezve és elindítva: comfyui.service"
+    else
+        run_as_user systemctl --user enable comfyui.service || true
+        echo "  -> User unit engedélyezve: comfyui.service (a ~/ComfyUI/.venv létrehozása után indul)"
+    fi
+fi
+
+# ------------------------------------------------------------------------------
+echo -e "\n=== [5/6] Pre-Flight Hardver és Rendszer Audit ==="
+# ------------------------------------------------------------------------------
+/usr/local/bin/symbiont-preflight.sh
+
+# ------------------------------------------------------------------------------
+echo -e "\n=== [6/6] Következő Lépés / Zero-Touch Windows Telepítés ==="
+# ------------------------------------------------------------------------------
+if [[ -n "$WIN_ISO" ]]; then
+    IMPORT_ARGS=(--iso "$WIN_ISO")
+    [[ -n "$GH_CMD" ]] && IMPORT_ARGS+=(--gh-cmd "$GH_CMD")
+    [[ -n "$GH_DISK" ]] && IMPORT_ARGS+=(--gh-disk "$GH_DISK")
+    /usr/local/bin/guesthouse-import.sh "${IMPORT_ARGS[@]}"
+    systemctl enable --now symbiont-vm.service
+    echo "[OK] symbiont-vm.service elindítva! Nyisd meg az asztalt: symbiont-wayland-viewer --desktop"
+else
+    echo "Host réteg 100%-ban telepítve és aktív."
+    echo "Következő parancs a zero-touch Windows 11 LTSC telepítéshez:"
+    echo "  sudo /usr/local/bin/guesthouse-import.sh --iso /útvonal/win11_ltsc.iso"
+fi

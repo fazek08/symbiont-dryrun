@@ -1,0 +1,10 @@
+[Unit]
+Description=Symbiont V6 Guesthouse Off-Site 3-2-1 Backup (rclone)
+After=network-online.target zfs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/symbiont-offsite-backup.sh
+Nice=19
+IOSchedulingClass=idle

@@ -1,0 +1,10 @@
+[Unit]
+Description=Symbiont V6 ComfyUI VSOCK-to-TCP (127.0.0.1:8188) Proxy
+Requires=symbiont-comfy-vsock.socket
+After=symbiont-comfy-vsock.socket
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=300 127.0.0.1:8188
+PrivateTmp=yes
+NoNewPrivileges=yes

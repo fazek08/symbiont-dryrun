@@ -967,7 +967,7 @@ jobs:
                   daemon.mem_event.set()
                   await asyncio.sleep(0.1)
                   assert daemon.target_ram_bytes == expanded, "Hiszterézis előtt zsugorította a balloont!"
-                  daemon.surplus_since -= 16.0
+                  daemon.last_expansion_time -= 16.0
                   daemon.mem_event.set()
                   await asyncio.sleep(0.15)
                   assert daemon.target_ram_bytes < expanded, "15s hiszterézis után sem zsugorította a balloont!"

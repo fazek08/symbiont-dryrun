@@ -12,6 +12,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout Symbiont V6
         uses: actions/checkout@v4
@@ -565,6 +566,12 @@ jobs:
 
                   await daemon.set_balloon_bytes(10 * 1024**3 + 77 * 1024**2, wait_ack=True)
                   assert daemon.target_ram_bytes % mod.STEP_BYTES == 0
+                  if getattr(daemon, "qmp_writer", None):
+                      daemon.qmp_writer.close()
+                      await daemon.qmp_writer.wait_closed()
+                  for srv in (qmp_srv, viewer_srv):
+                      if hasattr(srv, "close_clients"):
+                          srv.close_clients()
                   assert daemon.target_ram_bytes == 10 * 1024**3
                   assert qmp_state["actual"] == 10 * 1024**3
 
@@ -621,7 +628,7 @@ jobs:
               httpd.shutdown()
               print("OK Minden symbiont-host-daemon.py runtime asyncio teszt zöld!")
 
-          asyncio.run(run_tests())
+          asyncio.run(asyncio.wait_for(run_tests(), timeout=30.0))
           PY
 
       # ========================================================================

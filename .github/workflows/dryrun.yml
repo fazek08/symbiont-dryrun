@@ -238,7 +238,7 @@ jobs:
             fi
           done
 
-          VFS_BIN="$(command -v virtiofsd || find /usr/lib -name virtiofsd -type f | head -n1)"
+          VFS_BIN="$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1)"
           [[ -n "$VFS_BIN" ]] || { echo "::error::virtiofsd bináris nem található!"; exit 1; }
           HELP_TXT="$("$VFS_BIN" --help)"
           for flag in "--cache" "--inode-file-handles" "--posix-lock" "--flock" "--uid-map" "--gid-map" "--announce-submounts"; do

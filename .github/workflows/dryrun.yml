@@ -20,7 +20,7 @@ jobs:
       - name: Install native build, ZFS, ZRAM, QEMU, Wayland & audit dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -qq \
             shellcheck pkg-config build-essential g++ \
             libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
             zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \

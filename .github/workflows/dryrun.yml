@@ -545,7 +545,7 @@ jobs:
                           else:
                               writer.write(b'{"return": {}}\n')
                           await writer.drain()
-                      finally:
+                  finally:
                       writer.close()
 
               async def viewer_handler(reader, writer):

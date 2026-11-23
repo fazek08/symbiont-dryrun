@@ -284,6 +284,7 @@ jobs:
           git clone --depth 1 https://github.com/fcorbelli/zpaqfranz.git /tmp/zpaqfranz_src
           make -C /tmp/zpaqfranz_src ENABLE_SFTP=no && cp /tmp/zpaqfranz_src/zpaqfranz /tmp/zpaqfranz
           sudo install -m 0755 /tmp/zpaqfranz /usr/local/bin/zpaqfranz
+          set -x
 
           sudo install -m 0755 scripts/symbiont-zfs-sync.sh /usr/local/bin/symbiont-zfs-sync.sh
           sudo install -m 0755 scripts/symbiont-tiering-gc.sh /usr/local/bin/symbiont-tiering-gc.sh

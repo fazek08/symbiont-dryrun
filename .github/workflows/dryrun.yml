@@ -525,25 +525,28 @@ jobs:
               viewer_cmds = []
 
               async def qmp_handler(reader, writer):
-                  writer.write(b'{"QMP": {"version": {"qemu": {"major": 9}}}}\n')
-                  await writer.drain()
-                  while True:
-                      line = await reader.readline()
-                      if not line:
-                          break
-                      cmd = json.loads(line.decode())
-                      ex = cmd.get("execute")
-                      qmp_state["commands"].append(cmd)
-                      if ex == "qmp_capabilities":
-                          writer.write(b'{"return": {}}\n')
-                      elif ex == "query-balloon":
-                          writer.write(json.dumps({"return": {"actual": qmp_state["actual"]}}).encode() + b"\n")
-                      elif ex == "balloon":
-                          qmp_state["actual"] = int(cmd["arguments"]["value"])
-                          writer.write(b'{"return": {}}\n')
-                      else:
-                          writer.write(b'{"return": {}}\n')
+                  try:
+                      writer.write(b'{"QMP": {"version": {"qemu": {"major": 9}}}}\n')
                       await writer.drain()
+                      while True:
+                          line = await reader.readline()
+                          if not line:
+                              break
+                          cmd = json.loads(line.decode())
+                          ex = cmd.get("execute")
+                          qmp_state["commands"].append(cmd)
+                          if ex == "qmp_capabilities":
+                              writer.write(b'{"return": {}}\n')
+                          elif ex == "query-balloon":
+                              writer.write(json.dumps({"return": {"actual": qmp_state["actual"]}}).encode() + b"\n")
+                          elif ex == "balloon":
+                              qmp_state["actual"] = int(cmd["arguments"]["value"])
+                              writer.write(b'{"return": {}}\n')
+                          else:
+                              writer.write(b'{"return": {}}\n')
+                          await writer.drain()
+                      finally:
+                      writer.close()
 
               async def viewer_handler(reader, writer):
                   line = await reader.readline()
@@ -559,19 +562,13 @@ jobs:
               daemon.set_ring0_c6_disable = lambda _d: None
               daemon.set_compute_slices_cpus = lambda _c: None
 
-              async with qmp_srv, viewer_srv:
+              try:
                   # 1. QMP connect & 128 MiB THP balloon clamp
                   assert await daemon.connect_qmp() is True
                   assert daemon.target_ram_bytes == mod.BASE_RAM_BYTES
 
                   await daemon.set_balloon_bytes(10 * 1024**3 + 77 * 1024**2, wait_ack=True)
                   assert daemon.target_ram_bytes % mod.STEP_BYTES == 0
-                  if getattr(daemon, "qmp_writer", None):
-                      daemon.qmp_writer.close()
-                      await daemon.qmp_writer.wait_closed()
-                  for srv in (qmp_srv, viewer_srv):
-                      if hasattr(srv, "close_clients"):
-                          srv.close_clients()
                   assert daemon.target_ram_bytes == 10 * 1024**3
                   assert qmp_state["actual"] == 10 * 1024**3
 
@@ -625,7 +622,14 @@ jobs:
                   assert daemon.target_ram_bytes > mod.BASE_RAM_BYTES
                   assert daemon.target_ram_bytes % mod.STEP_BYTES == 0
 
-              httpd.shutdown()
+              finally:
+                  if getattr(daemon, "qmp_writer", None):
+                      daemon.qmp_writer.close()
+                  for srv in (qmp_srv, viewer_srv):
+                      srv.close()
+                      if hasattr(srv, "close_clients"):
+                          srv.close_clients()
+                  httpd.shutdown()
               print("OK Minden symbiont-host-daemon.py runtime asyncio teszt zöld!")
 
           asyncio.run(asyncio.wait_for(run_tests(), timeout=30.0))

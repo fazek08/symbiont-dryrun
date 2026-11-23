@@ -188,23 +188,24 @@ jobs:
           feats = pkgs[daemon_pkg].get("features", {})
           print(f"Daemon csomag: {daemon_pkg}, features: {sorted(feats.keys())}")
 
-          if "stand-in" in feats:
-              print(f"=== Running cargo test -p {daemon_pkg} --features stand-in ===")
-              subprocess.run([
-                  "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
-                  "-p", daemon_pkg, "--features", "stand-in"
-              ], check=True)
-              print(f"=== Building {daemon_pkg} (--features stand-in) élő handover teszthez ===")
-              subprocess.run([
-                  "cargo", "build", "--manifest-path", "_guesthouse/Cargo.toml",
-                  "-p", daemon_pkg, "--features", "stand-in"
-              ], check=True)
-
           if "nvidia" in feats:
               print(f"=== Running cargo test -p {daemon_pkg} --features nvidia (FakeRm) ===")
               subprocess.run([
                   "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
                   "-p", daemon_pkg, "--features", "nvidia"
+              ], check=True)
+
+          if "stand-in" in feats:
+              si_feats = ",".join([f for f in feats.get("default", []) if "nvidia" not in f] + ["stand-in"])
+              print(f"=== Running cargo test -p {daemon_pkg} --no-default-features --features {si_feats} ===")
+              subprocess.run([
+                  "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
+                  "-p", daemon_pkg, "--no-default-features", "--features", si_feats
+              ], check=True)
+              print(f"=== Building {daemon_pkg} (--no-default-features --features {si_feats}) élő handover teszthez ===")
+              subprocess.run([
+                  "cargo", "build", "--manifest-path", "_guesthouse/Cargo.toml",
+                  "-p", daemon_pkg, "--no-default-features", "--features", si_feats
               ], check=True)
           PY
 

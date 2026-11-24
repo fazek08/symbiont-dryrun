@@ -375,13 +375,13 @@ jobs:
           trap cleanup_zfs EXIT
 
           for img in n1 n2; do
-            truncate -s 640M "${TMP_ZFS}/${img}.img"
+            truncate -s 768M "${TMP_ZFS}/${img}.img"
           done
           for img in sp1 sp2; do
             truncate -s 64M "${TMP_ZFS}/${img}.img"
           done
           for img in p1 p2 p3; do
-            truncate -s 768M "${TMP_ZFS}/${img}.img"
+            truncate -s 896M "${TMP_ZFS}/${img}.img"
           done
           LO_N1=$(sudo losetup --find --show "${TMP_ZFS}/n1.img")
           LO_N2=$(sudo losetup --find --show "${TMP_ZFS}/n2.img")
@@ -456,7 +456,7 @@ jobs:
           echo "KEEP_EXPORT" | sudo tee /nitro/render_cache/export_queue/active.mov >/dev/null
           echo "STALE_CACHE" | sudo tee /nitro/render_cache/old_preview.tmp >/dev/null
           sudo touch -d "10 days ago" /nitro/render_cache/old_preview.tmp /nitro/render_cache/export_queue/active.mov
-          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=1100 status=none 2>/dev/null || true
+          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=1320 status=none 2>/dev/null || true
           sudo zpool sync nitro
           CAP=$(sudo zpool list -H -o cap nitro | tr -d '%')
           echo "Info [3B] nitro telítettség watermark teszt előtt: ${CAP}%"

@@ -378,7 +378,7 @@ jobs:
             truncate -s 384M "${TMP_ZFS}/${img}.img"
           done
           for img in sp1 sp2; do
-            truncate -s 256M "${TMP_ZFS}/${img}.img"
+            truncate -s 64M "${TMP_ZFS}/${img}.img"
           done
           for img in p1 p2 p3; do
             truncate -s 640M "${TMP_ZFS}/${img}.img"

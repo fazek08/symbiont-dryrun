@@ -1336,6 +1336,122 @@ jobs:
                   s.close()
                   proc.wait(timeout=5)
                   print("OK Valós build_qemu_cmd() + QEMU CLI topológia + QMP handshake validálva!")
+
+              # 3. Futásidejű S4/SIGTERM lifecycle teszt (S3 wakeup -> PREPARE_S4 -> balloon 8G -> HIBERNATE_NOW -> ZFS sync + timeout fallback)
+              import json, threading
+
+              def run_s4_scenario(trigger_timeout: bool):
+                  sdir = tdir / ("s4_timeout" if trigger_timeout else "s4_graceful")
+                  sdir.mkdir()
+                  sync_log = sdir / "sync.log"
+                  sync_sh = sdir / "mock-zfs-sync.sh"
+                  sync_sh.write_text("#!/usr/bin/env bash\necho SYNCED >> \"" + str(sync_log) + "\"\n", encoding="utf-8")
+                  sync_sh.chmod(0o755)
+
+                  guest_lines = []
+                  qmp_cmds = []
+                  state_calls = []
+
+                  ctrl_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  ctrl_srv.bind(str(sdir / "guest-ctrl.sock"))
+                  ctrl_srv.listen(4)
+
+                  qmp_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  qmp_srv.bind(str(sdir / "qmp-life.sock"))
+                  qmp_srv.listen(1)
+
+                  class FakeQemu:
+                      def __init__(self):
+                          self.rc = None
+                      def poll(self):
+                          return self.rc
+                      def wait(self, timeout=None):
+                          self.rc = 0
+                          return 0
+
+                  fq = FakeQemu()
+                  hib_event = threading.Event()
+
+                  def ctrl_worker():
+                      ctrl_srv.settimeout(3.0)
+                      while len(guest_lines) < 2:
+                          try:
+                              c, _ = ctrl_srv.accept()
+                          except socket.timeout:
+                              break
+                          with c:
+                              ln = c.recv(256).decode().strip()
+                              guest_lines.append(ln)
+                              if ln == "HIBERNATE_NOW":
+                                  hib_event.set()
+
+                  def qmp_worker():
+                      c, _ = qmp_srv.accept()
+                      c.settimeout(3.0)
+                      with c:
+                          buf_q = b""
+                          while True:
+                              try:
+                                  chunk = c.recv(4096)
+                              except socket.timeout:
+                                  break
+                              if not chunk:
+                                  break
+                              buf_q += chunk
+                              while b"\n" in buf_q:
+                                  raw, buf_q = buf_q.split(b"\n", 1)
+                                  if not raw.strip():
+                                      continue
+                                  cmd = json.loads(raw.decode())
+                                  ex = cmd.get("execute")
+                                  qmp_cmds.append(ex)
+                                  if ex == "query-status":
+                                      c.sendall(b'{"return": {"status": "suspended"}}\n')
+                                  elif ex == "query-balloon":
+                                      c.sendall(json.dumps({"return": {"actual": 8 * 1024**3}}).encode() + b"\n")
+                                  elif ex == "system_powerdown":
+                                      c.sendall(b'{"return": {}}\n{"event": "SHUTDOWN"}\n')
+                                  elif ex == "quit":
+                                      c.sendall(b'{"return": {}}\n')
+                                      fq.rc = 0
+                                      return
+                                  else:
+                                      c.sendall(b'{"return": {}}\n')
+                              if not trigger_timeout and hib_event.is_set():
+                                  hib_event.clear()
+                                  c.sendall(b'{"event": "SHUTDOWN"}\n')
+
+                  t_ctrl = threading.Thread(target=ctrl_worker, daemon=True)
+                  t_qmp = threading.Thread(target=qmp_worker, daemon=True)
+                  t_ctrl.start(); t_qmp.start()
+
+                  cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  cli.connect(str(sdir / "qmp-life.sock"))
+                  try:
+                      rc = ql.run_lifecycle_loop(
+                          fq, cli, bytearray(), lambda: True,
+                          run_dir=sdir, s4_timeout=0.3, sync_script=str(sync_sh),
+                          on_save_s4=lambda: state_calls.append("save"),
+                          on_clear_s4=lambda: state_calls.append("clear"),
+                      )
+                  finally:
+                      cli.close(); ctrl_srv.close(); qmp_srv.close()
+                      t_ctrl.join(timeout=2.0); t_qmp.join(timeout=2.0)
+
+                  assert rc == 0
+                  assert guest_lines == ["PREPARE_S4", "HIBERNATE_NOW"], f"Hibás guest S4 szekvencia: {guest_lines}"
+                  assert "system_wakeup" in qmp_cmds and "balloon" in qmp_cmds and "quit" in qmp_cmds
+                  assert sync_log.read_text(encoding="utf-8").strip() == "SYNCED"
+                  if trigger_timeout:
+                      assert "system_powerdown" in qmp_cmds
+                      assert state_calls == ["clear"], f"Timeoutnál clear_zram_s4_state kellett volna: {state_calls}"
+                  else:
+                      assert "system_powerdown" not in qmp_cmds
+                      assert state_calls == ["save"], f"Sikeres S4-nél save_zram_s4_state kellett volna: {state_calls}"
+
+              run_s4_scenario(trigger_timeout=False)
+              run_s4_scenario(trigger_timeout=True)
+              print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
               finally:
                   if proc.poll() is None:
                       proc.kill(); proc.wait()

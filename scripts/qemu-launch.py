@@ -285,6 +285,108 @@ def build_qemu_cmd(
     return qemu_cmd
 
 
+def run_lifecycle_loop(
+    qemu: subprocess.Popen,
+    qmp_sock: socket.socket,
+    qmp_buf: bytearray,
+    is_stop_requested,
+    *,
+    run_dir: Path = RUN_DIR,
+    s4_timeout: float = 90.0,
+    sync_script: str = "/usr/local/bin/symbiont-zfs-sync.sh",
+    on_save_s4=save_zram_s4_state,
+    on_clear_s4=clear_zram_s4_state,
+) -> int:
+    qmp_sock.settimeout(0.2)
+    stop_dispatched = False
+    stop_deadline_fired = False
+    s4_sent = False
+    stop_started_at = 0.0
+    pending_events: list[dict] = []
+
+    def send_guest_line(line: bytes) -> bool:
+        ctrl_sock_path = run_dir / "guest-ctrl.sock"
+        if ctrl_sock_path.is_socket():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cs:
+                    cs.settimeout(1.0)
+                    cs.connect(str(ctrl_sock_path))
+                    cs.sendall(line)
+                    return True
+            except Exception:
+                pass
+        for _ in range(10):
+            try:
+                with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as vs:
+                    vs.settimeout(1.0)
+                    vs.connect((3, 5002))
+                    vs.sendall(line)
+                    return True
+            except Exception:
+                time.sleep(0.3)
+        return False
+
+    while qemu.poll() is None:
+        if is_stop_requested() and not stop_dispatched:
+            stop_dispatched = True
+            stop_started_at = time.monotonic()
+            try:
+                st = qmp_exec(qmp_sock, qmp_buf, {"execute": "query-status"}, pending_events).get("return", {}).get("status", "")
+                if st == "suspended":
+                    qmp_exec(qmp_sock, qmp_buf, {"execute": "system_wakeup"}, pending_events)
+                    time.sleep(0.5)
+            except Exception:
+                pass
+            s4_sent = send_guest_line(b"PREPARE_S4\n")
+            if s4_sent:
+                try:
+                    base_bytes = 8 * 1024**3
+                    qmp_exec(qmp_sock, qmp_buf, {"execute": "balloon", "arguments": {"value": base_bytes}}, pending_events)
+                    for _ in range(300):
+                        res = qmp_exec(qmp_sock, qmp_buf, {"execute": "query-balloon"}, pending_events)
+                        if res.get("return", {}).get("actual", 0) <= base_bytes:
+                            break
+                        time.sleep(0.05)
+                except Exception:
+                    pass
+                s4_sent = send_guest_line(b"HIBERNATE_NOW\n")
+
+            if not s4_sent:
+                stop_deadline_fired = True
+                try:
+                    qmp_exec(qmp_sock, qmp_buf, {"execute": "system_powerdown"}, pending_events)
+                except Exception:
+                    pass
+        if stop_dispatched and not stop_deadline_fired and (time.monotonic() - stop_started_at) >= s4_timeout:
+            stop_deadline_fired = True
+            try:
+                qmp_exec(qmp_sock, qmp_buf, {"execute": "system_powerdown"}, pending_events)
+            except Exception:
+                pass
+        try:
+            msg = pending_events.pop(0) if pending_events else qmp_recv(qmp_sock, qmp_buf)
+            if msg is None:
+                break
+            if msg.get("event") == "SHUTDOWN":
+                qmp_exec(qmp_sock, qmp_buf, {"execute": "quit"})
+                try:
+                    qemu.wait(timeout=15.0)
+                except subprocess.TimeoutExpired:
+                    stop_proc(qemu, 5.0)
+                if s4_sent and not stop_deadline_fired:
+                    on_save_s4()
+                else:
+                    on_clear_s4()
+                if os.path.exists(sync_script):
+                    subprocess.run([sync_script], check=False)
+                break
+        except socket.timeout:
+            continue
+        except Exception:
+            break
+    return qemu.wait()
+
+
 def main() -> int:
     if os.geteuid() != 0:
         print("HIBA: Root jogosultság szükséges!", file=sys.stderr)
@@ -451,94 +553,7 @@ def main() -> int:
             if iot["id"] in IOTHREAD_CORES:
                 os.sched_setaffinity(iot["thread-id"], IOTHREAD_CORES[iot["id"]])
 
-        qmp_sock.settimeout(0.2)
-        stop_dispatched = False
-        stop_deadline_fired = False
-        s4_sent = False
-        stop_started_at = 0.0
-        pending_events = []
-
-        def send_guest_line(line: bytes) -> bool:
-            ctrl_sock_path = RUN_DIR / "guest-ctrl.sock"
-            if ctrl_sock_path.is_socket():
-                try:
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cs:
-                        cs.settimeout(1.0)
-                        cs.connect(str(ctrl_sock_path))
-                        cs.sendall(line)
-                        return True
-                except Exception:
-                    pass
-            for _ in range(10):
-                try:
-                    with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as vs:
-                        vs.settimeout(1.0)
-                        vs.connect((3, 5002))
-                        vs.sendall(line)
-                        return True
-                except Exception:
-                    time.sleep(0.3)
-            return False
-
-        while qemu.poll() is None:
-            if stop_requested and not stop_dispatched:
-                stop_dispatched = True
-                stop_started_at = time.monotonic()
-                try:
-                    st = qmp_exec(qmp_sock, qmp_buf, {"execute": "query-status"}, pending_events).get("return", {}).get("status", "")
-                    if st == "suspended":
-                        qmp_exec(qmp_sock, qmp_buf, {"execute": "system_wakeup"}, pending_events)
-                        time.sleep(0.5)
-                except Exception:
-                    pass
-                s4_sent = send_guest_line(b"PREPARE_S4\n")
-                if s4_sent:
-                    try:
-                        base_bytes = 8 * 1024**3
-                        qmp_exec(qmp_sock, qmp_buf, {"execute": "balloon", "arguments": {"value": base_bytes}}, pending_events)
-                        for _ in range(300):
-                            res = qmp_exec(qmp_sock, qmp_buf, {"execute": "query-balloon"}, pending_events)
-                            if res.get("return", {}).get("actual", 0) <= base_bytes:
-                                break
-                            time.sleep(0.05)
-                    except Exception:
-                        pass
-                    s4_sent = send_guest_line(b"HIBERNATE_NOW\n")
-
-                if not s4_sent:
-                    stop_deadline_fired = True
-                    try:
-                        qmp_exec(qmp_sock, qmp_buf, {"execute": "system_powerdown"}, pending_events)
-                    except Exception:
-                        pass
-            if stop_dispatched and not stop_deadline_fired and (time.monotonic() - stop_started_at) >= 90.0:
-                stop_deadline_fired = True
-                try:
-                    qmp_exec(qmp_sock, qmp_buf, {"execute": "system_powerdown"}, pending_events)
-                except Exception:
-                    pass
-            try:
-                msg = pending_events.pop(0) if pending_events else qmp_recv(qmp_sock, qmp_buf)
-                if msg is None:
-                    break
-                if msg.get("event") == "SHUTDOWN":
-                    qmp_exec(qmp_sock, qmp_buf, {"execute": "quit"})
-                    try:
-                        qemu.wait(timeout=15.0)
-                    except subprocess.TimeoutExpired:
-                        stop_proc(qemu, 5.0)
-                    if s4_sent and not stop_deadline_fired:
-                        save_zram_s4_state()
-                    else:
-                        clear_zram_s4_state()
-                    if os.path.exists("/usr/local/bin/symbiont-zfs-sync.sh"):
-                        subprocess.run(["/usr/local/bin/symbiont-zfs-sync.sh"], check=False)
-                    break
-            except socket.timeout:
-                continue
-            except Exception:
-                break
-        return qemu.wait()
+        return run_lifecycle_loop(qemu, qmp_sock, qmp_buf, lambda: stop_requested)
     finally:
         if qmp_sock is not None:
             try:

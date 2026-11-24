@@ -1295,7 +1295,14 @@ jobs:
                           conn.send(frame_pkt)
                       finally:
                           os.close(mfd)
-                      time.sleep(0.2)
+                      got_release = False
+                      for _ in range(10):
+                          pkt = conn.recv(256)
+                          rm, rv, rk = struct.unpack_from("<4sHH", pkt, 0)
+                          if rm == b"GHFR" and rv == 2 and rk == 4:
+                              got_release = True
+                              break
+                      assert got_release, "A viewer nem küldött vissza GH_MSG_RELEASE (kind=4) csomagot!"
                       assert viewer.poll() is None
                       conn.close()
                       print("OK Élő Wayland viewer GHFR v2 + XR24-only + GH_MSG_LIGHT + OPEN_HEAD teszt zöld!")
@@ -1355,6 +1362,7 @@ jobs:
 
           # 2. Upstream Guesthouse 0.8.0 contract-check
           gh = pathlib.Path("_guesthouse")
+          assert gh.is_dir(), "Hiányzik az upstream _guesthouse klón!"
           if gh.is_dir():
               rs_files = list(gh.rglob("*.rs"))
               gh_text = "\n".join(f.read_text(errors="ignore") for f in rs_files)

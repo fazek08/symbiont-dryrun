@@ -1086,7 +1086,7 @@ jobs:
                   assert ql.qmp_exec(s, buf, {"execute": "query-status"})["return"]["status"] == "prelaunch"
                   pci_devs = [d for b in ql.qmp_exec(s, buf, {"execute": "query-pci"})["return"] for d in b.get("devices", [])]
                   virtio_cnt = sum(1 for d in pci_devs if d.get("id", {}).get("vendor") == 0x1af4)
-                  assert virtio_cnt >= 6, f"Elvárt >=6 VirtIO PCI eszköz, kapott: {virtio_cnt}"
+                  assert virtio_cnt >= 5, f"Elvárt >=5 VirtIO PCI eszköz, kapott: {virtio_cnt}"
                   assert len(ql.qmp_exec(s, buf, {"execute": "query-cpus-fast"})["return"]) == 4
                   iots = {x["id"] for x in ql.qmp_exec(s, buf, {"execute": "query-iothreads"})["return"]}
                   assert {"iothread-sas", "iothread-scratch", "iothread-nvme"}.issubset(iots)
@@ -1281,6 +1281,9 @@ jobs:
                       ql.qmp_recv(s, buf)
                       assert "return" in ql.qmp_exec(s, buf, {"execute": "qmp_capabilities"})
                       assert ql.qmp_exec(s, buf, {"execute": "query-status"})["return"]["status"] == "prelaunch"
+                      pci_devs = [d for b in ql.qmp_exec(s, buf, {"execute": "query-pci"})["return"] for d in b.get("devices", [])]
+                      virtio_cnt = sum(1 for d in pci_devs if d.get("id", {}).get("vendor") == 0x1af4)
+                      assert virtio_cnt >= 6, f"Elvárt >=6 VirtIO PCI eszköz, kapott: {virtio_cnt}"
                       ql.qmp_exec(s, buf, {"execute": "quit"})
                   qp.wait(timeout=5)
                   print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")

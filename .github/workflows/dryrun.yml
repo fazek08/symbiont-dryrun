@@ -192,8 +192,8 @@ jobs:
               elif rs_enum[k] != v:
                   errors.append(f"InputEventType.{k} eltérés: C#={v} vs Rust={rs_enum[k]}")
 
-          if "~3" not in cs_txt or "32767" not in cs_txt:
-              errors.append("SymbiontGuestCore.cs: hiányzik a 4-byte display alignment (~3) vagy a PT_PEN (32767) skálázás")
+          if "~3" not in cs_txt or "PT_PEN" not in cs_txt or "1024.0" not in cs_txt:
+              errors.append("SymbiontGuestCore.cs: hiányzik a 4-byte display alignment (~3) vagy a PT_PEN (1024) nyomás-skálázás")
 
           # C# InputPacket 64B & Pack=1
           if not re.search(r"Pack\s*=\s*1", cs_txt) or not re.search(r"repr\(C", rs_txt):

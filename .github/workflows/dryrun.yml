@@ -1384,12 +1384,16 @@ jobs:
 
                   def qmp_worker():
                       c, _ = qmp_srv.accept()
-                      c.settimeout(3.0)
+                      c.settimeout(0.05)
                       with c:
                           buf_q = b""
-                          while True:
+                          t_end = time.monotonic() + 5.0
+                          while time.monotonic() < t_end:
+                              if not trigger_timeout and hib_event.is_set():
+                                  hib_event.clear()
+                                  c.sendall(b'{"event": "SHUTDOWN"}\n')
                               try: chunk = c.recv(4096)
-                              except socket.timeout: break
+                              except socket.timeout: continue
                               if not chunk: break
                               buf_q += chunk
                               while b"\n" in buf_q:
@@ -1423,7 +1427,7 @@ jobs:
                   try:
                       rc = ql.run_lifecycle_loop(
                           fq, cli, bytearray(), lambda: True,
-                          run_dir=sdir, s4_timeout=0.3, sync_script=str(sync_sh),
+                          run_dir=sdir, s4_timeout=1.5, sync_script=str(sync_sh),
                           on_save_s4=lambda: state_calls.append("save"),
                           on_clear_s4=lambda: state_calls.append("clear"),
                       )

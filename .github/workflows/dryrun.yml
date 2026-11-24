@@ -1157,6 +1157,16 @@ jobs:
                               vs.connect(str(viewer_sock))
                               vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
 
+                      # GH_MSG_RING (kind=2, SCM_RIGHTS memfd) + GH_MSG_FRAME (kind=3, 60 byte)
+                      mfd = os.memfd_create("gh-test-slot", 0)
+                      os.ftruncate(mfd, 64 * 64 * 4)
+                      try:
+                          ring_pkt = struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)
+                          conn.sendmsg([ring_pkt], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", mfd))])
+                          frame_pkt = struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0)
+                          conn.send(frame_pkt)
+                      finally:
+                          os.close(mfd)
                       time.sleep(0.2)
                       assert viewer.poll() is None
                       conn.close()
@@ -1187,7 +1197,8 @@ jobs:
       - name: Production-Parity Gate (0.8.0 contract, live virtiofsd, systemd & shellcheck)
         run: |
           set -euo pipefail
-          shellcheck -S error scripts/*.sh
+          grep -lE '^#!/.*(sh|bash)' scripts/*.sh | xargs -r shellcheck -S error
+          python3 -m py_compile scripts/symbiont-spawn.sh
           if ! command -v virtiofsd >/dev/null 2>&1 && [ ! -x /usr/libexec/virtiofsd ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq virtiofsd
           fi
@@ -1214,7 +1225,9 @@ jobs:
               rs_files = list(gh.rglob("*.rs"))
               gh_text = "\n".join(f.read_text(errors="ignore") for f in rs_files)
               assert "GHFR" in gh_text, "Upstream Guesthouse-ban nem található GHFR magic!"
-              print("OK Upstream Guesthouse GHFR contract jelen van")
+              all_src = "\n".join(f.read_text(errors="ignore") for f in gh.rglob("*") if f.suffix in (".rs", ".c", ".h", ".cpp", ".inf"))
+              has_vdd = any(k in all_src for k in ("GuesthouseDisplay", "0x0022A000", "ZAKO"))
+              print(f"OK Upstream Guesthouse GHFR contract jelen van (display_driver_markers={has_vdd})")
 
           # 3. Élő virtiofsd + QEMU vhost-user-fs-pci handshake (mind a 6 tag)
           vfsd = shutil.which("virtiofsd") or "/usr/libexec/virtiofsd"

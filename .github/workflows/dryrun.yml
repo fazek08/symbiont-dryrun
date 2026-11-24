@@ -1061,8 +1061,6 @@ jobs:
                   "-drive", f"file={zram3},format=raw,if=none,id=drv-zram3,cache=none,aio=threads",
                   "-device", "virtio-blk-pci,drive=drv-zram3,id=blk-scratch,iothread=iothread-scratch,num-queues=4,queue-size=1024",
               ]
-              for tag, sp, _ in vfs_socks:
-                  qemu_cmd.extend(["-chardev", f"socket,id=chr-{tag},path={sp},server=on,wait=off", "-device", f"vhost-user-fs-pci,chardev=chr-{tag},tag={tag},queue-size=1024"])
               qemu_cmd.extend(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36", "-qmp", f"unix:{qmp1},server=on,wait=off", "-qmp", f"unix:{qmp2},server=on,wait=off"])
 
               proc = subprocess.Popen(qemu_cmd, pass_fds=(13,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

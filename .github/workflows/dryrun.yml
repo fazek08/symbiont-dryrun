@@ -1277,8 +1277,7 @@ jobs:
                   while time.monotonic() < deadline:
                       if proc.poll() is not None:
                           out = proc.stdout.read() if proc.stdout else ""
-                          print(f"::error::QEMU CLI dry-run elutasította az argumentumokat:
-{out}")
+                          print(f"::error::QEMU CLI dry-run elutasította az argumentumokat:\n{out}")
                           sys.exit(1)
                       if qmp1.exists() and qmp2.exists():
                           break

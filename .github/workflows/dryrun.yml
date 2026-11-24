@@ -765,7 +765,7 @@ jobs:
                   if sym not in fs_txt:
                       errors.append(f"Guesthouse frame-socket üzenettípus megváltozott: {sym}")
 
-              gh_kinds = dict(re.findall(r'const\s+KIND_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
+              gh_kinds = dict(re.findall(r'const\s+(?:KIND_)?(HELLO|RING|FRAME|RELEASE|LIGHT|CURSOR_WANTED|CURSOR_SHAPE|CURSOR_MOVE)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
               vw_kinds = dict(re.findall(r'const\s+GH_MSG_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', viewer_rs))
               shared_kinds = set(gh_kinds) & set(vw_kinds)
               if len(shared_kinds) < 7:

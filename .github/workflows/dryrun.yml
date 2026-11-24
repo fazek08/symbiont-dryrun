@@ -1338,8 +1338,7 @@ jobs:
           gh = pathlib.Path("_guesthouse")
           if gh.is_dir():
               rs_files = list(gh.rglob("*.rs"))
-              gh_text = "
-".join(f.read_text(errors="ignore") for f in rs_files)
+              gh_text = "\n".join(f.read_text(errors="ignore") for f in rs_files)
               assert "GHFR" in gh_text, "Upstream Guesthouse-ban nem található GHFR magic!"
               print("OK Upstream Guesthouse GHFR contract jelen van")
 
@@ -1376,8 +1375,7 @@ jobs:
                   procs.append(qp)
                   for _ in range(100):
                       if qp.poll() is not None:
-                          sys.exit(f"QEMU + virtiofsd hiba:
-{qp.stdout.read()}")
+                          sys.exit(f"QEMU + virtiofsd hiba:\n{qp.stdout.read()}")
                       if qmp.exists(): break
                       time.sleep(0.05)
                   buf = bytearray()

@@ -255,6 +255,7 @@ jobs:
 
           # 3A. In-kernel ZRAM teszt (Host swap + Guest NTFS scratch/pagefile ZRAM)
           sudo modprobe zram num_devices=2
+          while [[ ! -d /sys/block/zram1 ]]; do sudo cat /sys/class/zram-control/hot_add >/dev/null; done
           cleanup_zram() {
             sudo swapoff /dev/zram0 2>/dev/null || true
             for d in 0 1; do

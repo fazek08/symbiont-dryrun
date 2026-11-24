@@ -192,6 +192,9 @@ jobs:
               elif rs_enum[k] != v:
                   errors.append(f"InputEventType.{k} eltérés: C#={v} vs Rust={rs_enum[k]}")
 
+          if "~3" not in cs_txt or "32767" not in cs_txt:
+              errors.append("SymbiontGuestCore.cs: hiányzik a 4-byte display alignment (~3) vagy a PT_PEN (32767) skálázás")
+
           # C# InputPacket 64B & Pack=1
           if not re.search(r"Pack\s*=\s*1", cs_txt) or not re.search(r"repr\(C", rs_txt):
               errors.append("InputPacket packed struktúra jelölő hiányzik (Pack=1 / repr(C, packed))")
@@ -267,10 +270,9 @@ jobs:
           trap cleanup_zram EXIT
 
           for d in 0 1; do
-            if [[ -f "/sys/block/zram${d}/recomp_algorithm" ]]; then
-              echo "algo=zstd priority=1" | sudo tee "/sys/block/zram${d}/recomp_algorithm" >/dev/null
-              grep -q "zstd" "/sys/block/zram${d}/recomp_algorithm"
-            fi
+            test -f "/sys/block/zram${d}/recomp_algorithm"
+            echo "algo=zstd priority=1" | sudo tee "/sys/block/zram${d}/recomp_algorithm" >/dev/null
+            grep -q "zstd" "/sys/block/zram${d}/recomp_algorithm"
             echo "lz4" | sudo tee "/sys/block/zram${d}/comp_algorithm" >/dev/null
             echo "64M" | sudo tee "/sys/block/zram${d}/disksize" >/dev/null
           done
@@ -475,6 +477,7 @@ jobs:
                       [
                           "python3", "scripts/symbiont-spawn.sh", "custom", "4", "1923", "1081",
                           r"C:\Program Files\Blender\blender.exe", "blender", "Blender Studio",
+                          "/nitro/creative_projects/Scene/test.blend",
                       ],
                       env=sp_env, capture_output=True, text=True
                   )
@@ -486,6 +489,7 @@ jobs:
                       c.close()
                   assert msgs[0] == "OPEN_HEAD 4 1920 1080 blender Blender Studio", f"Hibás OPEN_HEAD: {msgs[0]}"
                   assert r"SPAWN_HEAD 4 1920 1080 C:\Program Files\Blender\blender.exe" in msgs[1]
+                  assert r"Z:\Scene\test.blend" in msgs[1], f"Hiányzó Z:\\ útvonal-fordítás: {msgs[1]}"
               finally:
                   s_ctrl.close()
                   s_view.close()
@@ -642,6 +646,7 @@ jobs:
           feats = pkgs[daemon_pkg].get("features", {})
           print(f"Daemon csomag: {daemon_pkg}, features: {sorted(feats.keys())}")
 
+          assert "nvidia" in feats, f"Hiányzó nvidia feature a {daemon_pkg} csomagból!"
           if "nvidia" in feats:
               print(f"=== Running cargo test -p {daemon_pkg} --features nvidia (FakeRm) ===")
               subprocess.run([
@@ -654,6 +659,7 @@ jobs:
                   "-p", daemon_pkg, "--features", "nvidia"
               ], check=True)
 
+          assert "stand-in" in feats, f"Hiányzó stand-in feature a {daemon_pkg} csomagból!"
           if "stand-in" in feats:
               si_feats = ",".join([f for f in feats.get("default", []) if "nvidia" not in f] + ["stand-in"])
               print(f"=== Running cargo test -p {daemon_pkg} --no-default-features --features {si_feats} ===")
@@ -677,8 +683,8 @@ jobs:
           gh = pathlib.Path("_guesthouse")
           test_files = sorted(gh.rglob("*_test.cpp"))
           if not test_files:
-              print("Info: nincs *_test.cpp fájl az upstream Guesthouse repóban.")
-              sys.exit(0)
+              print("::error::Nincs *_test.cpp fájl az upstream Guesthouse repóban!")
+              sys.exit(1)
 
           for tf in test_files:
               drv_root = tf.parent.parent
@@ -696,8 +702,8 @@ jobs:
                   if extra:
                       res = subprocess.run(cmd[:-2] + extra + cmd[-2:], capture_output=True, text=True)
               if res.returncode != 0:
-                  print(f"::warning::C++ teszt fordítása kihagyva ({tf.name}): {res.stderr.splitlines()[:4]}")
-                  continue
+                  print(f"::error::C++ teszt fordítása sikertelen ({tf.name}):\n{res.stderr}")
+                  sys.exit(1)
               print(f"=== Running {out_bin.name} ===")
               subprocess.run([str(out_bin)], check=True)
               print(f"OK {tf.name} PASS")
@@ -740,8 +746,10 @@ jobs:
           if not fs_txt:
               errors.append("frame-socket crate nem található a Guesthouse main branchen!")
           else:
-              m_ver = re.search(r'pub\s+const\s+VERSION\s*:\s*\w+\s*=\s*(\d+)', fs_txt)
-              if m_ver and m_ver.group(1) != "2":
+              m_ver = re.search(r'(?:pub\s+)?const\s+VERSION\s*:\s*\w+\s*=\s*(\d+)', fs_txt)
+              if not m_ver:
+                  errors.append("Guesthouse frame-socket VERSION konstans nem található!")
+              elif m_ver.group(1) != "2":
                   errors.append(f"Guesthouse frame-socket VERSION={m_ver.group(1)} (Symbiont viewer GHFR v2-re készült!)")
               if '"frames.sock"' not in fs_txt:
                   errors.append("Guesthouse frame-socket SOCKET_NAME már nem 'frames.sock'!")
@@ -753,13 +761,13 @@ jobs:
 
               gh_kinds = dict(re.findall(r'const\s+KIND_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
               vw_kinds = dict(re.findall(r'const\s+GH_MSG_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', viewer_rs))
-              for name, gh_val in gh_kinds.items():
-                  if name in vw_kinds and vw_kinds[name] != gh_val:
-                      errors.append(f"GHFR wire kind eltérés ({name}): Guesthouse={gh_val} vs viewer={vw_kinds[name]}")
-              if gh_kinds and vw_kinds:
-                  print(f"OK [6A.1] frame-socket GHFR v2 wire kind egyezik ({len(set(gh_kinds) & set(vw_kinds))} típus ellenőrizve)")
-              else:
-                  print("OK [6A.1] frame-socket GHFR v2 szerződés egyezik")
+              shared_kinds = set(gh_kinds) & set(vw_kinds)
+              if len(shared_kinds) < 7:
+                  errors.append(f"GHFR wire kind definíciók hiányosak (gh={len(gh_kinds)}, vw={len(vw_kinds)}, közös={len(shared_kinds)})")
+              for name in shared_kinds:
+                  if vw_kinds[name] != gh_kinds[name]:
+                      errors.append(f"GHFR wire kind eltérés ({name}): Guesthouse={gh_kinds[name]} vs viewer={vw_kinds[name]}")
+              print(f"OK [6A.1] frame-socket GHFR v2 wire kind egyezik ({len(shared_kinds)} típus ellenőrizve)")
 
           if "0x34325258" not in viewer_rs and "XR24" not in viewer_rs:
               errors.append("viewer/src/main.rs nem tartalmazza a FOURCC_XR24 formátumot!")
@@ -788,12 +796,12 @@ jobs:
                   warnings.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
 
           if gh_all_cpp:
-              if "DA9F8C2B" in gh_all_cpp.upper() and "0XDA9F8C2B" not in guest_cs.upper():
-                  errors.append("GUID_DEVINTERFACE_ZAKO_VDD_CONTROL eltér a SymbiontGuestCore.cs-ben")
-              if "XORCURSORSUPPORTLEVEL" in gh_all_cpp and 'XORCURSORSUPPORTLEVEL" -Value 0' not in guest_ps1:
-                  errors.append("guest-setup.ps1 nem állítja 0-ra az XORCURSORSUPPORTLEVEL-t")
-              if "SETMODES" in gh_all_cpp and "SETMODES" not in guest_cs:
-                  errors.append("SymbiontGuestCore.cs-ből hiányzik a SETMODES parancs")
+              if "DA9F8C2B" not in gh_all_cpp.upper() or "0XDA9F8C2B" not in guest_cs.upper():
+                  errors.append("GUID_DEVINTERFACE_ZAKO_VDD_CONTROL hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
+              if "XORCURSORSUPPORTLEVEL" not in gh_all_cpp or 'XORCURSORSUPPORTLEVEL" -Value 0' not in guest_ps1:
+                  errors.append("XORCURSORSUPPORTLEVEL=0 szerződés hiányzik vagy eltér (upstream C++ <-> guest-setup.ps1)")
+              if "SETMODES" not in gh_all_cpp or "SETMODES" not in guest_cs:
+                  errors.append("SETMODES VDD vezérlőparancs hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
               print("OK [6A.4] Windows GuesthouseDisplay VDD/Kurzor szerződés egyezik")
           else:
               errors.append("C/C++ Windows display driver forrásfájlok nem találhatók az upstream Guesthouse repóban!")
@@ -1506,7 +1514,10 @@ jobs:
           if (mappedX < 3519 || mappedX > 3521 || mappedY != 1079)
               throw new Exception($"PT_PEN skálázás hibás: ({mappedX}, {mappedY})");
 
-          foreach (var t in typeof(InputPacket).Assembly.GetTypes())
+          var asmTypes = typeof(InputPacket).Assembly.GetTypes();
+          if (asmTypes.Length < 3)
+              throw new Exception($"Túl kevés típus a SymbiontGuestCore.dll-ben: {asmTypes.Length}");
+          foreach (var t in asmTypes)
           foreach (var m in t.GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)) {
               var attr = (DllImportAttribute?)Attribute.GetCustomAttribute(m, typeof(DllImportAttribute));
               if (attr == null) continue;

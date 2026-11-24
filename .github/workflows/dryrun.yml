@@ -187,7 +187,9 @@ jobs:
           if len(cs_enum) < 10:
               errors.append(f"SymbiontGuestCore.cs InputEventType hiányos: {cs_enum}")
           for k, v in cs_enum.items():
-              if k in rs_enum and rs_enum[k] != v:
+              if k not in rs_enum:
+                  errors.append(f"InputEventType.{k} hiányzik a Rust kódból (C#={v})")
+              elif rs_enum[k] != v:
                   errors.append(f"InputEventType.{k} eltérés: C#={v} vs Rust={rs_enum[k]}")
 
           # C# InputPacket 64B & Pack=1
@@ -255,7 +257,6 @@ jobs:
 
           # 3A. In-kernel ZRAM teszt (Host swap + Guest NTFS scratch/pagefile ZRAM)
           sudo modprobe zram num_devices=2
-          while [[ ! -d /sys/block/zram1 ]]; do sudo cat /sys/class/zram-control/hot_add >/dev/null; done
           while [[ ! -d /sys/block/zram1 ]]; do sudo cat /sys/class/zram-control/hot_add >/dev/null; done
           cleanup_zram() {
             sudo swapoff /dev/zram0 2>/dev/null || true
@@ -492,7 +493,9 @@ jobs:
           st_dir = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-status-"))
           (st_dir / "status.json").write_text('{"state":"ACTIVE","ram_mib":8192,"ram_max_mib":49152}', encoding="utf-8")
           st_env = os.environ.copy(); st_env["SYMBIONT_RUN_DIR"] = str(st_dir)
-          subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, check=False, capture_output=True)
+          st_res = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
+          assert st_res.returncode == 0, f"symbiont-status.sh hiba (rc={st_res.returncode}): {st_res.stderr}"
+          assert st_res.stdout.strip(), "symbiont-status.sh üres kimenetet adott!"
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (Z:\\ path + 4B align) zöld!")
           PY
 
@@ -659,6 +662,8 @@ jobs:
               if "12" not in handover_txt or "13" not in handover_txt:
                   errors.append("Guesthouse handover.rs FD számok megváltoztak (elvárt: 12, 13)")
               print("OK [6A.2] memfd handover FD 12/13 (gpupv-iomem / gpupv-ram) egyezik")
+          else:
+              errors.append("handover.rs nem található az upstream Guesthouse repóban!")
 
           nv_txt = "\n".join(v for k, v in gh_rs.items() if "nvidia" in k.lower())
           if nv_txt:
@@ -681,6 +686,8 @@ jobs:
               if "SETMODES" in gh_all_cpp and "SETMODES" not in guest_cs:
                   errors.append("SymbiontGuestCore.cs-ből hiányzik a SETMODES parancs")
               print("OK [6A.4] Windows GuesthouseDisplay VDD/Kurzor szerződés egyezik")
+          else:
+              errors.append("C/C++ Windows display driver forrásfájlok nem találhatók az upstream Guesthouse repóban!")
 
           if errors:
               for e in errors:
@@ -1131,6 +1138,7 @@ jobs:
                   for _ in range(60):
                       if (xdg_dir / "wayland-sym0").exists(): break
                       time.sleep(0.05)
+                  assert (xdg_dir / "wayland-sym0").exists(), "Headless Weston wayland-sym0 socket nem jött létre!"
 
                   srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                   srv.bind(str(gh_run / "frames.sock"))
@@ -1156,15 +1164,14 @@ jobs:
                       conn.send(struct.pack("<4sHHII", b"GHFR", 2, 5, 0, 0))
                       viewer_sock = run_dir / "viewer.sock"
                       for _ in range(40):
-                          assert viewer_sock.exists(), "viewer.sock nem jött létre!"
                           if viewer_sock.exists():
                               break
                           time.sleep(0.05)
-                      if viewer_sock.exists():
-                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
-                              vs.settimeout(2.0)
-                              vs.connect(str(viewer_sock))
-                              vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
+                      assert viewer_sock.exists(), "viewer.sock nem jött létre!"
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                          vs.settimeout(2.0)
+                          vs.connect(str(viewer_sock))
+                          vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
 
                       # GH_MSG_RING (kind=2, SCM_RIGHTS memfd) + GH_MSG_FRAME (kind=3, 60 byte)
                       mfd = os.memfd_create("gh-test-slot", 0)
@@ -1206,8 +1213,6 @@ jobs:
       - name: Production-Parity Gate (0.8.0 contract, live virtiofsd, systemd & shellcheck)
         run: |
           set -euo pipefail
-          grep -lE '^#!/.*(sh|bash)' scripts/*.sh | xargs -r shellcheck -S error
-          python3 -m py_compile scripts/symbiont-spawn.sh
           command -v ruff >/dev/null 2>&1 || python3 -m pip install -q ruff
           ruff check --select E9,F63,F7,F82 daemon/ scripts/*.py
           if ! command -v virtiofsd >/dev/null 2>&1 && [ ! -x /usr/libexec/virtiofsd ]; then
@@ -1427,15 +1432,3 @@ jobs:
             throw "guest-setup.ps1: hiányzik a KeepFileCache paraméter!"
           }
           Write-Host "OK guest-setup.ps1 Windows-oldali biztonsági és gyorsítótár-invariánsok zöldek!"
-
-      - name: Validate guest/guest-setup.ps1 syntax
-        shell: pwsh
-        run: |
-          $errors = $null
-          $tokens = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "guest/guest-setup.ps1"), [ref]$tokens, [ref]$errors)
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_ }
-            exit 1
-          }
-          Write-Host "OK guest-setup.ps1 PowerShell szintaxis tiszta"

@@ -2267,11 +2267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        let mut min_timeout: Option<Duration> = if !app.frame_source_registered {
-            Some(Duration::from_millis(250))
-        } else {
-            None
-        };
+        let mut min_timeout: Option<Duration> = Some(Duration::from_millis(250));
 
         for dw in app.windows.values() {
             if !dw.is_resizing {

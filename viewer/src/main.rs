@@ -2319,3 +2319,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+
+#[cfg(test)]
+mod symbiont_abi_fixture_tests {
+    use super::*;
+
+
+    #[test]
+    fn export_input_packet_abi_fixture() {
+        let pkt = InputPacket {
+            event_type: InputEventType::TabletFrame as u8,
+            display_id: 3,
+            flags: 0x05,
+            pad: 0,
+            code: 0x1234,
+            pad2: 0,
+            value: -424242,
+            pad3: 0,
+            x: 1234.5,
+            y: 678.25,
+            pressure: 0.875,
+            tilt_x: -15.5,
+            tilt_y: 22.75,
+            timestamp_us: 0x0102_0304_0506_0708,
+        };
+        let raw = pkt.as_bytes();
+        assert_eq!(raw.len(), 64);
+        assert_eq!(raw[0], InputEventType::TabletFrame as u8);
+        assert_eq!(raw[1], 3);
+        assert_eq!(raw[2], 0x05);
+        if let Ok(out_path) = std::env::var("SYMBIONT_ABI_FIXTURE_OUT") {
+            std::fs::write(&out_path, raw).expect("InputPacket ABI fixture írása sikertelen");
+        }
+    }
+}

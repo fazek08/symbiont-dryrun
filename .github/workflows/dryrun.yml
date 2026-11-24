@@ -31,7 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
             zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
             qemu-system-x86 ovmf virtiofsd \
-            weston desktop-file-utils
+            weston desktop-file-utils shared-mime-info
           rustup component add clippy
           command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
@@ -65,7 +65,8 @@ jobs:
 
           echo "=== 1C. Rust Clippy (-D warnings) ==="
           cargo clippy --manifest-path viewer/Cargo.toml --all-targets -- -D warnings -A clippy::type_complexity -A clippy::manual_is_multiple_of -A clippy::collapsible_match
-          cargo test --manifest-path viewer/Cargo.toml
+          SYMBIONT_ABI_FIXTURE_OUT="$PWD/input_packet_fixture.bin" cargo test --manifest-path viewer/Cargo.toml
+          test "$(wc -c < input_packet_fixture.bin)" -eq 64
 
           echo "=== 1D. PowerShell AST + Strict Guest Guards ==="
           pwsh -NoProfile -Command '
@@ -206,12 +207,28 @@ jobs:
           if not re.search(r"Pack\s*=\s*1", cs_txt) or not re.search(r"repr\(C", rs_txt):
               errors.append("InputPacket packed struktúra jelölő hiányzik (Pack=1 / repr(C, packed))")
 
-          # bootstrap.sh ZFS + IgnorePkg invariánsok
-          for ds in ("creative_projects", "win_apps", "adobe_scratch"):
-              if ds in bs_txt and ("casesensitivity=insensitive" not in bs_txt or "normalization=formD" not in bs_txt):
-                  errors.append(f"bootstrap.sh: hiányzó casesensitivity=insensitive / normalization=formD ({ds})")
-          if "IgnorePkg" not in bs_txt or "linux-cachyos-zfs" not in bs_txt:
-              errors.append("bootstrap.sh: hiányzó pacman.conf IgnorePkg / linux-cachyos-zfs pin")
+          # bootstrap.sh datasetenkénti (soronkénti) ZFS + IgnorePkg + kernel/ZFS/ZRAM invariánsok
+          bs_lines = bs_txt.splitlines()
+          for ds in ("nitro/win_apps", "nitro/win_appdata_static", "nitro/adobe_scratch", "nitro/render_cache", "nitro/creative_projects", "pool/creative_assets"):
+              ds_lines = [ln for ln in bs_lines if "zfs create" in ln and ds in ln]
+              if not ds_lines:
+                  errors.append(f"bootstrap.sh: hiányzó zfs create sor: {ds}")
+              elif not any("casesensitivity=insensitive" in ln and "normalization=formD" in ln for ln in ds_lines):
+                  errors.append(f"bootstrap.sh: {ds} létrehozásából hiányzik a casesensitivity=insensitive vagy normalization=formD")
+          if "IgnorePkg" not in bs_txt or "nvidia-utils" not in bs_txt or "linux-cachyos-zfs" not in bs_txt:
+              errors.append("bootstrap.sh: hiányzó pacman.conf IgnorePkg / nvidia-utils / linux-cachyos-zfs pin")
+          for kflag in ("split_lock_detect=off", "intel_iommu=on", "iommu=pt", "tsc=reliable", "clocksource=tsc", "pcie_aspm=off", "transparent_hugepage=madvise", "zswap.enabled=0", "msr.allow_writes=on", "nvidia_drm.modeset=1"):
+              if kflag not in bs_txt:
+                  errors.append(f"bootstrap.sh: hiányzó kernel cmdline paraméter: {kflag}")
+          for zopt in ("spl_taskq_thread_dynamic=0", "zfs_arc_max=", "zfs_arc_min=", "zfs_arc_sys_free="):
+              if zopt not in bs_txt:
+                  errors.append(f"bootstrap.sh: hiányzó ZFS/SPL modprobe opció: {zopt}")
+          idx_max_max = bs_txt.find("zfs_dirty_data_max_max=")
+          idx_max = bs_txt.find("zfs_dirty_data_max=")
+          if idx_max_max == -1 or idx_max == -1 or idx_max_max > idx_max:
+              errors.append("bootstrap.sh: zfs_dirty_data_max_max kötelező és meg kell előznie a zfs_dirty_data_max opciót")
+          if "recomp_algorithm" not in bs_txt or "writeback-device" not in bs_txt or "zram-generator.conf" not in bs_txt:
+              errors.append("bootstrap.sh: hiányzó 2-tier ZRAM recomp_algorithm drop-in vagy zram-generator.conf writeback")
 
           # msr-init.sh 0x620, 0x1a4, MaxReadReq
           for tok in ("0x620", "0x1e1e", "0x1a4"):
@@ -357,8 +374,14 @@ jobs:
           }
           trap cleanup_zfs EXIT
 
-          for img in n1 n2 sp1 sp2 p1 p2 p3; do
-            truncate -s 512M "${TMP_ZFS}/${img}.img"
+          for img in n1 n2; do
+            truncate -s 384M "${TMP_ZFS}/${img}.img"
+          done
+          for img in sp1 sp2; do
+            truncate -s 256M "${TMP_ZFS}/${img}.img"
+          done
+          for img in p1 p2 p3; do
+            truncate -s 640M "${TMP_ZFS}/${img}.img"
           done
           LO_N1=$(sudo losetup --find --show "${TMP_ZFS}/n1.img")
           LO_N2=$(sudo losetup --find --show "${TMP_ZFS}/n2.img")
@@ -397,6 +420,15 @@ jobs:
           sudo /usr/local/bin/symbiont-zfs-sync.sh
           SNAP_COUNT=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | wc -l)
           test "$SNAP_COUNT" -ge 2
+          for rds in root/cachyos vm_os creative_projects; do
+            if sudo zfs list -H "pool/backup_nitro/${rds}" >/dev/null 2>&1; then
+              test "$(sudo zfs list -H -t snapshot -o name "pool/backup_nitro/${rds}" | wc -l)" -ge 2
+            fi
+          done
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/brt_src.bin bs=1M count=2 status=none
+          sudo cp --reflink=always /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
+          cmp -s /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
+          sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
 
           sudo mkdir -p /nitro/creative_projects/ProjOld /nitro/creative_projects/ProjOpen
           echo "ARCHIVE_ME" | sudo tee /nitro/creative_projects/ProjOld/scene.blend >/dev/null
@@ -419,21 +451,20 @@ jobs:
           test -d /nitro/creative_projects/ProjOld
 
           # 80% nitro watermark teszt (downloads -> pool/cold_downloads, >7d render_cache purge, export_queue védelem)
-          sudo zfs create -o recordsize=1M -o compression=off -o special_small_blocks=0 nitro/render_cache
+          sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 nitro/render_cache
           sudo mkdir -p /nitro/render_cache/export_queue /nitro/downloads
           echo "KEEP_EXPORT" | sudo tee /nitro/render_cache/export_queue/active.mov >/dev/null
           echo "STALE_CACHE" | sudo tee /nitro/render_cache/old_preview.tmp >/dev/null
           sudo touch -d "10 days ago" /nitro/render_cache/old_preview.tmp /nitro/render_cache/export_queue/active.mov
-          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=820 status=none 2>/dev/null || true
+          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=720 status=none 2>/dev/null || true
           sudo zpool sync nitro
           CAP=$(sudo zpool list -H -o cap nitro | tr -d '%')
           echo "Info [3B] nitro telítettség watermark teszt előtt: ${CAP}%"
+          test "$CAP" -ge 80
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -f /nitro/render_cache/export_queue/active.mov
-          if [[ "$CAP" -ge 80 ]]; then
-            test ! -f /nitro/render_cache/old_preview.tmp
-            test -f /pool/cold_downloads/big_payload.bin
-          fi
+          test ! -f /nitro/render_cache/old_preview.tmp
+          test -f /pool/cold_downloads/big_payload.bin
           echo "OK [3B] Loopback ZFS + inkrementális sync + 30d ZPAQ + 80% watermark őr zöld!"
 
       # ========================================================================
@@ -858,7 +889,7 @@ jobs:
           if nv_txt:
               for br in ("615", "620", "617"):
                   if not re.search(rf'\b{br}\b', nv_txt):
-                      warnings.append(f"Guesthouse backend-nvidia már nem hivatkozik a {br} branch-re (ellenőrizd a Symbiont driver gate-eket!)")
+                      errors.append(f"Guesthouse backend-nvidia már nem hivatkozik a {br} branch-re (frissítsd a Symbiont driver gate-eket!)")
               if not re.search(r'(?i)turing|tu104|0x160', nv_txt):
                   warnings.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
               print("OK [6A.3] backend-nvidia branch gate ellenőrzve")
@@ -1370,24 +1401,35 @@ jobs:
                           vs.connect(str(viewer_sock))
                           vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
 
-                      # GH_MSG_RING (kind=2, SCM_RIGHTS memfd) + GH_MSG_FRAME (kind=3, 60 byte)
+                      # GH_MSG_CURSOR_SHAPE (kind=7, 36B header + 16x16 RGBA) & GH_MSG_CURSOR_MOVE (kind=8, 21B)
+                      cursor_pixels = bytes([0xFF] * (16 * 16 * 4))
+                      cursor_shape = struct.pack("<4sHHIIIIIII", b"GHFR", 2, 7, 1, 16, 16, 0, 0, 16 * 4, len(cursor_pixels)) + cursor_pixels
+                      conn.send(cursor_shape)
+                      cursor_move = struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 120, 80, 1)
+                      conn.send(cursor_move)
+
+
+                      # GH_MSG_RING (kind=2, SCM_RIGHTS memfd) + GH_MSG_FRAME SDR & CICP ST.2084 PQ (transfer=16)
                       mfd = os.memfd_create("gh-test-slot", 0)
                       os.ftruncate(mfd, 64 * 64 * 4)
                       try:
                           ring_pkt = struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)
                           conn.sendmsg([ring_pkt], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", mfd))])
-                          frame_pkt = struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0)
-                          conn.send(frame_pkt)
+                          frame_sdr = struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0)
+                          conn.send(frame_sdr)
+                          frame_pq = struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 2, 64, 64, 256, 0, 0x34325258, 0, 9, 16, 0, 1)
+                          conn.send(frame_pq)
                       finally:
                           os.close(mfd)
-                      got_release = False
-                      for _ in range(10):
+                      releases = 0
+                      for _ in range(12):
                           pkt = conn.recv(256)
                           rm, rv, rk = struct.unpack_from("<4sHH", pkt, 0)
                           if rm == b"GHFR" and rv == 2 and rk == 4:
-                              got_release = True
-                              break
-                      assert got_release, "A viewer nem küldött vissza GH_MSG_RELEASE (kind=4) csomagot!"
+                              releases += 1
+                              if releases >= 2:
+                                  break
+                      assert releases >= 2, f"A viewer nem küldött vissza >=2 GH_MSG_RELEASE (kind=4) csomagot (kapott: {releases})!"
                       assert viewer.poll() is None
                       conn.close()
                       print("OK Élő Wayland viewer GHFR v2 + XR24-only + GH_MSG_LIGHT + OPEN_HEAD teszt zöld!")
@@ -1413,11 +1455,22 @@ jobs:
           path: |
             out/guest/SymbiontGuestCore.exe
             viewer/target/release/symbiont-wayland-viewer
+            input_packet_fixture.bin
 
       - name: Production-Parity Gate (ruff, live 6x virtiofsd & upstream contract)
         run: |
           set -euo pipefail
-          ruff check --select E9,F63,F7,F82 daemon/ scripts/*.py
+          PY_SH=()
+          for s in scripts/*.sh; do
+            head -n1 "$s" | grep -q python && PY_SH+=("$s")
+          done
+          ruff check --select E9,F63,F7,F82 daemon/ scripts/*.py "${PY_SH[@]}"
+          MIME_TMP="$(mktemp -d /tmp/symbiont-mime-XXXXXX)"
+          mkdir -p "$MIME_TMP/packages"
+          cp configs/symbiont-archived.xml "$MIME_TMP/packages/"
+          update-mime-database "$MIME_TMP"
+          test -f "$MIME_TMP/mime.cache"
+          rm -rf "$MIME_TMP" 
           python3 - <<'EOF'
           import configparser, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
           import importlib.util
@@ -1465,10 +1518,13 @@ jobs:
               if fd_ram != 13: os.close(fd_ram)
               procs, vfs_args = [], []
               try:
-                  for tag in ("cache", "projects", "assets", "scratch", "apps", "static"):
+                  for tag in ("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static"):
                       sdir = tdir / f"dir-{tag}"; sdir.mkdir()
                       sock = tdir / f"vfs-{tag}.sock"
-                      p_vfs = subprocess.Popen([vfsd, f"--socket-path={sock}", f"--shared-dir={sdir}", "--sandbox=none", "--cache=never"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                      vfs_cmd = [vfsd, f"--socket-path={sock}", f"--shared-dir={sdir}", "--sandbox=none", "--cache=auto", "--inode-file-handles=prefer", "--posix-lock", "--flock"]
+                      if tag == "creative_projects":
+                          vfs_cmd.append("--announce-submounts")
+                      p_vfs = subprocess.Popen(vfs_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                       procs.append(p_vfs)
                       for _ in range(40):
                           if sock.exists(): break
@@ -1509,11 +1565,20 @@ jobs:
           EOF
 
   windows-guest-audit:
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - name: Checkout Symbiont V6
         uses: actions/checkout@v4
+
+
+      - name: Download Rust InputPacket ABI fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: symbiont-binaries
+          pattern: input_packet_fixture.bin
+          path: _abi_fixture
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -1553,16 +1618,45 @@ jobs:
           if (pktSize != 64)
               throw new Exception($"InputPacket méret eltérés: elvárt 64 B, kapott {pktSize} B");
 
-          // InputPacket byte-szintű round-trip ellenőrzés
-          var sample = new InputPacket();
-          byte[] rawBuf = new byte[64];
+          // Valódi Rust -> C# 64B bináris InputPacket ABI ellenőrzés (offset, padding, endianness)
+          byte[] rustFixture = System.IO.File.ReadAllBytes("_abi_fixture/input_packet_fixture.bin");
+          if (rustFixture.Length != 64)
+              throw new Exception($"Rust InputPacket fixture méret hibás: {rustFixture.Length} B");
           IntPtr ptr = Marshal.AllocHGlobal(64);
           try {
-              Marshal.StructureToPtr(sample, ptr, false);
-              Marshal.Copy(ptr, rawBuf, 0, 64);
+              Marshal.Copy(rustFixture, 0, ptr, 64);
               var decoded = Marshal.PtrToStructure<InputPacket>(ptr);
-              if (Marshal.SizeOf(decoded) != 64) throw new Exception("InputPacket round-trip hiba");
+              if (decoded.EventType != 16 || decoded.DisplayId != 3 || decoded.Flags != 0x05 ||
+                  decoded.Code != 0x1234 || decoded.Value != -424242 ||
+                  decoded.X != 1234.5 || decoded.Y != 678.25 || decoded.Pressure != 0.875 ||
+                  decoded.TiltX != -15.5 || decoded.TiltY != 22.75 ||
+                  decoded.TimestampUs != 0x0102030405060708UL)
+                  throw new Exception($"Rust <-> C# InputPacket bináris ABI eltérés! decoded=({decoded.EventType},{decoded.DisplayId},{decoded.Code},{decoded.Value},{decoded.X},{decoded.Y},{decoded.Pressure},{decoded.TiltX},{decoded.TiltY},0x{decoded.TimestampUs:X})");
+              byte[] roundTrip = new byte[64];
+              Marshal.StructureToPtr(decoded, ptr, false);
+              Marshal.Copy(ptr, roundTrip, 0, 64);
+              if (!rustFixture.SequenceEqual(roundTrip))
+                  throw new Exception("InputPacket C# vissza-szerializáció eltér a Rust bájtsorozattól!");
           } finally { Marshal.FreeHGlobal(ptr); }
+
+
+          // Valódi SymbiontGuestCore pure metódusok tesztelése Reflectionnel
+          var allFlags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+          var coreType = typeof(InputPacket).Assembly.GetTypes().First(t => t.GetMethod("MakeSlug", allFlags) != null);
+          var makeSlug = coreType.GetMethod("MakeSlug", allFlags)!;
+          var slug = (string)makeSlug.Invoke(null, new object[] { "Adobe Photoshop 2026!" })!;
+          if (string.IsNullOrWhiteSpace(slug) || slug.Contains(' '))
+              throw new Exception($"Hibás MakeSlug kimenet: '{slug}'");
+          var allocId = coreType.GetMethod("AllocateStableDisplayId", allFlags)!;
+          var used = new HashSet<int>();
+          int idA = (int)allocId.Invoke(null, new object[] { slug, used })!;
+          int idB = (int)allocId.Invoke(null, new object[] { slug, used })!;
+          if (idA <= 0 || idB <= 0 || idA == idB)
+              throw new Exception($"AllocateStableDisplayId ütközés vagy érvénytelen ID: idA={idA}, idB={idB}");
+          var evdevFn = coreType.GetMethod("TranslateEvdevToWinScanCode", allFlags)!;
+          var scRes = evdevFn.Invoke(null, new object[] { (ushort)30 }); // KEY_A -> 0x1E
+          if (scRes == null || scRes.ToString()!.StartsWith("(0,"))
+              throw new Exception($"TranslateEvdevToWinScanCode(30) hibás: {scRes}");
 
           // IOCTL_VDD_COMMAND (0x0022A000) konstans ellenőrzés
           var coreSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");

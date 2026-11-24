@@ -1084,6 +1084,9 @@ jobs:
                   ql.qmp_recv(s, buf)
                   assert "return" in ql.qmp_exec(s, buf, {"execute": "qmp_capabilities"})
                   assert ql.qmp_exec(s, buf, {"execute": "query-status"})["return"]["status"] == "prelaunch"
+                  pci_devs = [d for b in ql.qmp_exec(s, buf, {"execute": "query-pci"})["return"] for d in b.get("devices", [])]
+                  virtio_cnt = sum(1 for d in pci_devs if d.get("id", {}).get("vendor") == 0x1af4)
+                  assert virtio_cnt >= 6, f"Elvárt >=6 VirtIO PCI eszköz, kapott: {virtio_cnt}"
                   assert len(ql.qmp_exec(s, buf, {"execute": "query-cpus-fast"})["return"]) == 4
                   iots = {x["id"] for x in ql.qmp_exec(s, buf, {"execute": "query-iothreads"})["return"]}
                   assert {"iothread-sas", "iothread-scratch", "iothread-nvme"}.issubset(iots)
@@ -1143,11 +1146,15 @@ jobs:
                       assert magic == b"GHFR" and ver == 2 and kind == 1
                       assert fmt_count == 1, f"XR24-only megsértve: format_count={fmt_count}"
                       assert fourcc == 0x34325258, f"Elvárt FOURCC_XR24, kapott: {hex(fourcc)}"
+                      cw = conn.recv(64)
+                      cw_m, cw_v, cw_k = struct.unpack_from("<4sHH", cw, 0)
+                      assert cw_m == b"GHFR" and cw_v == 2 and cw_k == 6, f"Elvárt GH_MSG_CURSOR_WANTED (6), kapott: {cw_k}"
 
                       # GH_MSG_LIGHT (kind=5) + OPEN_HEAD ablaknyitás
                       conn.send(struct.pack("<4sHHII", b"GHFR", 2, 5, 0, 0))
                       viewer_sock = run_dir / "viewer.sock"
                       for _ in range(40):
+                          assert viewer_sock.exists(), "viewer.sock nem jött létre!"
                           if viewer_sock.exists():
                               break
                           time.sleep(0.05)
@@ -1199,6 +1206,8 @@ jobs:
           set -euo pipefail
           grep -lE '^#!/.*(sh|bash)' scripts/*.sh | xargs -r shellcheck -S error
           python3 -m py_compile scripts/symbiont-spawn.sh
+          command -v ruff >/dev/null 2>&1 || python3 -m pip install -q ruff
+          ruff check --select E9,F63,F7,F82 daemon/ scripts/*.py
           if ! command -v virtiofsd >/dev/null 2>&1 && [ ! -x /usr/libexec/virtiofsd ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq virtiofsd
           fi
@@ -1227,6 +1236,7 @@ jobs:
               assert "GHFR" in gh_text, "Upstream Guesthouse-ban nem található GHFR magic!"
               all_src = "\n".join(f.read_text(errors="ignore") for f in gh.rglob("*") if f.suffix in (".rs", ".c", ".h", ".cpp", ".inf"))
               has_vdd = any(k in all_src for k in ("GuesthouseDisplay", "0x0022A000", "ZAKO"))
+              assert has_vdd, "Hiányzó GuesthouseDisplay / VDD markerek az upstream repóban!"
               print(f"OK Upstream Guesthouse GHFR contract jelen van (display_driver_markers={has_vdd})")
 
           # 3. Élő virtiofsd + QEMU vhost-user-fs-pci handshake (mind a 6 tag)

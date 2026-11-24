@@ -499,6 +499,115 @@ jobs:
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (Z:\\ path + 4B align) zöld!")
           PY
 
+      - name: Behavioral tests for UPS shutdown, ZFS maint & offsite backup
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /var/lib/symbiont /etc/symbiont /pool/vault_zpaq
+          sudo touch /run/symbiont-offsite-backup.lock
+          sudo chown -R "$USER:$USER" /var/lib/symbiont /etc/symbiont /pool/vault_zpaq /run/symbiont-offsite-backup.lock
+          trap 'sudo rm -rf /var/lib/symbiont /etc/symbiont/offsite-backup.conf /pool /run/symbiont-offsite-backup.lock' EXIT
+
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, time
+
+          with tempfile.TemporaryDirectory(prefix="symbiont-ops-") as tmp:
+              tdir = pathlib.Path(tmp)
+              fbin = tdir / "bin"
+              fbin.mkdir()
+              log = tdir / "calls.log"
+
+              def mkbin(name, body):
+                  f = fbin / name
+                  f.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+                  f.chmod(0o755)
+
+              mkbin("logger", "exit 0\n")
+              mkbin("sync", f'echo "SYNC" >> "{log}"\n')
+              mkbin("systemctl", f'''
+          echo "SYSTEMCTL $*" >> "{log}"
+          if [[ "$1" == "is-active" ]]; then
+            [[ "${{MOCK_VM_ACTIVE:-0}}" == "1" ]] && exit 0 || exit 1
+          fi
+          exit 0
+          ''')
+              mkbin("zpool", f'''
+          echo "ZPOOL $*" >> "{log}"
+          if [[ "$1" == "status" ]]; then
+            echo "  state: ONLINE"
+          fi
+          exit 0
+          ''')
+              mkbin("zfs", f'''
+          echo "ZFS $*" >> "{log}"
+          if [[ "$1" == "list" && "$*" == *"-t snapshot"* && "$*" == *"nitro/root/cachyos"* ]]; then
+            for i in 1 2 3 4 5 6 7; do echo "nitro/root/cachyos@pre-upd-$i"; done
+          fi
+          exit 0
+          ''')
+              mkbin("rclone", f'echo "RCLONE $*" >> "{log}"\nexit 0\n')
+
+              env = os.environ.copy()
+              env["PATH"] = f"{fbin}:{env['PATH']}"
+
+              # 1. symbiont-ups-shutdown.sh (VM aktív ág)
+              log.write_text("", encoding="utf-8")
+              env["MOCK_VM_ACTIVE"] = "1"
+              subprocess.run(["bash", "scripts/symbiont-ups-shutdown.sh"], env=env, check=True)
+              out1 = log.read_text(encoding="utf-8")
+              assert "SYSTEMCTL stop symbiont-nvenc-watcher.service" in out1
+              assert "SYSTEMCTL stop symbiont-vm.service" in out1
+              assert "SYNC" in out1
+              assert "SYSTEMCTL poweroff --no-block" in out1
+
+              # 1b. symbiont-ups-shutdown.sh (VM inaktív ág)
+              log.write_text("", encoding="utf-8")
+              env["MOCK_VM_ACTIVE"] = "0"
+              subprocess.run(["bash", "scripts/symbiont-ups-shutdown.sh"], env=env, check=True)
+              out1b = log.read_text(encoding="utf-8")
+              assert "SYSTEMCTL stop symbiont-vm.service" not in out1b
+              assert "SYSTEMCTL poweroff --no-block" in out1b
+
+              # 2. symbiont-zfs-maint.sh (@pre-upd rotáció + heti trim + eltolt scrub)
+              for f in pathlib.Path("/var/lib/symbiont").glob("*"):
+                  f.unlink()
+              log.write_text("", encoding="utf-8")
+              subprocess.run(["bash", "scripts/symbiont-zfs-maint.sh"], env=env, check=True)
+              out2 = log.read_text(encoding="utf-8")
+              assert "ZFS destroy nitro/root/cachyos@pre-upd-1" in out2
+              assert "ZFS destroy nitro/root/cachyos@pre-upd-2" in out2
+              assert "ZFS destroy nitro/root/cachyos@pre-upd-3" not in out2
+              assert "ZPOOL trim nitro" in out2
+              assert "ZPOOL scrub nitro" in out2
+              assert "ZPOOL scrub pool" not in out2
+
+              # 11 nappal később: pool scrub elindul, nitro scrub nem
+              pathlib.Path("/var/lib/symbiont/last_scrub_nitro").write_text(str(int(time.time()) - 11 * 86400), encoding="utf-8")
+              log.write_text("", encoding="utf-8")
+              subprocess.run(["bash", "scripts/symbiont-zfs-maint.sh"], env=env, check=True)
+              out2b = log.read_text(encoding="utf-8")
+              assert "ZPOOL scrub pool" in out2b
+              assert "ZPOOL scrub nitro" not in out2b
+
+              # 3. symbiont-offsite-backup.sh (üres konfig -> tiszta skip)
+              conf = pathlib.Path("/etc/symbiont/offsite-backup.conf")
+              conf.unlink(missing_ok=True)
+              log.write_text("", encoding="utf-8")
+              subprocess.run(["bash", "scripts/symbiont-offsite-backup.sh"], env=env, check=True)
+              assert log.read_text(encoding="utf-8").strip() == ""
+
+              # 3b. symbiont-offsite-backup.sh (aktív remote -> copy + snapshot + sync + trap destroy)
+              conf.write_text('RCLONE_REMOTE="mock_crypt:symbiont-v6"\nBWLIMIT="5M"\n', encoding="utf-8")
+              log.write_text("", encoding="utf-8")
+              subprocess.run(["bash", "scripts/symbiont-offsite-backup.sh"], env=env, check=True)
+              out3 = log.read_text(encoding="utf-8")
+              assert "RCLONE copy /pool/vault_zpaq mock_crypt:symbiont-v6/vault_zpaq" in out3
+              assert "ZFS snapshot nitro/creative_projects@offsite-tmp" in out3
+              assert "RCLONE sync /nitro/creative_projects/.zfs/snapshot/offsite-tmp mock_crypt:symbiont-v6/creative_projects" in out3
+              assert "ZFS destroy nitro/creative_projects@offsite-tmp" in out3
+
+          print("OK UPS shutdown, ZFS maint & offsite backup viselkedési tesztek zöldek!")
+          PY
+
       # ========================================================================
       # 5. UPSTREAM GUESTHOUSE MAIN CLONE, BUILD & NATÍV TESZTEK
       # ========================================================================
@@ -1070,7 +1179,10 @@ jobs:
                   "-drive", f"file={zram3},format=raw,if=none,id=drv-zram3,cache=none,aio=threads",
                   "-device", "virtio-blk-pci,drive=drv-zram3,id=blk-scratch,iothread=iothread-scratch,num-queues=4,queue-size=1024",
               ]
-              qemu_cmd.extend(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36", "-qmp", f"unix:{qmp1},server=on,wait=off", "-qmp", f"unix:{qmp2},server=on,wait=off"])
+              ql_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+              for req_flag in ("pci-hole64-size=256G", "free-page-reporting=on,deflate-on-oom=on", "vhost-vsock-pci,id=vsock0,guest-cid=3", "ich9-intel-hda", "hda-output,audiodev=sound", "qmp-lifecycle.sock"):
+                  assert req_flag in ql_src, f"Hiányzó QEMU flag a scripts/qemu-launch.py-ból: {req_flag}"
+              qemu_cmd.extend(["-audiodev", "none,id=sound", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=sound", "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36", "-qmp", f"unix:{qmp1},server=on,wait=off", "-qmp", f"unix:{qmp2},server=on,wait=off"])
 
               proc = subprocess.Popen(qemu_cmd, pass_fds=(13,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               try:

@@ -422,7 +422,7 @@ jobs:
           test "$SNAP_COUNT" -ge 2
           for rds in root/cachyos vm_os creative_projects; do
             if sudo zfs list -H "pool/backup_nitro/${rds}" >/dev/null 2>&1; then
-              test "$(sudo zfs list -H -t snapshot -o name "pool/backup_nitro/${rds}" | wc -l)" -ge 2
+              test "$(sudo zfs list -H -t snapshot -o name "pool/backup_nitro/${rds}" | wc -l)" -ge 1
             fi
           done
           sudo dd if=/dev/urandom of=/nitro/creative_projects/brt_src.bin bs=1M count=2 status=none

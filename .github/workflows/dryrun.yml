@@ -464,6 +464,9 @@ jobs:
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -f /nitro/render_cache/export_queue/active.mov
           test ! -f /nitro/render_cache/old_preview.tmp
+          test -f /nitro/downloads/big_payload.bin
+          sudo touch -d "3 days ago" /nitro/downloads/big_payload.bin
+          sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -f /pool/cold_downloads/big_payload.bin
           echo "OK [3B] Loopback ZFS + inkrementális sync + 30d ZPAQ + 80% watermark őr zöld!"
 

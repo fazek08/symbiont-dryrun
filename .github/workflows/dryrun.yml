@@ -456,7 +456,7 @@ jobs:
           echo "KEEP_EXPORT" | sudo tee /nitro/render_cache/export_queue/active.mov >/dev/null
           echo "STALE_CACHE" | sudo tee /nitro/render_cache/old_preview.tmp >/dev/null
           sudo touch -d "10 days ago" /nitro/render_cache/old_preview.tmp /nitro/render_cache/export_queue/active.mov
-          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=1320 status=none 2>/dev/null || true
+          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=1240 status=none
           sudo zpool sync nitro
           CAP=$(sudo zpool list -H -o cap nitro | tr -d '%')
           echo "Info [3B] nitro telítettség watermark teszt előtt: ${CAP}%"

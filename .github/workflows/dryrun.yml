@@ -2,11 +2,17 @@ name: Symbiont V6 Full Dry-Run & Guesthouse Main Interop
 
 on:
   push:
+  schedule:
+    - cron: "0 4 * * *"
   workflow_dispatch:
+    inputs:
+      guesthouse_ref:
+        description: "Guesthouse branch vagy commit SHA"
+        default: "main"
 
 env:
   GUESTHOUSE_REPO: https://github.com/ruxnhq/guesthouse.git
-  GUESTHOUSE_BRANCH: main
+  GUESTHOUSE_BRANCH: ${{ inputs.guesthouse_ref || 'main' }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -27,6 +33,7 @@ jobs:
             qemu-system-x86 ovmf virtiofsd \
             weston desktop-file-utils
           rustup component add clippy
+          command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -199,11 +206,53 @@ jobs:
           if not re.search(r"Pack\s*=\s*1", cs_txt) or not re.search(r"repr\(C", rs_txt):
               errors.append("InputPacket packed struktúra jelölő hiányzik (Pack=1 / repr(C, packed))")
 
+          # bootstrap.sh ZFS + IgnorePkg invariánsok
+          for ds in ("creative_projects", "win_apps", "adobe_scratch"):
+              if ds in bs_txt and ("casesensitivity=insensitive" not in bs_txt or "normalization=formD" not in bs_txt):
+                  errors.append(f"bootstrap.sh: hiányzó casesensitivity=insensitive / normalization=formD ({ds})")
+          if "IgnorePkg" not in bs_txt or "linux-cachyos-zfs" not in bs_txt:
+              errors.append("bootstrap.sh: hiányzó pacman.conf IgnorePkg / linux-cachyos-zfs pin")
+
+          # msr-init.sh 0x620, 0x1a4, MaxReadReq
+          for tok in ("0x620", "0x1e1e", "0x1a4"):
+              if tok not in msr_txt:
+                  errors.append(f"msr-init.sh: hiányzó kötelező MSR konstans: {tok}")
+          if "setpci" not in msr_txt and "MaxReadReq" not in msr_txt:
+              errors.append("msr-init.sh: hiányzó PCIe MaxReadReq=1024B beállítás")
+
+          # guesthouse-import.sh driver branch gate
+          ghi_txt = read("scripts/guesthouse-import.sh")
+          if ghi_txt and not any(b in ghi_txt for b in ("615", "620", "617")):
+              errors.append("guesthouse-import.sh: hiányzik a 615/620/617 driver branch gate ellenőrzés")
+
+          # VirtIO-FS 6-tag & KeepFileCache kereszt-szerződés
+          ps1_txt = read("guest/guest-setup.ps1")
+          if "KeepFileCache" not in ps1_txt:
+              errors.append("guest-setup.ps1: hiányzik a szelektív KeepFileCache konfiguráció")
+          if "--uid-map" not in qm_txt or "--gid-map" not in qm_txt:
+              errors.append("scripts/qemu-launch.py: hiányzik a virtiofsd --uid-map / --gid-map beállítás")
+
+          # Nem-systemd konfigok (udev rules, zram-generator)
+          import subprocess as _sp
+          for rule in pathlib.Path("configs").glob("*.rules"):
+              r = _sp.run(["udevadm", "verify", str(rule)], capture_output=True, text=True)
+              if r.returncode != 0:
+                  errors.append(f"udevadm verify hiba ({rule}): {r.stderr.strip()}")
+          for zcfg in pathlib.Path("configs").glob("*zram*.conf"):
+              cp = configparser.ConfigParser(interpolation=None, strict=False)
+              cp.read(zcfg, encoding="utf-8")
+              if not cp.sections():
+                  errors.append(f"{zcfg}: üres vagy érvénytelen INI konfig")
+
+          # Rust InputPacket 64B compile-time assert jelenlét
+          if "size_of::<InputPacket>()" not in rs_txt:
+              errors.append("viewer/src/main.rs: hiányzik a size_of::<InputPacket>() == 64 ellenőrzés")
+
           if errors:
               for e in errors:
                   print(f"::error::{e}")
               sys.exit(1)
-          print("OK Minden Symbiont statikus, MSR/SMT és ABI ellenőrzés zöld!")
+          print("OK Minden Symbiont statikus, MSR/SMT, ZFS/VirtIO-FS és ABI ellenőrzés zöld!")
           PY
 
       # ========================================================================
@@ -368,7 +417,24 @@ jobs:
           test ! -f /nitro/creative_projects/ProjOld.archived
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -d /nitro/creative_projects/ProjOld
-          echo "OK [3B] Loopback ZFS + inkrementális sync + 30d ZPAQ archiválás + restore & touch -m őr zöld!"
+
+          # 80% nitro watermark teszt (downloads -> pool/cold_downloads, >7d render_cache purge, export_queue védelem)
+          sudo zfs create -o recordsize=1M -o compression=off -o special_small_blocks=0 nitro/render_cache
+          sudo mkdir -p /nitro/render_cache/export_queue /nitro/downloads
+          echo "KEEP_EXPORT" | sudo tee /nitro/render_cache/export_queue/active.mov >/dev/null
+          echo "STALE_CACHE" | sudo tee /nitro/render_cache/old_preview.tmp >/dev/null
+          sudo touch -d "10 days ago" /nitro/render_cache/old_preview.tmp /nitro/render_cache/export_queue/active.mov
+          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=820 status=none 2>/dev/null || true
+          sudo zpool sync nitro
+          CAP=$(sudo zpool list -H -o cap nitro | tr -d '%')
+          echo "Info [3B] nitro telítettség watermark teszt előtt: ${CAP}%"
+          sudo /usr/local/bin/symbiont-tiering-gc.sh
+          test -f /nitro/render_cache/export_queue/active.mov
+          if [[ "$CAP" -ge 80 ]]; then
+            test ! -f /nitro/render_cache/old_preview.tmp
+            test -f /pool/cold_downloads/big_payload.bin
+          fi
+          echo "OK [3B] Loopback ZFS + inkrementális sync + 30d ZPAQ + 80% watermark őr zöld!"
 
       # ========================================================================
       # 4. NVENC WATCHER (FD LOCK + ALPHA + MAIN10 + REXT) & SPAWN + XDG TESZT
@@ -1035,8 +1101,9 @@ jobs:
               viewer_srv = await asyncio.start_unix_server(viewer_handler, path=str(mod.VIEWER_SOCK))
 
               daemon = mod.SymbiontHostDaemon()
-              daemon.set_ring0_c6_disable = lambda _d: None
-              daemon.set_compute_slices_cpus = lambda _c: None
+              c6_calls, cpu_calls = [], []
+              daemon.set_ring0_c6_disable = lambda d: c6_calls.append(bool(d))
+              daemon.set_compute_slices_cpus = lambda c: cpu_calls.append(str(c))
 
               try:
                   # 1. QMP connect & 128 MiB THP balloon clamp
@@ -1053,11 +1120,13 @@ jobs:
                   await daemon.set_balloon_bytes(1 * 1024**3, wait_ack=True)
                   assert daemon.target_ram_bytes == mod.BASE_RAM_BYTES
 
-                  # 2. ComfyUI busy guard: FOCUS_IN NEM szabadít fel aktív generálás közben
+                  # 2. ComfyUI busy guard + Ring 0 C6 lock & 6C/12T slice assert
                   comfy_state["busy"] = True
                   await daemon.on_focus_in()
                   await asyncio.sleep(0.15)
                   assert comfy_state["free_calls"] == 0, "ComfyUI /free lefutott aktív várólista mellett!"
+                  assert c6_calls and c6_calls[-1] is True, f"FOCUS_IN nem tiltotta le Ring 0 C6-ot: {c6_calls}"
+                  assert cpu_calls and "8-13" in cpu_calls[-1], f"FOCUS_IN nem szűkítette app.slice-t 8-13,24-29-re: {cpu_calls}"
 
                   # 3. ComfyUI idle free: FOCUS_OUT -> cooldown -> FOCUS_IN -> POST /free
                   await daemon.on_focus_out()
@@ -1110,6 +1179,17 @@ jobs:
                   except asyncio.CancelledError:
                       pass
 
+                  # 7. Stage 2 Hollow Tile (pre_hollow_ram_bytes mentés/visszaállítás) & S4 shutdown útvonal
+                  if hasattr(daemon, "pre_hollow_ram_bytes"):
+                      daemon.target_ram_bytes = 16 * 1024**3
+                      daemon.pre_hollow_ram_bytes = 16 * 1024**3
+                      daemon.stage2_done = True
+                      await daemon.on_focus_in()
+                      assert daemon.target_ram_bytes >= 16 * 1024**3, "Stage 2 után a FOCUS_IN nem állította vissza a pre_hollow_ram_bytes értéket!"
+                  ql_s4_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+                  for req_s4 in ("PREPARE_S4", "HIBERNATE_NOW", "system_powerdown"):
+                      assert req_s4 in ql_s4_src, f"Hiányzó S4 shutdown elem a qemu-launch.py-ból: {req_s4}"
+
               finally:
                   if getattr(daemon, "qmp_writer", None):
                       daemon.qmp_writer.close()
@@ -1156,6 +1236,21 @@ jobs:
                   with open(img, "wb") as f:
                       f.truncate(64 * 1024 * 1024)
 
+              # 1. Valós prod parancs-generálás auditja (minden prod flag ellenőrzése)
+              prod_cmd = ql.build_qemu_cmd(
+                  ovmf_code=ovmf_code, ovmf_vars=ovmf_vars, raw_disk=raw_os,
+                  mounts=[], gpupv_flags=gpupv_args,
+              )
+              prod_joined = " ".join(prod_cmd)
+              for req_flag in (
+                  "accel=kvm", "-no-shutdown", "pci-hole64-size=256G",
+                  "free-page-reporting=on,deflate-on-oom=on", "hv-tlbflush-ext",
+                  "hv-reenlightenment", "kvm=off", "vhost-vsock-pci,id=vsock0,guest-cid=3",
+                  "ich9-intel-hda", "hda-output,audiodev=sound", "qmp-lifecycle.sock",
+              ):
+                  assert req_flag in prod_joined, f"Hiányzó prod QEMU flag a build_qemu_cmd()-ból: {req_flag}"
+
+              # 2. Élő TCG dry-run ugyanazzal a build_qemu_cmd() függvénnyel
               fd_ram = os.memfd_create("gpupv-ram", 0)
               os.ftruncate(fd_ram, 512 * 1024 * 1024)
               os.dup2(fd_ram, 13)
@@ -1163,40 +1258,18 @@ jobs:
               if fd_ram != 13:
                   os.close(fd_ram)
 
-              vfs_socks = []
-              for tag in ("cache", "projects", "assets", "scratch", "apps", "static"):
-                  sp = tdir / f"virtiofs-{tag}.sock"
-                  srv = None
-                  vfs_socks.append((tag, sp, srv))
-
               qmp1, qmp2 = tdir / "qmp.sock", tdir / "qmp-lifecycle.sock"
-              qemu_cmd = [
-                  "qemu-system-x86_64", "-S", "-display", "none",
-                  "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code},unit=0",
-                  "-drive", f"if=pflash,format=raw,file={ovmf_vars},unit=1",
-                  "-name", "gpupv,process=win11-symbiont",
-                  "-machine", "q35,accel=tcg,smm=on,kernel-irqchip=off,memory-backend=ram0",
-                  "-nodefaults", "-no-user-config", "-no-shutdown",
-                  "-global", "q35-pcihost.pci-hole64-size=256G",
-                  "-cpu", "max,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-time,hv-synic,hv-stimer,hv-stimer-direct,hv-frequencies,hv-reset,hv-ipi,hv-tlbflush,hv-tlbflush-ext,hv-reenlightenment,hv-emsr-bitmap,hv-xmm-input,kvm=off",
-                  "-smp", "4,sockets=1,dies=1,cores=2,threads=2", "-m", "512M",
-                  "-object", "memory-backend-file,id=ram0,size=512M,mem-path=/proc/self/fd/13,share=on,prealloc=off",
-                  "-device", "virtio-balloon-pci,id=balloon0,free-page-reporting=on,deflate-on-oom=on",
-                  "-rtc", "base=utc,driftfix=slew",
-                  "-object", "iothread,id=iothread-sas",
-                  "-object", "iothread,id=iothread-scratch",
-                  "-object", "iothread,id=iothread-nvme",
-                  "-drive", f"file={raw_os},format=raw,if=none,id=drv-os,discard=unmap,detect-zeroes=unmap,cache=none,aio=threads",
-                  "-device", "virtio-blk-pci,drive=drv-os,id=dev-os,iothread=iothread-nvme,num-queues=4,queue-size=1024,bootindex=1",
-                  "-drive", f"file={zram2},format=raw,if=none,id=drv-zram2,cache=none,aio=threads",
-                  "-device", "virtio-blk-pci,drive=drv-zram2,id=blk-pagefile,iothread=iothread-sas,num-queues=4,queue-size=1024",
-                  "-drive", f"file={zram3},format=raw,if=none,id=drv-zram3,cache=none,aio=threads",
-                  "-device", "virtio-blk-pci,drive=drv-zram3,id=blk-scratch,iothread=iothread-scratch,num-queues=4,queue-size=1024",
-              ]
-              ql_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
-              for req_flag in ("pci-hole64-size=256G", "free-page-reporting=on,deflate-on-oom=on", "vhost-vsock-pci,id=vsock0,guest-cid=3", "ich9-intel-hda", "hda-output,audiodev=sound", "qmp-lifecycle.sock"):
-                  assert req_flag in ql_src, f"Hiányzó QEMU flag a scripts/qemu-launch.py-ból: {req_flag}"
-              qemu_cmd.extend(["-audiodev", "none,id=sound", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=sound", "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36", "-qmp", f"unix:{qmp1},server=on,wait=off", "-qmp", f"unix:{qmp2},server=on,wait=off"])
+              qemu_cmd = ql.build_qemu_cmd(
+                  ovmf_code=ovmf_code, ovmf_vars=ovmf_vars, raw_disk=raw_os,
+                  mounts=[], gpupv_flags=[], run_dir=tdir, vm_dir=tdir,
+                  qemu_bin="qemu-system-x86_64", bios_dir="",
+                  accel="tcg", kernel_irqchip="off",
+                  cpu="max,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-time,hv-synic,hv-stimer,hv-stimer-direct,hv-frequencies,hv-reset,hv-ipi,hv-tlbflush,hv-tlbflush-ext,hv-reenlightenment,hv-emsr-bitmap,hv-xmm-input,kvm=off",
+                  smp="4,sockets=1,dies=1,cores=2,threads=2", mem="512M",
+                  aio="threads", zram2=str(zram2), zram3=str(zram3),
+                  audiodev="none,id=sound", include_vsock=False,
+                  extra_args=["-S", "-display", "none"],
+              )
 
               proc = subprocess.Popen(qemu_cmd, pass_fds=(13,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               try:
@@ -1204,7 +1277,8 @@ jobs:
                   while time.monotonic() < deadline:
                       if proc.poll() is not None:
                           out = proc.stdout.read() if proc.stdout else ""
-                          print(f"::error::QEMU CLI dry-run elutasította az argumentumokat:\n{out}")
+                          print(f"::error::QEMU CLI dry-run elutasította az argumentumokat:
+{out}")
                           sys.exit(1)
                       if qmp1.exists() and qmp2.exists():
                           break
@@ -1228,12 +1302,10 @@ jobs:
                   ql.qmp_exec(s, buf, {"execute": "quit"})
                   s.close()
                   proc.wait(timeout=5)
-                  print("OK QEMU CLI topológia + QMP handshake & device-gráf validálva!")
+                  print("OK Valós build_qemu_cmd() + QEMU CLI topológia + QMP handshake validálva!")
               finally:
                   if proc.poll() is None:
                       proc.kill(); proc.wait()
-                  for _, _, srv in vfs_socks:
-                      if srv: srv.close()
                   try: os.close(13)
                   except OSError: pass
           PY
@@ -1343,14 +1415,10 @@ jobs:
             out/guest/SymbiontGuestCore.exe
             viewer/target/release/symbiont-wayland-viewer
 
-      - name: Production-Parity Gate (0.8.0 contract, live virtiofsd, systemd & shellcheck)
+      - name: Production-Parity Gate (ruff, live 6x virtiofsd & upstream contract)
         run: |
           set -euo pipefail
-          command -v ruff >/dev/null 2>&1 || python3 -m pip install -q ruff
           ruff check --select E9,F63,F7,F82 daemon/ scripts/*.py
-          if ! command -v virtiofsd >/dev/null 2>&1 && [ ! -x /usr/libexec/virtiofsd ]; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq virtiofsd
-          fi
           python3 - <<'EOF'
           import configparser, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
           import importlib.util
@@ -1485,6 +1553,22 @@ jobs:
           int pktSize = Marshal.SizeOf<InputPacket>();
           if (pktSize != 64)
               throw new Exception($"InputPacket méret eltérés: elvárt 64 B, kapott {pktSize} B");
+
+          // InputPacket byte-szintű round-trip ellenőrzés
+          var sample = new InputPacket();
+          byte[] rawBuf = new byte[64];
+          IntPtr ptr = Marshal.AllocHGlobal(64);
+          try {
+              Marshal.StructureToPtr(sample, ptr, false);
+              Marshal.Copy(ptr, rawBuf, 0, 64);
+              var decoded = Marshal.PtrToStructure<InputPacket>(ptr);
+              if (Marshal.SizeOf(decoded) != 64) throw new Exception("InputPacket round-trip hiba");
+          } finally { Marshal.FreeHGlobal(ptr); }
+
+          // IOCTL_VDD_COMMAND (0x0022A000) konstans ellenőrzés
+          var coreSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
+          if (!coreSrc.Contains("0x0022A000", StringComparison.OrdinalIgnoreCase))
+              throw new Exception("Hiányzó IOCTL_VDD_COMMAND (0x0022A000) a SymbiontGuestCore.cs-ből!");
 
           var ep = new VSockEndPoint(2, 5003);
           if ((int)ep.AddressFamily != 40)

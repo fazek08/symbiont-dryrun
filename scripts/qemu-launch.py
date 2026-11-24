@@ -204,6 +204,87 @@ def load_gpupv_flags() -> list[str]:
     ]
 
 
+def build_qemu_cmd(
+    *,
+    ovmf_code: str,
+    ovmf_vars: str | Path,
+    raw_disk: str | Path,
+    mounts: list[tuple[int, str, str, str, list[str], int]],
+    gpupv_flags: list[str],
+    run_dir: Path = RUN_DIR,
+    vm_dir: Path = VM_DIR,
+    qemu_bin: str = QEMU_BIN,
+    bios_dir: str = QEMU_BIOS_DIR,
+    accel: str = "kvm",
+    kernel_irqchip: str = "on",
+    cpu: str = "host,migratable=no,+invtsc,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-time,hv-synic,hv-stimer,hv-stimer-direct,hv-frequencies,hv-reset,hv-ipi,hv-tlbflush,hv-tlbflush-ext,hv-reenlightenment,hv-emsr-bitmap,hv-xmm-input,kvm=off",
+    smp: str = "16,sockets=1,dies=1,cores=8,threads=2",
+    mem: str = "48G",
+    aio: str = "io_uring",
+    zram2: str = "/dev/zram2",
+    zram3: str = "/dev/zram3",
+    audiodev: str = "pipewire,id=sound",
+    include_vsock: bool = True,
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    qemu_cmd = [qemu_bin]
+    if extra_args:
+        qemu_cmd.extend(extra_args)
+    if bios_dir and os.path.isdir(bios_dir):
+        qemu_cmd.extend(["-L", bios_dir])
+    qemu_cmd.extend([
+        "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code},unit=0",
+        "-drive", f"if=pflash,format=raw,file={ovmf_vars},unit=1",
+        "-name", "gpupv,process=win11-symbiont",
+        "-machine", f"q35,accel={accel},smm=on,kernel-irqchip={kernel_irqchip},memory-backend=ram0",
+        "-nodefaults", "-no-user-config", "-no-shutdown",
+        "-global", "q35-pcihost.pci-hole64-size=256G",
+        "-cpu", cpu,
+        "-smp", smp,
+        "-m", mem,
+        "-object", f"memory-backend-file,id=ram0,size={mem},mem-path=/proc/self/fd/13,share=on,prealloc=off",
+        "-device", "virtio-balloon-pci,id=balloon0,free-page-reporting=on,deflate-on-oom=on",
+        "-rtc", "base=utc,driftfix=slew",
+        "-object", "iothread,id=iothread-sas",
+        "-object", "iothread,id=iothread-scratch",
+        "-object", "iothread,id=iothread-nvme",
+        "-drive", f"file={raw_disk},format=raw,if=none,id=drv-os,discard=unmap,detect-zeroes=unmap,cache=none,aio={aio}",
+        "-device", "virtio-blk-pci,drive=drv-os,id=dev-os,iothread=iothread-nvme,num-queues=4,queue-size=1024,bootindex=1",
+        "-drive", f"file={zram2},format=raw,if=none,id=drv-zram2,cache=none,aio={aio}",
+        "-device", "virtio-blk-pci,drive=drv-zram2,id=blk-pagefile,iothread=iothread-sas,num-queues=4,queue-size=1024",
+        "-drive", f"file={zram3},format=raw,if=none,id=drv-zram3,cache=none,aio={aio}",
+        "-device", "virtio-blk-pci,drive=drv-zram3,id=blk-scratch,iothread=iothread-scratch,num-queues=4,queue-size=1024",
+    ])
+    setup_iso = vm_dir / "symbiont-setup.iso"
+    if setup_iso.is_file():
+        qemu_cmd.extend([
+            "-drive", f"file={setup_iso},if=none,id=drv-setup,media=cdrom,readonly=on",
+            "-device", "ide-cd,drive=drv-setup,bus=ide.0",
+        ])
+
+    for _, sock_tag, fs_tag, _, _, _ in mounts:
+        qemu_cmd.extend([
+            "-chardev", f"socket,id=chr-{sock_tag},path={run_dir}/virtiofs-{sock_tag}.sock",
+            "-device", f"vhost-user-fs-pci,chardev=chr-{sock_tag},tag={fs_tag},queue-size=1024",
+        ])
+
+    qemu_cmd.extend([
+        *gpupv_flags,
+        "-audiodev", audiodev,
+        "-device", "ich9-intel-hda",
+        "-device", "hda-output,audiodev=sound",
+        "-netdev", "user,id=net0",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36",
+    ])
+    if include_vsock:
+        qemu_cmd.extend(["-device", "vhost-vsock-pci,id=vsock0,guest-cid=3"])
+    qemu_cmd.extend([
+        "-qmp", f"unix:{run_dir}/qmp.sock,server=on,wait=off",
+        "-qmp", f"unix:{run_dir}/qmp-lifecycle.sock,server=on,wait=off",
+    ])
+    return qemu_cmd
+
+
 def main() -> int:
     if os.geteuid() != 0:
         print("HIBA: Root jogosultság szükséges!", file=sys.stderr)
@@ -314,56 +395,13 @@ def main() -> int:
             raise RuntimeError("A guesthouse-daemon socketek nem jöttek létre 5.0 másodpercen belül!")
 
         gpupv_flags = load_gpupv_flags()
-        qemu_cmd = [QEMU_BIN]
-        if os.path.isdir(QEMU_BIOS_DIR):
-            qemu_cmd.extend(["-L", QEMU_BIOS_DIR])
-        qemu_cmd.extend([
-            "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code},unit=0",
-            "-drive", f"if=pflash,format=raw,file={ovmf_vars},unit=1",
-            "-name", "gpupv,process=win11-symbiont",
-            "-machine", "q35,accel=kvm,smm=on,kernel-irqchip=on,memory-backend=ram0",
-            "-nodefaults", "-no-user-config", "-no-shutdown",
-            "-global", "q35-pcihost.pci-hole64-size=256G",
-            "-cpu", "host,migratable=no,+invtsc,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-time,hv-synic,hv-stimer,hv-stimer-direct,hv-frequencies,hv-reset,hv-ipi,hv-tlbflush,hv-tlbflush-ext,hv-reenlightenment,hv-emsr-bitmap,hv-xmm-input,kvm=off",
-            "-smp", "16,sockets=1,dies=1,cores=8,threads=2",
-            "-m", "48G",
-            "-object", "memory-backend-file,id=ram0,size=48G,mem-path=/proc/self/fd/13,share=on,prealloc=off",
-            "-device", "virtio-balloon-pci,id=balloon0,free-page-reporting=on,deflate-on-oom=on",
-            "-rtc", "base=utc,driftfix=slew",
-            "-object", "iothread,id=iothread-sas",
-            "-object", "iothread,id=iothread-scratch",
-            "-object", "iothread,id=iothread-nvme",
-            "-drive", f"file={raw_disk},format=raw,if=none,id=drv-os,discard=unmap,detect-zeroes=unmap,cache=none,aio=io_uring",
-            "-device", "virtio-blk-pci,drive=drv-os,id=dev-os,iothread=iothread-nvme,num-queues=4,queue-size=1024,bootindex=1",
-            "-drive", "file=/dev/zram2,format=raw,if=none,id=drv-zram2,cache=none,aio=io_uring",
-            "-device", "virtio-blk-pci,drive=drv-zram2,id=blk-pagefile,iothread=iothread-sas,num-queues=4,queue-size=1024",
-            "-drive", "file=/dev/zram3,format=raw,if=none,id=drv-zram3,cache=none,aio=io_uring",
-            "-device", "virtio-blk-pci,drive=drv-zram3,id=blk-scratch,iothread=iothread-scratch,num-queues=4,queue-size=1024",
-        ])
-        setup_iso = VM_DIR / "symbiont-setup.iso"
-        if setup_iso.is_file():
-            qemu_cmd.extend([
-                "-drive", f"file={setup_iso},if=none,id=drv-setup,media=cdrom,readonly=on",
-                "-device", "ide-cd,drive=drv-setup,bus=ide.0",
-            ])
-
-        for _, sock_tag, fs_tag, _, _, _ in mounts:
-            qemu_cmd.extend([
-                "-chardev", f"socket,id=chr-{sock_tag},path={RUN_DIR}/virtiofs-{sock_tag}.sock",
-                "-device", f"vhost-user-fs-pci,chardev=chr-{sock_tag},tag={fs_tag},queue-size=1024",
-            ])
-
-        qemu_cmd.extend([
-            *gpupv_flags,
-            "-audiodev", "pipewire,id=sound",
-            "-device", "ich9-intel-hda",
-            "-device", "hda-output,audiodev=sound",
-            "-netdev", "user,id=net0",
-            "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:59:4d:36",
-            "-device", "vhost-vsock-pci,id=vsock0,guest-cid=3",
-            "-qmp", f"unix:{RUN_DIR}/qmp.sock,server=on,wait=off",
-            "-qmp", f"unix:{RUN_DIR}/qmp-lifecycle.sock,server=on,wait=off",
-        ])
+        qemu_cmd = build_qemu_cmd(
+            ovmf_code=ovmf_code,
+            ovmf_vars=ovmf_vars,
+            raw_disk=raw_disk,
+            mounts=mounts,
+            gpupv_flags=gpupv_flags,
+        )
 
         qemu_env = os.environ.copy()
         qemu_env.update({

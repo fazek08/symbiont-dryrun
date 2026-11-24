@@ -1139,6 +1139,7 @@ jobs:
                       conn, _ = srv.accept()
                       conn.settimeout(3.0)
                       hello = conn.recv(256)
+                      magic, ver, kind, _hz, _nits, fmt_count, fourcc = struct.unpack_from("<4sHHIIHI", hello, 0)
                       assert magic == b"GHFR" and ver == 2 and kind == 1
                       assert fmt_count == 1, f"XR24-only megsértve: format_count={fmt_count}"
                       assert fourcc == 0x34325258, f"Elvárt FOURCC_XR24, kapott: {hex(fourcc)}"

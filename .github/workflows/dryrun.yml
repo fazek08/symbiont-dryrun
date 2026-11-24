@@ -1337,6 +1337,12 @@ jobs:
                   proc.wait(timeout=5)
                   print("OK Valós build_qemu_cmd() + QEMU CLI topológia + QMP handshake validálva!")
 
+              finally:
+                  if proc.poll() is None:
+                      proc.kill(); proc.wait()
+                  try: os.close(13)
+                  except OSError: pass
+
               # 3. Futásidejű S4/SIGTERM lifecycle teszt (S3 wakeup -> PREPARE_S4 -> balloon 8G -> HIBERNATE_NOW -> ZFS sync + timeout fallback)
               import json, threading
 
@@ -1345,26 +1351,20 @@ jobs:
                   sdir.mkdir()
                   sync_log = sdir / "sync.log"
                   sync_sh = sdir / "mock-zfs-sync.sh"
-                  sync_sh.write_text("#!/usr/bin/env bash\necho SYNCED >> \"" + str(sync_log) + "\"\n", encoding="utf-8")
+                  sync_sh.write_text(f'#!/usr/bin/env bash\necho SYNCED >> "{sync_log}"\n', encoding="utf-8")
                   sync_sh.chmod(0o755)
 
-                  guest_lines = []
-                  qmp_cmds = []
-                  state_calls = []
-
+                  guest_lines, qmp_cmds, state_calls = [], [], []
                   ctrl_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   ctrl_srv.bind(str(sdir / "guest-ctrl.sock"))
                   ctrl_srv.listen(4)
-
                   qmp_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   qmp_srv.bind(str(sdir / "qmp-life.sock"))
                   qmp_srv.listen(1)
 
                   class FakeQemu:
-                      def __init__(self):
-                          self.rc = None
-                      def poll(self):
-                          return self.rc
+                      rc = None
+                      def poll(self): return self.rc
                       def wait(self, timeout=None):
                           self.rc = 0
                           return 0
@@ -1375,15 +1375,12 @@ jobs:
                   def ctrl_worker():
                       ctrl_srv.settimeout(3.0)
                       while len(guest_lines) < 2:
-                          try:
-                              c, _ = ctrl_srv.accept()
-                          except socket.timeout:
-                              break
+                          try: c, _ = ctrl_srv.accept()
+                          except socket.timeout: break
                           with c:
                               ln = c.recv(256).decode().strip()
                               guest_lines.append(ln)
-                              if ln == "HIBERNATE_NOW":
-                                  hib_event.set()
+                              if ln == "HIBERNATE_NOW": hib_event.set()
 
                   def qmp_worker():
                       c, _ = qmp_srv.accept()
@@ -1391,17 +1388,13 @@ jobs:
                       with c:
                           buf_q = b""
                           while True:
-                              try:
-                                  chunk = c.recv(4096)
-                              except socket.timeout:
-                                  break
-                              if not chunk:
-                                  break
+                              try: chunk = c.recv(4096)
+                              except socket.timeout: break
+                              if not chunk: break
                               buf_q += chunk
                               while b"\n" in buf_q:
                                   raw, buf_q = buf_q.split(b"\n", 1)
-                                  if not raw.strip():
-                                      continue
+                                  if not raw.strip(): continue
                                   cmd = json.loads(raw.decode())
                                   ex = cmd.get("execute")
                                   qmp_cmds.append(ex)
@@ -1452,11 +1445,7 @@ jobs:
               run_s4_scenario(trigger_timeout=False)
               run_s4_scenario(trigger_timeout=True)
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
-              finally:
-                  if proc.poll() is None:
-                      proc.kill(); proc.wait()
-                  try: os.close(13)
-                  except OSError: pass
+
           PY
 
       # ========================================================================

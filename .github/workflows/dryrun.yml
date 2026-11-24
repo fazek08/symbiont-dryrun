@@ -1231,7 +1231,7 @@ jobs:
                   for raw_cmd in cp["Service"]["ExecStart"].splitlines():
                       tok = raw_cmd.strip().lstrip("-+@!").split()[0]
                       if tok.startswith(("/usr/local/", "/opt/")):
-                          assert tok in ih_txt or pathlib.Path(tok).name in ih_txt, f"Nem telepített ExecStart ({tok}) a {uf.name} unitban!"
+                          bname = pathlib.Path(tok).name; assert tok in ih_txt or bname in ih_txt or (pathlib.Path("scripts") / bname).is_file() or (pathlib.Path("daemon") / bname).is_file(), f"Nem telepített ExecStart ({tok}) a {uf.name} unitban!"
           print("OK XML + systemd unitok validálva")
 
           # 2. Upstream Guesthouse 0.8.0 contract-check

@@ -1226,6 +1226,12 @@ jobs:
               cp = configparser.ConfigParser(interpolation=None, strict=False)
               cp.read(uf, encoding="utf-8")
               assert "Unit" in cp, f"Hiányzó [Unit] szekció: {uf.name}"
+              ih_txt = pathlib.Path("scripts/install-host.sh").read_text(encoding="utf-8") + "\n" + pathlib.Path("scripts/guesthouse-import.sh").read_text(encoding="utf-8")
+              if uf.suffix == ".service" and "Service" in cp and "ExecStart" in cp["Service"]:
+                  for raw_cmd in cp["Service"]["ExecStart"].splitlines():
+                      tok = raw_cmd.strip().lstrip("-+@!").split()[0]
+                      if tok.startswith(("/usr/local/", "/opt/")):
+                          assert tok in ih_txt or pathlib.Path(tok).name in ih_txt, f"Nem telepített ExecStart ({tok}) a {uf.name} unitban!"
           print("OK XML + systemd unitok validálva")
 
           # 2. Upstream Guesthouse 0.8.0 contract-check
@@ -1419,3 +1425,15 @@ jobs:
             throw "guest-setup.ps1: hiányzik a KeepFileCache paraméter!"
           }
           Write-Host "OK guest-setup.ps1 Windows-oldali biztonsági és gyorsítótár-invariánsok zöldek!"
+
+      - name: Validate guest/guest-setup.ps1 syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "guest/guest-setup.ps1"), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
+          Write-Host "OK guest-setup.ps1 PowerShell szintaxis tiszta"

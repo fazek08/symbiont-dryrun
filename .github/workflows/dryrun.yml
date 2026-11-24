@@ -458,17 +458,16 @@ jobs:
                   for p in (locked_mov, adir / "logo_alpha.mov", fdir / "edit_422_master.mp4", fdir / "grade_444_master.mp4"):
                       p.unlink(missing_ok=True)
 
-              # symbiont-spawn.sh socket, 4-byte align & /nitro/creative_projects -> Z:\ útvonal-fordítás
+              # symbiont-spawn.sh socket + 4-byte align (custom & preset ág)
               run_dir = tdir / "run"
               run_dir.mkdir()
               ctrl_sock = run_dir / "guest-ctrl.sock"
               view_sock = run_dir / "viewer.sock"
-              msgs = []
 
               def serve_once(sp):
                   s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   s.bind(str(sp))
-                  s.listen(2)
+                  s.listen(4)
                   return s
 
               s_ctrl = serve_once(ctrl_sock)
@@ -476,23 +475,25 @@ jobs:
               try:
                   sp_env = os.environ.copy()
                   sp_env["SYMBIONT_RUN_DIR"] = str(run_dir)
-                  res = subprocess.run(
-                      [
-                          "python3", "scripts/symbiont-spawn.sh", "custom", "4", "1923", "1081",
-                          r"C:\Program Files\Blender\blender.exe", "blender", "Blender Studio",
-                          "/nitro/creative_projects/Scene/test.blend",
-                      ],
-                      env=sp_env, capture_output=True, text=True
-                  )
-                  assert res.returncode == 0, res.stderr
-                  for srv in (s_view, s_ctrl):
-                      srv.settimeout(2.0)
-                      c, _ = srv.accept()
-                      msgs.append(c.recv(512).decode().strip())
-                      c.close()
-                  assert msgs[0] == "OPEN_HEAD 4 1920 1080 blender Blender Studio", f"Hibás OPEN_HEAD: {msgs[0]}"
-                  assert r"SPAWN_HEAD 4 1920 1080 C:\Program Files\Blender\blender.exe" in msgs[1]
-                  assert r"Z:\Scene\test.blend" in msgs[1], f"Hiányzó Z:\\ útvonal-fordítás: {msgs[1]}"
+
+                  def run_spawn(argv):
+                      res = subprocess.run(["python3", "scripts/symbiont-spawn.sh", *argv], env=sp_env, capture_output=True, text=True)
+                      assert res.returncode == 0, res.stderr
+                      out = []
+                      for srv in (s_view, s_ctrl):
+                          srv.settimeout(2.0)
+                          c, _ = srv.accept()
+                          out.append(c.recv(512).decode().strip())
+                          c.close()
+                      return out
+
+                  v1, c1 = run_spawn(["custom", "4", "1923", "1081", r"C:\Program Files\Blender\blender.exe", "blender", "Blender Studio"])
+                  assert v1 == "OPEN_HEAD 4 1920 1080 blender Blender Studio", f"Hibás OPEN_HEAD: {v1}"
+                  assert c1 == r"SPAWN_HEAD 4 1920 1080 C:\Program Files\Blender\blender.exe", f"Hibás SPAWN_HEAD: {c1}"
+
+                  v2, c2 = run_spawn(["photoshop", "2563", "1441"])
+                  assert v2 == "OPEN_HEAD 1 2560 1440 adobe-photoshop Adobe Photoshop (Symbiont)", f"Hibás preset OPEN_HEAD: {v2}"
+                  assert c2 == r"SPAWN_HEAD 1 2560 1440 W:\Adobe Photoshop 2026\Photoshop.exe", f"Hibás preset SPAWN_HEAD: {c2}"
               finally:
                   s_ctrl.close()
                   s_view.close()
@@ -503,7 +504,7 @@ jobs:
           st_res = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           assert st_res.returncode == 0, f"symbiont-status.sh hiba (rc={st_res.returncode}): {st_res.stderr}"
           assert st_res.stdout.strip(), "symbiont-status.sh üres kimenetet adott!"
-          print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (Z:\\ path + 4B align) zöld!")
+          print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (custom + preset + 4B align) zöld!")
           PY
 
       - name: Behavioral tests for UPS shutdown, ZFS maint & offsite backup

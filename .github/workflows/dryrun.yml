@@ -1129,7 +1129,7 @@ jobs:
 
                   srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                   srv.bind(str(gh_run / "frames.sock"))
-        srv.listen(1)
+          srv.listen(1)
 
                   venv = wenv.copy()
                   venv["WAYLAND_DISPLAY"] = "wayland-sym0"

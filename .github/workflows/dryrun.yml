@@ -1310,3 +1310,88 @@ jobs:
           }
           Write-Host "OK guest-setup.ps1 Windows-oldali biztonsági és gyorsítótár-invariánsok zöldek!"
 
+      - name: Production-Parity Gate (0.8.0 contract, live virtiofsd, systemd & shellcheck)
+        run: |
+          set -euo pipefail
+          shellcheck -S error scripts/*.sh
+          if ! command -v virtiofsd >/dev/null 2>&1 && [ ! -x /usr/libexec/virtiofsd ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq virtiofsd
+          fi
+          python3 - <<'EOF'
+          import configparser, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
+          import importlib.util
+
+          # 1. XML & Systemd unit ellenőrzés
+          for xf in ("guest/autounattend.xml", "configs/symbiont-archived.xml"):
+              ET.parse(xf)
+          cfg_dir = pathlib.Path("configs")
+          services = {f.stem for f in cfg_dir.glob("*.service")}
+          for tf in cfg_dir.glob("*.timer"):
+              assert tf.stem in services, f"Hiányzó service a timerhez: {tf.name}"
+          for uf in list(cfg_dir.glob("*.service")) + list(cfg_dir.glob("*.timer")) + list(cfg_dir.glob("*.socket")):
+              cp = configparser.ConfigParser(interpolation=None, strict=False)
+              cp.read(uf, encoding="utf-8")
+              assert "Unit" in cp, f"Hiányzó [Unit] szekció: {uf.name}"
+          print("OK XML + systemd unitok validálva")
+
+          # 2. Upstream Guesthouse 0.8.0 contract-check
+          gh = pathlib.Path("_guesthouse")
+          if gh.is_dir():
+              rs_files = list(gh.rglob("*.rs"))
+              gh_text = "
+".join(f.read_text(errors="ignore") for f in rs_files)
+              assert "GHFR" in gh_text, "Upstream Guesthouse-ban nem található GHFR magic!"
+              print("OK Upstream Guesthouse GHFR contract jelen van")
+
+          # 3. Élő virtiofsd + QEMU vhost-user-fs-pci handshake (mind a 6 tag)
+          vfsd = shutil.which("virtiofsd") or "/usr/libexec/virtiofsd"
+          qspec = importlib.util.spec_from_file_location("qemu_launch", "scripts/qemu-launch.py")
+          ql = importlib.util.module_from_spec(qspec); qspec.loader.exec_module(ql)
+          with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
+              tdir = pathlib.Path(tmp)
+              fd_ram = os.memfd_create("gpupv-ram", 0)
+              os.ftruncate(fd_ram, 256 * 1024 * 1024)
+              os.dup2(fd_ram, 13); os.set_inheritable(13, True)
+              if fd_ram != 13: os.close(fd_ram)
+              procs, vfs_args = [], []
+              try:
+                  for tag in ("cache", "projects", "assets", "scratch", "apps", "static"):
+                      sdir = tdir / f"dir-{tag}"; sdir.mkdir()
+                      sock = tdir / f"vfs-{tag}.sock"
+                      p_vfs = subprocess.Popen([vfsd, f"--socket-path={sock}", f"--shared-dir={sdir}", "--sandbox=none", "--cache=never"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                      procs.append(p_vfs)
+                      for _ in range(40):
+                          if sock.exists(): break
+                          time.sleep(0.05)
+                      assert sock.exists(), f"virtiofsd socket nem jött létre ({tag}): {p_vfs.stderr.read() if p_vfs.poll() is not None else ''}"
+                      vfs_args.extend(["-chardev", f"socket,id=chr-{tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=chr-{tag},tag={tag},queue-size=1024"])
+                  qmp = tdir / "qmp.sock"
+                  cmd = [
+                      "qemu-system-x86_64", "-S", "-display", "none", "-nodefaults", "-no-user-config",
+                      "-machine", "q35,accel=tcg,memory-backend=ram0", "-m", "256M",
+                      "-object", "memory-backend-file,id=ram0,size=256M,mem-path=/proc/self/fd/13,share=on,prealloc=off",
+                      *vfs_args, "-qmp", f"unix:{qmp},server=on,wait=off",
+                  ]
+                  qp = subprocess.Popen(cmd, pass_fds=(13,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  procs.append(qp)
+                  for _ in range(100):
+                      if qp.poll() is not None:
+                          sys.exit(f"QEMU + virtiofsd hiba:
+{qp.stdout.read()}")
+                      if qmp.exists(): break
+                      time.sleep(0.05)
+                  buf = bytearray()
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                      s.settimeout(5.0); s.connect(str(qmp))
+                      ql.qmp_recv(s, buf)
+                      assert "return" in ql.qmp_exec(s, buf, {"execute": "qmp_capabilities"})
+                      assert ql.qmp_exec(s, buf, {"execute": "query-status"})["return"]["status"] == "prelaunch"
+                      ql.qmp_exec(s, buf, {"execute": "quit"})
+                  qp.wait(timeout=5)
+                  print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")
+              finally:
+                  for pr in procs:
+                      if pr.poll() is None: pr.kill(); pr.wait()
+                  try: os.close(13)
+                  except OSError: pass
+          EOF

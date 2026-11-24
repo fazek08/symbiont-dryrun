@@ -12,7 +12,7 @@ on:
 
 env:
   GUESTHOUSE_REPO: https://github.com/ruxnhq/guesthouse.git
-  GUESTHOUSE_BRANCH: ${{ inputs.guesthouse_ref || 'main' }}
+  GUESTHOUSE_BRANCH: ${{ github.event.inputs.guesthouse_ref || 'main' }}
   CARGO_TERM_COLOR: always
 
 jobs:

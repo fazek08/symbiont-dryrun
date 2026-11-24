@@ -526,7 +526,7 @@ jobs:
               mkbin("systemctl", f'''
           echo "SYSTEMCTL $*" >> "{log}"
           if [[ "$1" == "is-active" ]]; then
-            [[ "${{MOCK_VM_ACTIVE:-0}}" == "1" ]] && exit 0 || exit 1
+            [[ "$MOCK_VM_ACTIVE" == "1" ]] && exit 0 || exit 1
           fi
           exit 0
           ''')

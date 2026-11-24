@@ -270,9 +270,12 @@ jobs:
           trap cleanup_zram EXIT
 
           for d in 0 1; do
-            test -f "/sys/block/zram${d}/recomp_algorithm"
-            echo "algo=zstd priority=1" | sudo tee "/sys/block/zram${d}/recomp_algorithm" >/dev/null
-            grep -q "zstd" "/sys/block/zram${d}/recomp_algorithm"
+            if [[ -f "/sys/block/zram${d}/recomp_algorithm" ]]; then
+              echo "algo=zstd priority=1" | sudo tee "/sys/block/zram${d}/recomp_algorithm" >/dev/null
+              grep -q "zstd" "/sys/block/zram${d}/recomp_algorithm"
+            else
+              echo "Info: zram${d}/recomp_algorithm nem elérhető a runner kernelben (CONFIG_ZRAM_MULTI_COMP=n)"
+            fi
             echo "lz4" | sudo tee "/sys/block/zram${d}/comp_algorithm" >/dev/null
             echo "64M" | sudo tee "/sys/block/zram${d}/disksize" >/dev/null
           done

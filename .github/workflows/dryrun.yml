@@ -1831,11 +1831,11 @@ jobs:
               for d in (hbin, hs4, hzram): d.mkdir()
               for idx in range(4): (hzram / f"zram{idx}").write_text("", encoding="utf-8")
               mk_shim(hbin, "zpool", 'if [[ "$1" == "status" ]]; then echo "${FAKE_ZPOOL_HEALTH:-all pools are healthy}"; elif [[ "$*" == *nitro* ]]; then echo "${FAKE_NITRO_CAP:-40}%"; else echo "${FAKE_POOL_CAP:-50}%"; fi')
-              mk_shim(hbin, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then if [[ "${FAKE_SYNC_OLD:-0}" == "1" ]]; then echo 1; else echo $(( $(cut -d. -f1 /proc/uptime) * 1000000 )); fi; fi')
+              mk_shim(hbin, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then if [[ "${FAKE_SYNC_OLD:-0}" == "1" ]]; then echo 1; else echo 86400000000; fi; fi')
               mk_shim(hbin, "pgrep", 'if [[ "$*" == *virtiofsd* ]]; then echo "${FAKE_VFS:-6}"; else exit "${FAKE_GH_RC:-0}"; fi')
               mk_shim(hbin, "logger", "exit 0")
               h_src = pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8")
-              h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', '[[ ! -e "' + str(hzram) + '/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4))
+              (tdir / "uptime").write_text("86400.00 86400.00\n", encoding="utf-8"); h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', '[[ ! -e "' + str(hzram) + '/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4)).replace("/proc/uptime", str(tdir / "uptime"))
               h_file = tdir / "health_sandbox.sh"; h_file.write_text(h_src, encoding="utf-8"); h_file.chmod(0o755)
               hpath = f"{hbin}:{os.environ['PATH']}"
               r_hok = subprocess.run(["env", f"PATH={hpath}", "bash", str(h_file)], capture_output=True, text=True)

@@ -2146,7 +2146,7 @@ jobs:
             if ($c -match "powershell") {
               $m = [regex]::Match($c, "-Command\s+(.+)$")
               if ($m.Success) {
-                $inline = $m.Groups[1].Value.Trim('"', "'")
+                $inline = $m.Groups[1].Value.Trim(); if ($inline.StartsWith('"') -and $inline.EndsWith('"')) { $inline = $inline.Substring(1, $inline.Length - 2) } elseif ($inline.StartsWith("'") -and $inline.EndsWith("'")) { $inline = $inline.Substring(1, $inline.Length - 2) }
                 $errs = $null
                 [System.Management.Automation.Language.Parser]::ParseInput($inline, [ref]$null, [ref]$errs) | Out-Null
                 if ($errs.Count -gt 0) { throw "autounattend.xml hibás PowerShell parancs: $inline" }

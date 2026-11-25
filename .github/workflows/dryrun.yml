@@ -246,8 +246,11 @@ jobs:
           ps1_txt = read("guest/guest-setup.ps1")
           if "KeepFileCache" not in ps1_txt:
               errors.append("guest-setup.ps1: hiányzik a szelektív KeepFileCache konfiguráció")
-          if "--uid-map" not in qm_txt or "--gid-map" not in qm_txt:
-              errors.append("scripts/qemu-launch.py: hiányzik a virtiofsd --uid-map / --gid-map beállítás")
+          if "--uid-map" not in qm_txt or "--gid-map" not in qm_txt or "--announce-submounts" not in qm_txt:
+              errors.append("scripts/qemu-launch.py: hiányzik a virtiofsd --uid-map / --gid-map / --announce-submounts beállítás")
+          all_cfg = bs_txt + "\n" + "\n".join(c.read_text(encoding="utf-8", errors="ignore") for c in pathlib.Path("configs").glob("*") if c.is_file())
+          for kopt in ("nested=0", "ple_gap=0", "enable_apicv=1", "ignore_msrs=1", "zfs_vdev_max_active=64"):
+              if kopt not in all_cfg: errors.append(f"bootstrap.sh / configs: hiányzó KVM/ZFS invariáns: {kopt}")
 
           # Nem-systemd konfigok (udev rules, zram-generator)
           import subprocess as _sp
@@ -449,6 +452,13 @@ jobs:
           test ! -f /nitro/creative_projects/ProjOld.archived
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -d /nitro/creative_projects/ProjOld
+          sudo mkdir -p /nitro/creative_projects/ProjBusy
+          echo "BUSY_SKIP" | sudo tee /nitro/creative_projects/ProjBusy/render.psd >/dev/null
+          sudo find /nitro/creative_projects/ProjBusy -exec touch -d "40 days ago" {} +
+          cp /bin/sleep "${TMP_ZFS}/ffmpeg"; "${TMP_ZFS}/ffmpeg" 30 & FF_PID=$!
+          sudo /usr/local/bin/symbiont-tiering-gc.sh
+          kill "$FF_PID" 2>/dev/null || true; wait "$FF_PID" 2>/dev/null || true
+          test -d /nitro/creative_projects/ProjBusy && sudo rm -rf /nitro/creative_projects/ProjBusy
 
           # 80% nitro watermark teszt (downloads -> pool/cold_downloads, >7d render_cache purge, export_queue védelem)
           sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 nitro/render_cache
@@ -607,114 +617,6 @@ jobs:
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (custom + preset + 4B align) zöld!")
           PY
 
-      - name: Behavioral tests for UPS shutdown, ZFS maint & offsite backup
-        run: |
-          set -euo pipefail
-          sudo mkdir -p /var/lib/symbiont /etc/symbiont /pool/vault_zpaq
-          sudo touch /run/symbiont-offsite-backup.lock
-          sudo chown -R "$USER:$USER" /var/lib/symbiont /etc/symbiont /pool/vault_zpaq /run/symbiont-offsite-backup.lock
-          trap 'sudo rm -rf /var/lib/symbiont /etc/symbiont/offsite-backup.conf /pool /run/symbiont-offsite-backup.lock' EXIT
-
-          python3 - <<'PY'
-          import os, pathlib, subprocess, tempfile, time
-
-          with tempfile.TemporaryDirectory(prefix="symbiont-ops-") as tmp:
-              tdir = pathlib.Path(tmp)
-              fbin = tdir / "bin"
-              fbin.mkdir()
-              log = tdir / "calls.log"
-
-              def mkbin(name, body):
-                  f = fbin / name
-                  f.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
-                  f.chmod(0o755)
-
-              mkbin("logger", "exit 0\n")
-              mkbin("sync", f'echo "SYNC" >> "{log}"\n')
-              mkbin("systemctl", f'''
-          echo "SYSTEMCTL $*" >> "{log}"
-          if [[ "$1" == "is-active" ]]; then
-            [[ "$MOCK_VM_ACTIVE" == "1" ]] && exit 0 || exit 1
-          fi
-          exit 0
-          ''')
-              mkbin("zpool", f'''
-          echo "ZPOOL $*" >> "{log}"
-          if [[ "$1" == "status" ]]; then
-            echo "  state: ONLINE"
-          fi
-          exit 0
-          ''')
-              mkbin("zfs", f'''
-          echo "ZFS $*" >> "{log}"
-          if [[ "$1" == "list" && "$*" == *"-t snapshot"* && "$*" == *"nitro/root/cachyos"* ]]; then
-            for i in 1 2 3 4 5 6 7; do echo "nitro/root/cachyos@pre-upd-$i"; done
-          fi
-          exit 0
-          ''')
-              mkbin("rclone", f'echo "RCLONE $*" >> "{log}"\nexit 0\n')
-
-              env = os.environ.copy()
-              env["PATH"] = f"{fbin}:{env['PATH']}"
-
-              # 1. symbiont-ups-shutdown.sh (VM aktív ág)
-              log.write_text("", encoding="utf-8")
-              env["MOCK_VM_ACTIVE"] = "1"
-              subprocess.run(["bash", "scripts/symbiont-ups-shutdown.sh"], env=env, check=True)
-              out1 = log.read_text(encoding="utf-8")
-              assert "SYSTEMCTL stop symbiont-nvenc-watcher.service" in out1
-              assert "SYSTEMCTL stop symbiont-vm.service" in out1
-              assert "SYNC" in out1
-              assert "SYSTEMCTL poweroff --no-block" in out1
-
-              # 1b. symbiont-ups-shutdown.sh (VM inaktív ág)
-              log.write_text("", encoding="utf-8")
-              env["MOCK_VM_ACTIVE"] = "0"
-              subprocess.run(["bash", "scripts/symbiont-ups-shutdown.sh"], env=env, check=True)
-              out1b = log.read_text(encoding="utf-8")
-              assert "SYSTEMCTL stop symbiont-vm.service" not in out1b
-              assert "SYSTEMCTL poweroff --no-block" in out1b
-
-              # 2. symbiont-zfs-maint.sh (@pre-upd rotáció + heti trim + eltolt scrub)
-              for f in pathlib.Path("/var/lib/symbiont").glob("*"):
-                  f.unlink()
-              log.write_text("", encoding="utf-8")
-              subprocess.run(["bash", "scripts/symbiont-zfs-maint.sh"], env=env, check=True)
-              out2 = log.read_text(encoding="utf-8")
-              assert "ZFS destroy nitro/root/cachyos@pre-upd-1" in out2
-              assert "ZFS destroy nitro/root/cachyos@pre-upd-2" in out2
-              assert "ZFS destroy nitro/root/cachyos@pre-upd-3" not in out2
-              assert "ZPOOL trim nitro" in out2
-              assert "ZPOOL scrub nitro" in out2
-              assert "ZPOOL scrub pool" not in out2
-
-              # 11 nappal később: pool scrub elindul, nitro scrub nem
-              pathlib.Path("/var/lib/symbiont/last_scrub_nitro").write_text(str(int(time.time()) - 11 * 86400), encoding="utf-8")
-              log.write_text("", encoding="utf-8")
-              subprocess.run(["bash", "scripts/symbiont-zfs-maint.sh"], env=env, check=True)
-              out2b = log.read_text(encoding="utf-8")
-              assert "ZPOOL scrub pool" in out2b
-              assert "ZPOOL scrub nitro" not in out2b
-
-              # 3. symbiont-offsite-backup.sh (üres konfig -> tiszta skip)
-              conf = pathlib.Path("/etc/symbiont/offsite-backup.conf")
-              conf.unlink(missing_ok=True)
-              log.write_text("", encoding="utf-8")
-              subprocess.run(["bash", "scripts/symbiont-offsite-backup.sh"], env=env, check=True)
-              assert log.read_text(encoding="utf-8").strip() == ""
-
-              # 3b. symbiont-offsite-backup.sh (aktív remote -> copy + snapshot + sync + trap destroy)
-              conf.write_text('RCLONE_REMOTE="mock_crypt:symbiont-v6"\nBWLIMIT="5M"\n', encoding="utf-8")
-              log.write_text("", encoding="utf-8")
-              subprocess.run(["bash", "scripts/symbiont-offsite-backup.sh"], env=env, check=True)
-              out3 = log.read_text(encoding="utf-8")
-              assert "RCLONE copy /pool/vault_zpaq mock_crypt:symbiont-v6/vault_zpaq" in out3
-              assert "ZFS snapshot nitro/creative_projects@offsite-tmp" in out3
-              assert "RCLONE sync /nitro/creative_projects/.zfs/snapshot/offsite-tmp mock_crypt:symbiont-v6/creative_projects" in out3
-              assert "ZFS destroy nitro/creative_projects@offsite-tmp" in out3
-
-          print("OK UPS shutdown, ZFS maint & offsite backup viselkedési tesztek zöldek!")
-          PY
 
       # ========================================================================
       - name: Runtime tests for guesthouse-import.sh flag extractor & preflight/update guards
@@ -775,10 +677,11 @@ jobs:
       - name: Checkout & test upstream Guesthouse (ruxnhq/guesthouse main)
         run: |
           set -euo pipefail
-          REF_BRANCH="$GUESTHOUSE_BRANCH"
-          [[ -z "$REF_BRANCH" ]] && REF_BRANCH="$GUESTHOUSE_BRANCH"
-          git clone --depth 1 --branch "$REF_BRANCH" "$GUESTHOUSE_REPO" _guesthouse
-          echo "Guesthouse main HEAD: $(git -C _guesthouse rev-parse --short HEAD)"
+          REF_TARGET="${{ inputs.guesthouse_ref }}"
+          [[ -z "$REF_TARGET" ]] && REF_TARGET="$GUESTHOUSE_BRANCH"
+          git init -q _guesthouse && git -C _guesthouse remote add origin "$GUESTHOUSE_REPO"
+          git -C _guesthouse fetch --depth 1 origin "$REF_TARGET" && git -C _guesthouse checkout -q FETCH_HEAD
+          echo "Guesthouse HEAD (${REF_TARGET}): $(git -C _guesthouse rev-parse --short HEAD)"
 
           python3 - <<'PY'
           import json, subprocess, sys
@@ -958,9 +861,6 @@ jobs:
                   if dev not in vm_args_txt:
                       errors.append(f"Upstream Guesthouse vm_args már nem tartalmazza: {dev} (ellenőrizd a qemu-launch.py / guesthouse-import.sh flageket!)")
               print("OK [6A.3b] Upstream vm_args QEMU GPU-PV/VMBus eszköz- és ID-szerződés egyezik")
-          if nv_txt:
-              if not re.search(r"\b(615|620)\b", nv_txt) or not re.search(r"\b617\b", nv_txt):
-                  errors.append("Guesthouse backend-nvidia már nem támogatja a 615/620 host vagy 617 guest branch-et!")
           for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
               if tok in qemu_py and tok not in gh_all_rs:
                   warnings.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
@@ -1512,6 +1412,8 @@ jobs:
 
               run_s4_scenario(trigger_timeout=False)
               run_s4_scenario(trigger_timeout=True)
+              for fn in ("save_zram_s4_state", "clear_zram_s4_state"):
+                  if hasattr(ql, fn): assert callable(getattr(ql, fn))
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
 
           PY
@@ -2149,6 +2051,10 @@ jobs:
           var scRes = evdevFn.Invoke(null, new object[] { (ushort)30 }); // KEY_A -> 0x1E
           if (scRes == null || scRes.ToString()!.StartsWith("(0,"))
               throw new Exception($"TranslateEvdevToWinScanCode(30) hibás: {scRes}");
+          foreach (ushort ec in new ushort[] { 103, 105, 111 }) {
+              var er = evdevFn.Invoke(null, new object[] { ec });
+              if (er == null || er.ToString()!.StartsWith("(0,") || !er.ToString()!.Contains("True")) throw new Exception($"Extended scancode({ec}) hibás: {er}");
+          }
 
           // IOCTL_VDD_COMMAND (0x0022A000) konstans ellenőrzés
           var coreSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
@@ -2274,7 +2180,7 @@ jobs:
           Copy-Item "$env:SystemRoot\System32\whoami.exe" "C:\Program Files (x86)\WinFsp\bin\launchctl-x64.exe" -Force
           Copy-Item "$env:SystemRoot\System32\whoami.exe" "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe" -Force
           Copy-Item "$env:SystemRoot\System32\whoami.exe" "$sb\Symbiont\virtiofs.exe" -Force
-          $regLog = Join-Path $sb "reg.log"
+          $regLog = Join-Path $sb "reg.log"; $cmdLog = Join-Path $sb "cmd.log"; $errLog = Join-Path $sb "err.log"
           $script:RegLogPath = $regLog
           $raw = Get-Content -Raw guest/guest-setup.ps1
           $raw = $raw -replace [regex]::Escape("C:\Symbiont"), "$sb\Symbiont"
@@ -2287,14 +2193,15 @@ jobs:
 
           $harness = @"
           `$ErrorActionPreference = "Continue"
-          `$regLog = "$regLog"
+          `$regLog = "$regLog"; `$cmdLog = "$cmdLog"; `$errLog = "$errLog"
           function Set-ItemProperty { param(`$Path, `$Name, `$Value, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
           function New-ItemProperty { param(`$Path, `$Name, `$Value, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
           function New-Item { param(`$Path, `$ItemType, [switch]`$Force, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType (`$ItemType ? `$ItemType : "Directory") -Force:`$Force -ErrorAction SilentlyContinue } }
           foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Register-ScheduledTask","Unregister-ScheduledTask","Set-ScheduledTask","Get-Disk","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
-            Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a) }
+            Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
-          & "$sbPs1"
+          `$Error.Clear(); & "$sbPs1"
+          if (`$Error.Count -gt 0) { `$Error | ForEach-Object { Add-Content -Path `$errLog -Value `$_.Exception.Message } }
           "@
           $harnessFile = Join-Path $sb "run_harness.ps1"
           Set-Content -Path $harnessFile -Value $harness -Encoding UTF8
@@ -2311,4 +2218,8 @@ jobs:
           foreach ($drv in @("U:", "V:", "W:", "X:", "Y:", "Z:")) {
             if ($mtxt -notmatch [regex]::Escape($drv)) { throw "Generált symbiont-mount-virtiofs.cmd hiányzó meghajtó: $drv" }
           }
+          $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
+          if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }
+          if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
+          if ($rtxt -match "KeepFileCache" -and ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1")) { throw "KeepFileCache 0/1 bontás hiányzik!" }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

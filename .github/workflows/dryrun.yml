@@ -1702,7 +1702,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, pathlib, stat, subprocess, tempfile
+          import os, pathlib, stat, subprocess, tempfile, time
 
           def mk_shim(bdir, name, body):
               f = bdir / name
@@ -1835,7 +1835,7 @@ jobs:
               mk_shim(hbin, "pgrep", 'if [[ "$*" == *virtiofsd* ]]; then echo "${FAKE_VFS:-6}"; else exit "${FAKE_GH_RC:-0}"; fi')
               mk_shim(hbin, "logger", "exit 0")
               h_src = pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8")
-              h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', f'[[ ! -e "{hzram}/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4))
+              h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', '[[ ! -e "' + str(hzram) + '/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4))
               h_file = tdir / "health_sandbox.sh"; h_file.write_text(h_src, encoding="utf-8"); h_file.chmod(0o755)
               hpath = f"{hbin}:{os.environ['PATH']}"
               r_hok = subprocess.run(["env", f"PATH={hpath}", "bash", str(h_file)], capture_output=True, text=True)
@@ -1853,7 +1853,7 @@ jobs:
               oconf, olock = tdir / "offsite.conf", tdir / "offsite.lock"
               mk_shim(obin, "logger", "exit 0")
               mk_shim(obin, "zfs", f'echo "$*" >> {logs}/off_zfs.log; exit 0')
-              mk_shim(obin, "rclone", f'echo "$*" >> {logs}/off_rclone.log; [[ "${FAKE_RCLONE_FAIL:-0}" == "1" ]] && exit 1; exit 0')
+              mk_shim(obin, "rclone", 'echo "$*" >> ' + str(logs) + '/off_rclone.log; [[ "${FAKE_RCLONE_FAIL:-0}" == "1" ]] && exit 1; exit 0')
               o_src = pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8")
               o_src = o_src.replace("/etc/symbiont/offsite-backup.conf", str(oconf)).replace("/run/symbiont-offsite-backup.lock", str(olock)).replace("/pool/vault_zpaq", str(ovault)).replace("/nitro/creative_projects/.zfs/snapshot", str(osnap))
               o_file = tdir / "offsite_sandbox.sh"; o_file.write_text(o_src, encoding="utf-8"); o_file.chmod(0o755)
@@ -1876,7 +1876,7 @@ jobs:
               upsbin = tdir / "upsbin"; upsbin.mkdir()
               mk_shim(upsbin, "logger", "exit 0")
               mk_shim(upsbin, "sync", f"echo SYNC >> {logs}/ups.log")
-              mk_shim(upsbin, "systemctl", f'if [[ "$1" == "is-active" ]]; then [[ "${UPS_VM_ACTIVE:-0}" == "1" ]] && exit 0 || exit 1; fi; echo "systemctl $*" >> {logs}/ups.log; exit 0')
+              mk_shim(upsbin, "systemctl", 'if [[ "$1" == "is-active" ]]; then [[ "${UPS_VM_ACTIVE:-0}" == "1" ]] && exit 0 || exit 1; fi; echo "systemctl $*" >> ' + str(logs) + '/ups.log; exit 0')
               f_sync = upsbin / "fake_zfs_sync.sh"; f_sync.write_text(f"#!/usr/bin/env bash\necho ZFS_SYNC >> {logs}/ups.log\n", encoding="utf-8"); f_sync.chmod(0o755)
               u_src = pathlib.Path("scripts/symbiont-ups-shutdown.sh").read_text(encoding="utf-8").replace("/usr/local/bin/symbiont-zfs-sync.sh", str(f_sync))
               u_file = tdir / "ups_sandbox.sh"; u_file.write_text(u_src, encoding="utf-8"); u_file.chmod(0o755)
@@ -1896,7 +1896,7 @@ jobs:
               mbin, mstate = tdir / "mbin", tdir / "mstate"
               mbin.mkdir(); mstate.mkdir()
               mk_shim(mbin, "logger", "exit 0")
-              mk_shim(mbin, "zfs", f'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${@: -1}"; for i in 1 2 3 4 5 6 7; do echo "${{ds}}@pre-upd-2026110${{i}}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> {logs}/maint_zfs.log; fi; exit 0')
+              mk_shim(mbin, "zfs", 'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${@: -1}"; for i in 1 2 3 4 5 6 7; do echo "${ds}@pre-upd-2026110${i}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> ' + str(logs) + '/maint_zfs.log; fi; exit 0')
               mk_shim(mbin, "zpool", f'if [[ "$1" == "status" ]]; then echo "state: ONLINE"; else echo "$*" >> {logs}/maint_zpool.log; fi; exit 0')
               m_src = pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace('STATE_DIR="/var/lib/symbiont"', f'STATE_DIR="{mstate}"')
               m_file = tdir / "maint_sandbox.sh"; m_file.write_text(m_src, encoding="utf-8"); m_file.chmod(0o755)

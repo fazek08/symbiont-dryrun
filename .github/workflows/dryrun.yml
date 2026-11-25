@@ -2167,6 +2167,8 @@ jobs:
           $raw = $raw -replace [regex]::Escape("C:\Symbiont"), "$sb\Symbiont"
           $raw = $raw -replace [regex]::Escape("C:\Program Files\Adobe"), "$sb\ProgAdobe"
           $raw = $raw -replace [regex]::Escape("C:\ProgramData\Adobe"), "$sb\ProgDataAdobe"
+          $raw = $raw -replace [regex]::Escape("C:\ProgramData\Symbiont"), "$sb\Symbiont"
+          $raw = $raw -replace [regex]::Escape("$env:ProgramData\Symbiont"), "$sb\Symbiont"
           $sbPs1 = Join-Path $sb "guest-setup-sandbox.ps1"
           Set-Content -Path $sbPs1 -Value $raw -Encoding UTF8
 
@@ -2189,7 +2191,7 @@ jobs:
           foreach ($needle in @("XORCURSORSUPPORTLEVEL|0", "HiberbootEnabled|0", "SDR10BIT|1", "HARDWARECURSOR|1", "SyncForegroundPolicy|1")) {
             if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki: $needle" }
           }
-          $mountCmd = Get-ChildItem -Path $sb -Recurse -Filter "symbiont-mount-virtiofs.cmd" | Select-Object -First 1
+          $mountCmd = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-mount-virtiofs.cmd" -ErrorAction SilentlyContinue; Get-Item "C:\ProgramData\Symbiont\symbiont-mount-virtiofs.cmd","C:\Windows\System32\symbiont-mount-virtiofs.cmd","C:\Symbiont\symbiont-mount-virtiofs.cmd" -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $mountCmd) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-mount-virtiofs.cmd fájlt!" }
           $mtxt = Get-Content -Raw $mountCmd.FullName
           if ($mtxt -match "-o\s+DirectIO") { throw "Generált symbiont-mount-virtiofs.cmd tiltott DirectIO-t tartalmaz!" }

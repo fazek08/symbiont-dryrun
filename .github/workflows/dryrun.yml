@@ -1707,8 +1707,8 @@ jobs:
               f.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8")
               f.chmod(0o755)
 
-          with tempfile.TemporaryDirectory(prefix="symbiont-rt-") as tmp:
-              tdir = pathlib.Path(tmp)
+          tdir = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-rt-"))
+          try:
               fbin = tdir / "bin"
               fbin.mkdir()
               logs = tdir / "logs"
@@ -1760,21 +1760,29 @@ jobs:
               bmnt = tdir / "bmnt"
               befi = tdir / "efivars"
               bzfs = tdir / "etc_zfs"
-              for d in (befi, bzfs, bmnt / "etc/zfs", bmnt / "etc/default", bmnt / "etc/modprobe.d", bmnt / "etc/pacman.d", bmnt / "etc/systemd/system", bmnt / "etc/sysctl.d", bmnt / "boot/efi/EFI/ZBM"):
+              bhostid = tdir / "hostid"
+              bhostid.write_bytes(b"SYMB")
+              for d in (befi, bzfs, bmnt / "etc/zfs", bmnt / "etc/default", bmnt / "etc/modprobe.d", bmnt / "etc/modules-load.d", bmnt / "etc/pacman.d", bmnt / "etc/systemd/system", bmnt / "etc/sysctl.d", bmnt / "boot/efi/EFI/ZBM", bmnt / "nitro/vm_os", bmnt / "pool"):
                   d.mkdir(parents=True, exist_ok=True)
               (bzfs / "zpool.cache").write_text("", encoding="utf-8")
               (bmnt / "etc/pacman.conf").write_text("[options]\n#IgnorePkg =\n", encoding="utf-8")
-              (bmnt / "etc/mkinitcpio.conf").write_text("HOOKS=(base udev autodetect block filesystems)\n", encoding="utf-8")
+              (bmnt / "etc/mkinitcpio.conf").write_text("MODULES=()\nHOOKS=(base udev autodetect block filesystems)\n", encoding="utf-8")
               mk_shim(bbin, "lsblk", "if [[ \"$*\" == *TRAN* ]]; then printf \"/dev/fake_nvme0 disk nvme 128035676160\\n/dev/fake_nvme1 disk nvme 128035676160\\n/dev/fake_sata0 disk sata 128035676160\\n\"; else printf \"/dev/fake_sata0 disk 0 128035676160\\n/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n/dev/fake_sas7 disk 1 900185481216\\n\"; fi")
               mk_shim(bbin, "sgdisk", f"echo \"$*\" >> {logs}/bs_sgdisk.log")
               mk_shim(bbin, "zpool", f"echo \"$*\" >> {logs}/bs_zpool.log")
               mk_shim(bbin, "zfs", f"echo \"$*\" >> {logs}/bs_zfs.log")
-              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "mkfs.vfat", "dd", "pacstrap", "genfstab", "arch-chroot", "curl", "efibootmgr", "blkid", "chroot", "systemctl"):
+              mk_shim(bbin, "genfstab", "echo \"UUID=FAKE-EFI /boot/efi vfat defaults 0 2\"")
+              mk_shim(bbin, "curl", "out=\"\"; while [[ $# -gt 0 ]]; do if [[ \"$1\" == \"-o\" ]]; then out=\"$2\"; shift 2; else shift; fi; done; [[ -n \"$out\" ]] && truncate -s 11000000 \"$out\"")
+              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "mkfs.vfat", "dd", "pacstrap", "arch-chroot", "efibootmgr", "blkid", "chroot", "systemctl", "fuser"):
                   mk_shim(bbin, tool, f"echo \"{tool} $*\" >> {logs}/bs_misc.log")
               bs_src = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
               bs_src = bs_src.replace("TARGET=\"/mnt\"", f"TARGET=\"{bmnt}\"")
               bs_src = bs_src.replace("/sys/firmware/efi/efivars", str(befi))
-              bs_src = bs_src.replace("/etc/zfs", str(bzfs))
+              bs_src = bs_src.replace("mkdir -p /etc/zfs", f"mkdir -p {bzfs}")
+              bs_src = bs_src.replace("cachefile=/etc/zfs/zpool.cache", f"cachefile={bzfs}/zpool.cache")
+              bs_src = bs_src.replace("cp /etc/zfs/zpool.cache ", f"cp {bzfs}/zpool.cache ")
+              bs_src = bs_src.replace("cp /etc/hostid ", f"cp {bhostid} ")
+              bs_src = bs_src.replace("/tmp/efi_mirror", str(tdir / "efi_mirror"))
               bs_file = tdir / "bootstrap_sandbox.sh"
               bs_file.write_text(bs_src, encoding="utf-8")
               bs_file.chmod(0o755)
@@ -1786,10 +1794,13 @@ jobs:
               zf_log = (logs / "bs_zfs.log").read_text(encoding="utf-8")
               for lbl in ("EFI_ZBM", "NITRO_SPECIAL", "POOL_METADATA", "ZRAM_WB", "NITRO_STRIPE", "POOL_RAIDZ1"):
                   assert lbl in sg_log, f"bootstrap sgdisk hiányzó partíció: {lbl}"
-              assert "/dev/fake_sata0" not in sg_log, "SATA SSD (/dev/sda) belekerült a bootstrap particionálásba!"
+              assert "/dev/fake_sata0" not in sg_log, "SATA SSD belekerült a bootstrap particionálásba!"
               assert "create" in zp_log and "nitro" in zp_log and "raidz1" in zp_log, zp_log
               assert "casesensitivity=insensitive" in zf_log and "normalization=formD" in zf_log, zf_log
-              print("OK [RT-3] scripts/bootstrap.sh sandboxed runtime teszt (2 NVMe + 8 SAS, SATA kizárva) zöld!")
+              assert "IgnorePkg = nvidia-open-dkms" in (bmnt / "etc/pacman.conf").read_text(encoding="utf-8")
+              assert "zfs_arc_max=" in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8")
+              assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
+              print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 sandbox runtime teszt (2 NVMe + 8 SAS, SATA kizárva) zöld!")
 
               # --- 4. install-host.sh runtime test ---
               ibin = tdir / "ibin"
@@ -1805,6 +1816,8 @@ jobs:
               for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/etc/systemd/system/symbiont-vm.service", os.path.expanduser("~/.config/systemd/user/comfyui.service")):
                   assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
               print("OK [RT-4] scripts/install-host.sh runtime teszt zöld!")
+          finally:
+              subprocess.run(["sudo", "rm", "-rf", str(tdir)], check=False)
           PY
 
       - name: Collect & upload symbiont-binaries artifact

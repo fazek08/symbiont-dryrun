@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Host NVIDIA driver branch gate (615 / 620 <-> guest 617 WDDM)
+if command -v nvidia-smi >/dev/null 2>&1; then
+  HOST_DRV_RAW="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null || true)"
+  HOST_DRV_MAJOR="${HOST_DRV_RAW%%.*}"
+  if [[ -n "${HOST_DRV_MAJOR}" ]]; then
+    case "${HOST_DRV_MAJOR}" in
+      615|620) ;;
+      *) echo "ERROR: Nem támogatott host NVIDIA driver branch (${HOST_DRV_MAJOR}); 615 vagy 620 szükséges." >&2; exit 1 ;;
+    esac
+  fi
+fi
+
+
 # ==============================================================================
 # SYMBIONT V6 GUESTHOUSE - ZERO-TOUCH WINDOWS TELEPÍTÉS & QEMU FLAG EXPORT
 # ==============================================================================

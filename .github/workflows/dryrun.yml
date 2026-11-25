@@ -1851,7 +1851,7 @@ jobs:
               oconf, olock = tdir / "offsite.conf", tdir / "offsite.lock"
               mk_shim(obin, "logger", "exit 0")
               mk_shim(obin, "zfs", f'echo "$*" >> {logs}/off_zfs.log; exit 0')
-              mk_shim(obin, "rclone", f'echo "$*" >> {logs}/off_rclone.log; [[ "${{FAKE_RCLONE_FAIL:-0}}" == "1" ]] && exit 1; exit 0')
+              mk_shim(obin, "rclone", f'echo "$*" >> {logs}/off_rclone.log; [[ "${FAKE_RCLONE_FAIL:-0}" == "1" ]] && exit 1; exit 0')
               o_src = pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8")
               o_src = o_src.replace("/etc/symbiont/offsite-backup.conf", str(oconf)).replace("/run/symbiont-offsite-backup.lock", str(olock)).replace("/pool/vault_zpaq", str(ovault)).replace("/nitro/creative_projects/.zfs/snapshot", str(osnap))
               o_file = tdir / "offsite_sandbox.sh"; o_file.write_text(o_src, encoding="utf-8"); o_file.chmod(0o755)
@@ -1874,7 +1874,7 @@ jobs:
               upsbin = tdir / "upsbin"; upsbin.mkdir()
               mk_shim(upsbin, "logger", "exit 0")
               mk_shim(upsbin, "sync", f"echo SYNC >> {logs}/ups.log")
-              mk_shim(upsbin, "systemctl", f'if [[ "$1" == "is-active" ]]; then [[ "${{UPS_VM_ACTIVE:-0}}" == "1" ]] && exit 0 || exit 1; fi; echo "systemctl $*" >> {logs}/ups.log; exit 0')
+              mk_shim(upsbin, "systemctl", f'if [[ "$1" == "is-active" ]]; then [[ "${UPS_VM_ACTIVE:-0}" == "1" ]] && exit 0 || exit 1; fi; echo "systemctl $*" >> {logs}/ups.log; exit 0')
               f_sync = upsbin / "fake_zfs_sync.sh"; f_sync.write_text(f"#!/usr/bin/env bash\necho ZFS_SYNC >> {logs}/ups.log\n", encoding="utf-8"); f_sync.chmod(0o755)
               u_src = pathlib.Path("scripts/symbiont-ups-shutdown.sh").read_text(encoding="utf-8").replace("/usr/local/bin/symbiont-zfs-sync.sh", str(f_sync))
               u_file = tdir / "ups_sandbox.sh"; u_file.write_text(u_src, encoding="utf-8"); u_file.chmod(0o755)

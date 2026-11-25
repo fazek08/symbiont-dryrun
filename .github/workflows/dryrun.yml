@@ -1805,13 +1805,20 @@ jobs:
               # --- 4. install-host.sh runtime test ---
               ibin = tdir / "ibin"
               ibin.mkdir()
+              mk_shim(ibin, "sudo", "while [[ $# -gt 0 ]]; do case \"$1\" in -u) shift 2;; -H|-E|-n) shift;; *) break;; esac; done; exec \"$@\"")
               mk_shim(ibin, "systemctl", f"echo \"$*\" >> {logs}/inst_systemctl.log")
               mk_shim(ibin, "update-desktop-database", "exit 0")
               mk_shim(ibin, "symbiont-preflight.sh", "echo \"PREFLIGHT_OK\"")
               subprocess.run(["sudo", "install", "-m", "0755", "/bin/true", "/usr/local/bin/guesthouse-daemon"], check=True)
               subprocess.run(["sudo", "install", "-m", "0755", "viewer/target/release/symbiont-wayland-viewer", "/usr/local/bin/symbiont-wayland-viewer"], check=True)
+              inst_src = pathlib.Path("scripts/install-host.sh").read_text(encoding="utf-8")
+              inst_src = inst_src.replace("REPO_DIR=\"$(cd \"${SCRIPT_DIR}/..\" && pwd)\"", f"REPO_DIR=\"{pathlib.Path.cwd()}\"")
+              inst_src = inst_src.replace("/usr/local/bin/symbiont-preflight.sh", str(ibin / "symbiont-preflight.sh"))
+              inst_file = tdir / "install_host_sandbox.sh"
+              inst_file.write_text(inst_src, encoding="utf-8")
+              inst_file.chmod(0o755)
               ipath = f"{ibin}:{os.environ['PATH']}"
-              r_in = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", "scripts/install-host.sh", "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
+              r_in = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
               assert r_in.returncode == 0, r_in.stdout + r_in.stderr
               for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/etc/systemd/system/symbiont-vm.service", os.path.expanduser("~/.config/systemd/user/comfyui.service")):
                   assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"

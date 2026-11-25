@@ -239,8 +239,8 @@ jobs:
 
           # guesthouse-import.sh driver branch gate
           ghi_txt = read("scripts/guesthouse-import.sh")
-          if ghi_txt and not any(b in ghi_txt for b in ("615", "620", "617")):
-              errors.append("guesthouse-import.sh: hiányzik a 615/620/617 driver branch gate ellenőrzés")
+          if ghi_txt and not ("615" in ghi_txt and "620" in ghi_txt):
+              errors.append("guesthouse-import.sh: hiányzik a 615 és 620 host driver branch gate ellenőrzés")
 
           # VirtIO-FS 6-tag & KeepFileCache kereszt-szerződés
           ps1_txt = read("guest/guest-setup.ps1")
@@ -251,6 +251,7 @@ jobs:
           all_cfg = bs_txt + "\n" + "\n".join(c.read_text(encoding="utf-8", errors="ignore") for c in pathlib.Path("configs").glob("*") if c.is_file())
           for kopt in ("nested=0", "ple_gap=0", "enable_apicv=1", "ignore_msrs=1", "zfs_vdev_max_active=64"):
               if kopt not in all_cfg: errors.append(f"bootstrap.sh / configs: hiányzó KVM/ZFS invariáns: {kopt}")
+          if "ksm" not in all_cfg.lower(): errors.append("bootstrap.sh / configs: hiányzó KSM=0 letiltás")
 
           # Nem-systemd konfigok (udev rules, zram-generator)
           import subprocess as _sp
@@ -315,7 +316,7 @@ jobs:
           VFS_BIN="$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1)"
           [[ -n "$VFS_BIN" ]] || { echo "::error::virtiofsd bináris nem található!"; exit 1; }
           HELP_TXT="$("$VFS_BIN" --help)"
-          for flag in "--cache" "--inode-file-handles" "--uid-map" "--gid-map" "--announce-submounts"; do
+          for flag in "--cache" "--inode-file-handles" "--uid-map" "--gid-map" "--announce-submounts" "--posix-lock" "--flock"; do
             grep -q -- "$flag" <<<"$HELP_TXT" || { echo "::error::virtiofsd nem ismeri a $flag kapcsolót!"; exit 1; }
           done
           echo "OK Systemd unitok és virtiofsd CLI flagek validálva!"
@@ -424,9 +425,8 @@ jobs:
           SNAP_COUNT=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | wc -l)
           test "$SNAP_COUNT" -ge 2
           for rds in root/cachyos vm_os creative_projects; do
-            if sudo zfs list -H "pool/backup_nitro/${rds}" >/dev/null 2>&1; then
-              test "$(sudo zfs list -H -t snapshot -o name "pool/backup_nitro/${rds}" | wc -l)" -ge 1
-            fi
+            sudo zfs list -H "pool/backup_nitro/${rds}" >/dev/null
+            test "$(sudo zfs list -H -t snapshot -o name "pool/backup_nitro/${rds}" | wc -l)" -ge 1
           done
           sudo dd if=/dev/urandom of=/nitro/creative_projects/brt_src.bin bs=1M count=2 status=none
           sudo cp --reflink=always /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
@@ -1178,12 +1178,12 @@ jobs:
                       pass
 
                   # 7. Stage 2 Hollow Tile (pre_hollow_ram_bytes mentés/visszaállítás) & S4 shutdown útvonal
-                  if hasattr(daemon, "pre_hollow_ram_bytes"):
-                      daemon.target_ram_bytes = 16 * 1024**3
-                      daemon.pre_hollow_ram_bytes = 16 * 1024**3
-                      daemon.stage2_done = True
-                      await daemon.on_focus_in()
-                      assert daemon.target_ram_bytes >= 16 * 1024**3, "Stage 2 után a FOCUS_IN nem állította vissza a pre_hollow_ram_bytes értéket!"
+                  assert hasattr(daemon, "pre_hollow_ram_bytes"), "Hiányzik a pre_hollow_ram_bytes mező!"
+                  daemon.target_ram_bytes = 16 * 1024**3
+                  daemon.pre_hollow_ram_bytes = 16 * 1024**3
+                  daemon.stage2_done = True
+                  await daemon.on_focus_in()
+                  assert daemon.target_ram_bytes >= 16 * 1024**3, "Stage 2 után a FOCUS_IN nem állította vissza a pre_hollow_ram_bytes értéket!"
                   ql_s4_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
                   for req_s4 in ("PREPARE_S4", "HIBERNATE_NOW", "system_powerdown"):
                       assert req_s4 in ql_s4_src, f"Hiányzó S4 shutdown elem a qemu-launch.py-ból: {req_s4}"
@@ -1413,7 +1413,7 @@ jobs:
               run_s4_scenario(trigger_timeout=False)
               run_s4_scenario(trigger_timeout=True)
               for fn in ("save_zram_s4_state", "clear_zram_s4_state"):
-                  if hasattr(ql, fn): assert callable(getattr(ql, fn))
+                  assert hasattr(ql, fn) and callable(getattr(ql, fn)), f"Hiányzó S4 ZRAM függvény: {fn}"
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
 
           PY
@@ -1574,6 +1574,10 @@ jobs:
                           time.sleep(1.0)
                           assert ff.poll() is None, "upstream fake_frames leállt élő frame-küldés közben!"
                           assert viewer.poll() is None, "symbiont-wayland-viewer leállt upstream fake_frames élő forgalom közben!"
+                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                              vs.settimeout(2.0); vs.connect(str(vsock)); vs.sendall(b"CLOSE_HEAD 1\n")
+                          time.sleep(0.2)
+                          assert viewer.poll() is None, "viewer leállt CLOSE_HEAD 1 után!"
                           print("OK Élő upstream Guesthouse fake_frames (30 FPS GHFR v2 Ring+Frame) <-> symbiont-wayland-viewer zöld!")
                       finally:
                           viewer.send_signal(signal.SIGTERM)
@@ -2113,7 +2117,7 @@ jobs:
           if (curScale < 100 || curScale > 500) throw new Exception($"Hibás DPI skála: {curScale}");
           bool focusZero = (bool)(progType.GetMethod("GiveFocusSafe", bf)?.Invoke(null, new object[] { IntPtr.Zero }) ?? throw new Exception("GiveFocusSafe hiányzik"));
           if (focusZero) throw new Exception("GiveFocusSafe(0) nem lehet true");
-          progType.GetMethod("FindPrimaryGuesthouseDisplay", bf)?.Invoke(null, null);
+          (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
           if (!gSrc.Contains("case \"SET_SCALE\":") || !gSrc.Contains("case \"FOCUS_HEAD\":")) throw new Exception("SET_SCALE/FOCUS_HEAD hiányzik");
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
@@ -2221,5 +2225,9 @@ jobs:
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
-          if ($rtxt -match "KeepFileCache" -and ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1")) { throw "KeepFileCache 0/1 bontás hiányzik!" }
+          if ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1") { throw "KeepFileCache szelektív 0/1 bontás hiányzik a reg.log-ból!" }
+          if (Test-Path $errLog) {
+            $etxt = Get-Content -Raw $errLog
+            if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
+          }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

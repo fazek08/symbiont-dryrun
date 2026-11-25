@@ -950,6 +950,15 @@ jobs:
                   warnings.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
               print("OK [6A.3] backend-nvidia branch gate ellenőrzve")
 
+          vm_args_txt = "\n".join(v for k, v in gh_rs.items() if "vm_args" in k)
+          if vm_args_txt:
+              for dev in ("vmbus-bridge", "gpupv-global", "gpupv-render", "id=gpio", "id=gpg", "id=gpv"):
+                  if dev not in vm_args_txt:
+                      errors.append(f"Upstream Guesthouse vm_args már nem tartalmazza: {dev} (ellenőrizd a qemu-launch.py / guesthouse-import.sh flageket!)")
+              print("OK [6A.3b] Upstream vm_args QEMU GPU-PV/VMBus eszköz- és ID-szerződés egyezik")
+          if nv_txt:
+              if not re.search(r"\b(615|620)\b", nv_txt) or not re.search(r"\b617\b", nv_txt):
+                  errors.append("Guesthouse backend-nvidia már nem támogatja a 615/620 host vagy 617 guest branch-et!")
           for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
               if tok in qemu_py and tok not in gh_all_rs:
                   warnings.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
@@ -1603,6 +1612,80 @@ jobs:
                       if srv: srv.close()
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
+          PY
+
+      - name: Live upstream Guesthouse fake_frames <-> Symbiont Wayland Viewer wire test
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path _guesthouse/Cargo.toml -p guesthouse-daemon --example fake_frames --features nvidia
+          python3 - <<'PY'
+          import os, pathlib, signal, socket, subprocess, sys, tempfile, time
+
+          ff_bin = pathlib.Path("_guesthouse/target/debug/examples/fake_frames").resolve()
+          viewer_bin = pathlib.Path("viewer/target/release/symbiont-wayland-viewer").resolve()
+          assert ff_bin.is_file(), f"Hiányzó fake_frames bináris: {ff_bin}"
+          assert viewer_bin.is_file(), f"Hiányzó viewer bináris: {viewer_bin}"
+
+          with tempfile.TemporaryDirectory(prefix="symbiont-upstream-wire-") as tmp:
+              tdir = pathlib.Path(tmp)
+              xdg_dir, run_dir = tdir / "xdg", tdir / "symbiont"
+              gh_run = run_dir / "run"
+              xdg_dir.mkdir(parents=True); gh_run.mkdir(parents=True)
+              os.chmod(xdg_dir, 0o700)
+
+              wenv = os.environ.copy()
+              wenv["XDG_RUNTIME_DIR"] = str(xdg_dir)
+              weston = subprocess.Popen(["weston", "--backend=headless-backend.so", "--socket=wayland-gh0", "--idle-time=0"], env=wenv)
+              try:
+                  for _ in range(60):
+                      if (xdg_dir / "wayland-gh0").exists(): break
+                      time.sleep(0.05)
+
+                  ff = subprocess.Popen([str(ff_bin), str(gh_run), "30"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  try:
+                      frames_sock = gh_run / "frames.sock"
+                      for _ in range(100):
+                          if ff.poll() is not None:
+                              raise RuntimeError(f"fake_frames leállt indításkor: {ff.stdout.read() if ff.stdout else ''}")
+                          if frames_sock.exists(): break
+                          time.sleep(0.05)
+                      assert frames_sock.exists(), "upstream fake_frames nem hozta létre a frames.sock-ot!"
+
+                      venv = wenv.copy()
+                      venv["WAYLAND_DISPLAY"] = "wayland-gh0"
+                      venv["SYMBIONT_RUN_DIR"] = str(run_dir)
+                      viewer = subprocess.Popen([str(viewer_bin)], env=venv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                      try:
+                          vsock = run_dir / "viewer.sock"
+                          for _ in range(60):
+                              if viewer.poll() is not None:
+                                  raise RuntimeError(f"viewer leállt upstream fake_frames-en: {viewer.stdout.read() if viewer.stdout else ''}")
+                              if vsock.exists(): break
+                              time.sleep(0.05)
+                          assert vsock.exists(), "viewer.sock nem jött létre!"
+                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                              vs.settimeout(2.0)
+                              vs.connect(str(vsock))
+                              vs.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
+                          time.sleep(1.0)
+                          assert ff.poll() is None, "upstream fake_frames leállt élő frame-küldés közben!"
+                          assert viewer.poll() is None, "symbiont-wayland-viewer leállt upstream fake_frames élő forgalom közben!"
+                          print("OK Élő upstream Guesthouse fake_frames (30 FPS GHFR v2 Ring+Frame) <-> symbiont-wayland-viewer zöld!")
+                      finally:
+                          viewer.send_signal(signal.SIGTERM)
+                          try:
+                              vout, _ = viewer.communicate(timeout=3)
+                          except subprocess.TimeoutExpired:
+                              viewer.kill(); vout, _ = viewer.communicate()
+                          assert "panicked" not in vout.lower(), f"viewer panic upstream forgalmon:\n{vout}"
+                  finally:
+                      ff.send_signal(signal.SIGTERM)
+                      try: ff.wait(timeout=3)
+                      except subprocess.TimeoutExpired: ff.kill(); ff.wait()
+              finally:
+                  weston.send_signal(signal.SIGTERM)
+                  try: weston.wait(timeout=3)
+                  except subprocess.TimeoutExpired: weston.kill(); weston.wait()
           PY
 
       - name: Publish SymbiontGuestCore.exe (.NET 8 win-x64 self-contained)

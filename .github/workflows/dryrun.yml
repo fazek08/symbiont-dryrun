@@ -952,7 +952,7 @@ jobs:
 
           vm_args_txt = "\n".join(v for k, v in gh_rs.items() if "vm_args" in k)
           if vm_args_txt:
-              for dev in ("vmbus-bridge", "gpupv-global", "gpupv-render", "id=gpio", "id=gpg", "id=gpv"):
+              for dev in ("vmbus-bridge", "gpupv-global", "gpupv-vgpu", "gpupv-render", "id=gpio", "chardev=gpg", "chardev=gpv"):
                   if dev not in vm_args_txt:
                       errors.append(f"Upstream Guesthouse vm_args már nem tartalmazza: {dev} (ellenőrizd a qemu-launch.py / guesthouse-import.sh flageket!)")
               print("OK [6A.3b] Upstream vm_args QEMU GPU-PV/VMBus eszköz- és ID-szerződés egyezik")

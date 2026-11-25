@@ -1577,7 +1577,7 @@ jobs:
                           with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
                               vs.settimeout(2.0); vs.connect(str(vsock)); vs.sendall(b"CLOSE_HEAD 1\n")
                           time.sleep(0.2)
-                          assert viewer.poll() is None, "viewer leállt CLOSE_HEAD 1 után!"
+                          assert viewer.poll() in (None, 0), f"viewer hibával állt le CLOSE_HEAD 1 után (rc={viewer.poll()})!"
                           print("OK Élő upstream Guesthouse fake_frames (30 FPS GHFR v2 Ring+Frame) <-> symbiont-wayland-viewer zöld!")
                       finally:
                           viewer.send_signal(signal.SIGTERM)

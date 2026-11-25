@@ -2157,7 +2157,10 @@ jobs:
 
           $sb = Join-Path $env:TEMP "symbiont-guest-sb"
           Remove-Item -Recurse -Force $sb -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path $sb, "$sb\Symbiont", "$sb\ProgAdobe", "$sb\ProgDataAdobe", "$sb\U", "$sb\V", "$sb\W", "$sb\X", "$sb\Y", "$sb\Z" | Out-Null
+          New-Item -ItemType Directory -Force -Path $sb, "$sb\Symbiont", "$sb\ProgAdobe", "$sb\ProgDataAdobe", "$sb\U", "$sb\V", "$sb\W", "$sb\X", "$sb\Y", "$sb\Z", "C:\Program Files (x86)\WinFsp\bin", "C:\Program Files\Virtio-Win\VioFS" | Out-Null
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" "C:\Program Files (x86)\WinFsp\bin\launchctl-x64.exe" -Force
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe" -Force
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" "$sb\Symbiont\virtiofs.exe" -Force
           $regLog = Join-Path $sb "reg.log"
           $script:RegLogPath = $regLog
           $raw = Get-Content -Raw guest/guest-setup.ps1

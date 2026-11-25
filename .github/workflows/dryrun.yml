@@ -775,7 +775,7 @@ jobs:
       - name: Checkout & test upstream Guesthouse (ruxnhq/guesthouse main)
         run: |
           set -euo pipefail
-          REF_BRANCH="${{ github.event.inputs.guesthouse_ref }}"
+          REF_BRANCH="$GUESTHOUSE_BRANCH"
           [[ -z "$REF_BRANCH" ]] && REF_BRANCH="$GUESTHOUSE_BRANCH"
           git clone --depth 1 --branch "$REF_BRANCH" "$GUESTHOUSE_REPO" _guesthouse
           echo "Guesthouse main HEAD: $(git -C _guesthouse rev-parse --short HEAD)"
@@ -1896,7 +1896,7 @@ jobs:
               mbin, mstate = tdir / "mbin", tdir / "mstate"
               mbin.mkdir(); mstate.mkdir()
               mk_shim(mbin, "logger", "exit 0")
-              mk_shim(mbin, "zfs", f'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${{@: -1}}"; for i in 1 2 3 4 5 6 7; do echo "${{ds}}@pre-upd-2026110${{i}}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> {logs}/maint_zfs.log; fi; exit 0')
+              mk_shim(mbin, "zfs", f'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${@: -1}"; for i in 1 2 3 4 5 6 7; do echo "${{ds}}@pre-upd-2026110${{i}}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> {logs}/maint_zfs.log; fi; exit 0')
               mk_shim(mbin, "zpool", f'if [[ "$1" == "status" ]]; then echo "state: ONLINE"; else echo "$*" >> {logs}/maint_zpool.log; fi; exit 0')
               m_src = pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace('STATE_DIR="/var/lib/symbiont"', f'STATE_DIR="{mstate}"')
               m_file = tdir / "maint_sandbox.sh"; m_file.write_text(m_src, encoding="utf-8"); m_file.chmod(0o755)

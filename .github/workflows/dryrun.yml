@@ -12,7 +12,7 @@ on:
 
 env:
   GUESTHOUSE_REPO: https://github.com/ruxnhq/guesthouse.git
-  GUESTHOUSE_BRANCH: ${{ github.event.inputs.guesthouse_ref || 'main' }}
+  GUESTHOUSE_BRANCH: main
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -775,7 +775,9 @@ jobs:
       - name: Checkout & test upstream Guesthouse (ruxnhq/guesthouse main)
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "$GUESTHOUSE_BRANCH" "$GUESTHOUSE_REPO" _guesthouse
+          REF_BRANCH="${{ inputs.guesthouse_ref }}"
+          [[ -z "$REF_BRANCH" ]] && REF_BRANCH="$GUESTHOUSE_BRANCH"
+          git clone --depth 1 --branch "$REF_BRANCH" "$GUESTHOUSE_REPO" _guesthouse
           echo "Guesthouse main HEAD: $(git -C _guesthouse rev-parse --short HEAD)"
 
           python3 - <<'PY'

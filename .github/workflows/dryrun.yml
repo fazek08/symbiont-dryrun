@@ -1823,6 +1823,96 @@ jobs:
               for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/etc/systemd/system/symbiont-vm.service", os.path.expanduser("~/.config/systemd/user/comfyui.service")):
                   assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
               print("OK [RT-4] scripts/install-host.sh runtime teszt zöld!")
+
+              # --- 5. [RT-7] symbiont-health.sh runtime test (PASS + FAIL) ---
+              hbin, hs4, hzram = tdir / "hbin", tdir / "hs4", tdir / "hzram"
+              for d in (hbin, hs4, hzram): d.mkdir()
+              for idx in range(4): (hzram / f"zram{idx}").write_text("", encoding="utf-8")
+              mk_shim(hbin, "zpool", "if [[ \"$1\" == \"status\" ]]; then echo \"${FAKE_ZPOOL_HEALTH:-all pools are healthy}\"; elif [[ \"$*\" == *nitro* ]]; then echo \"${FAKE_NITRO_CAP:-40}%\"; else echo \"${FAKE_POOL_CAP:-50}%\"; fi")
+              mk_shim(hbin, "systemctl", "if [[ \"$1\" == \"is-active\" ]]; then exit 0; elif [[ \"$1\" == \"show\" ]]; then if [[ \"${FAKE_SYNC_OLD:-0}\" == \"1\" ]]; then echo 1; else echo $(( $(cut -d. -f1 /proc/uptime) * 1000000 )); fi; fi")
+              mk_shim(hbin, "pgrep", "if [[ \"$*\" == *virtiofsd* ]]; then echo \"${FAKE_VFS:-6}\"; else exit \"${FAKE_GH_RC:-0}\"; fi")
+              mk_shim(hbin, "logger", "exit 0")
+              h_src = pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8")
+              h_src = h_src.replace("[[ ! -b \"/dev/zram${idx}\" ]]", f"[[ ! -e \"{hzram}/zram${{idx}}\" ]]").replace("/nitro/vm_os/zram_s4_state", str(hs4))
+              h_file = tdir / "health_sandbox.sh"; h_file.write_text(h_src, encoding="utf-8"); h_file.chmod(0o755)
+              hpath = f"{hbin}:{os.environ['PATH']}"
+              r_hok = subprocess.run(["env", f"PATH={hpath}", "bash", str(h_file)], capture_output=True, text=True)
+              assert r_hok.returncode == 0, r_hok.stdout + r_hok.stderr
+              (hs4 / "orphan.tmp").write_text("x", encoding="utf-8")
+              r_hfail = subprocess.run(["env", f"PATH={hpath}", "FAKE_ZPOOL_HEALTH=DEGRADED", "FAKE_NITRO_CAP=85", "FAKE_POOL_CAP=90", "FAKE_SYNC_OLD=1", "FAKE_VFS=4", "FAKE_GH_RC=1", "bash", str(h_file)], capture_output=True, text=True)
+              assert r_hfail.returncode == 1, r_hfail.stdout + r_hfail.stderr
+              for needle in ("DEGRADED", "nitro telítettség kritikus: 85%", "pool telítettség kritikus: 90%", "symbiont-zfs-sync elmaradt", "virtiofsd hiányos: 4/6", "guesthouse-daemon nem fut", "Árva S4 ZRAM .tmp"):
+                  assert needle in r_hfail.stderr, f"health FAIL hiányzó üzenet: {needle}\n{r_hfail.stderr}"
+              print("OK [RT-7] scripts/symbiont-health.sh runtime teszt (PASS + FAIL) zöld!")
+
+              # --- 6. [RT-8] symbiont-offsite-backup.sh runtime test (skip + PASS + FAIL) ---
+              obin, ovault, osnap = tdir / "obin", tdir / "vault_zpaq", tdir / "proj_snap"
+              for d in (obin, ovault, osnap): d.mkdir()
+              oconf, olock = tdir / "offsite.conf", tdir / "offsite.lock"
+              mk_shim(obin, "logger", "exit 0")
+              mk_shim(obin, "zfs", f"echo \"$*\" >> {logs}/off_zfs.log; exit 0")
+              mk_shim(obin, "rclone", f"echo \"$*\" >> {logs}/off_rclone.log; [[ \"${{FAKE_RCLONE_FAIL:-0}}\" == \"1\" ]] && exit 1; exit 0")
+              o_src = pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8")
+              o_src = o_src.replace("/etc/symbiont/offsite-backup.conf", str(oconf)).replace("/run/symbiont-offsite-backup.lock", str(olock)).replace("/pool/vault_zpaq", str(ovault)).replace("/nitro/creative_projects/.zfs/snapshot", str(osnap))
+              o_file = tdir / "offsite_sandbox.sh"; o_file.write_text(o_src, encoding="utf-8"); o_file.chmod(0o755)
+              opath = f"{obin}:{os.environ['PATH']}"
+              r_oskip = subprocess.run(["env", f"PATH={opath}", "bash", str(o_file)], capture_output=True, text=True)
+              assert r_oskip.returncode == 0 and not (logs / "off_rclone.log").exists(), r_oskip.stdout + r_oskip.stderr
+              oconf.write_text("RCLONE_REMOTE=\"gdrive_crypt:symbiont-v6\"\nBWLIMIT=\"15M\"\n", encoding="utf-8")
+              r_ook = subprocess.run(["env", f"PATH={opath}", "bash", str(o_file)], capture_output=True, text=True)
+              assert r_ook.returncode == 0, r_ook.stdout + r_ook.stderr
+              rc_log = (logs / "off_rclone.log").read_text(encoding="utf-8")
+              oz_log = (logs / "off_zfs.log").read_text(encoding="utf-8")
+              assert "copy " in rc_log and "gdrive_crypt:symbiont-v6/vault_zpaq" in rc_log and "--bwlimit=15M" in rc_log, rc_log
+              assert "sync " in rc_log and "gdrive_crypt:symbiont-v6/creative_projects" in rc_log, rc_log
+              assert "snapshot nitro/creative_projects@offsite-tmp" in oz_log and "destroy nitro/creative_projects@offsite-tmp" in oz_log, oz_log
+              r_ofail = subprocess.run(["env", f"PATH={opath}", "FAKE_RCLONE_FAIL=1", "bash", str(o_file)], capture_output=True, text=True)
+              assert r_ofail.returncode != 0, r_ofail.stdout + r_ofail.stderr
+              print("OK [RT-8] scripts/symbiont-offsite-backup.sh runtime teszt (skip + PASS + FAIL) zöld!")
+
+              # --- 7. [RT-9] symbiont-ups-shutdown.sh runtime test (VM active + VM inactive) ---
+              upsbin = tdir / "upsbin"; upsbin.mkdir()
+              mk_shim(upsbin, "logger", "exit 0")
+              mk_shim(upsbin, "sync", f"echo SYNC >> {logs}/ups.log")
+              mk_shim(upsbin, "systemctl", f"if [[ \"$1\" == \"is-active\" ]]; then [[ \"${{UPS_VM_ACTIVE:-0}}\" == \"1\" ]] && exit 0 || exit 1; fi; echo \"systemctl $*\" >> {logs}/ups.log; exit 0")
+              f_sync = upsbin / "fake_zfs_sync.sh"; f_sync.write_text(f"#!/usr/bin/env bash\necho ZFS_SYNC >> {logs}/ups.log\n", encoding="utf-8"); f_sync.chmod(0o755)
+              u_src = pathlib.Path("scripts/symbiont-ups-shutdown.sh").read_text(encoding="utf-8").replace("/usr/local/bin/symbiont-zfs-sync.sh", str(f_sync))
+              u_file = tdir / "ups_sandbox.sh"; u_file.write_text(u_src, encoding="utf-8"); u_file.chmod(0o755)
+              upspath = f"{upsbin}:{os.environ['PATH']}"
+              r_u1 = subprocess.run(["env", f"PATH={upspath}", "UPS_VM_ACTIVE=1", "bash", str(u_file)], capture_output=True, text=True)
+              assert r_u1.returncode == 0, r_u1.stdout + r_u1.stderr
+              ul1 = (logs / "ups.log").read_text(encoding="utf-8")
+              assert "systemctl stop symbiont-nvenc-watcher.service" in ul1 and "systemctl stop symbiont-vm.service" in ul1 and "SYNC" in ul1 and "systemctl poweroff --no-block" in ul1, ul1
+              (logs / "ups.log").unlink()
+              r_u2 = subprocess.run(["env", f"PATH={upspath}", "UPS_VM_ACTIVE=0", "bash", str(u_file)], capture_output=True, text=True)
+              assert r_u2.returncode == 0, r_u2.stdout + r_u2.stderr
+              ul2 = (logs / "ups.log").read_text(encoding="utf-8")
+              assert "ZFS_SYNC" in ul2 and "SYNC" in ul2 and "systemctl poweroff --no-block" in ul2, ul2
+              print("OK [RT-9] scripts/symbiont-ups-shutdown.sh runtime teszt (VM aktív + fallback) zöld!")
+
+              # --- 8. [RT-10] symbiont-zfs-maint.sh runtime test (rotáció + trim + eltolt scrub) ---
+              import time as _time
+              mbin, mstate = tdir / "mbin", tdir / "mstate"
+              mbin.mkdir(); mstate.mkdir()
+              mk_shim(mbin, "logger", "exit 0")
+              mk_shim(mbin, "zfs", f"if [[ \"$1\" == \"list\" && \"$*\" == *snapshot* ]]; then ds=\"${{@: -1}}\"; for i in 1 2 3 4 5 6 7; do echo \"${{ds}}@pre-upd-2026110${{i}}\"; done; elif [[ \"$1\" == \"destroy\" ]]; then echo \"$*\" >> {logs}/maint_zfs.log; fi; exit 0")
+              mk_shim(mbin, "zpool", f"if [[ \"$1\" == \"status\" ]]; then echo \"state: ONLINE\"; else echo \"$*\" >> {logs}/maint_zpool.log; fi; exit 0")
+              m_src = pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace("STATE_DIR=\"/var/lib/symbiont\"", f"STATE_DIR=\"{mstate}\"")
+              m_file = tdir / "maint_sandbox.sh"; m_file.write_text(m_src, encoding="utf-8"); m_file.chmod(0o755)
+              mpath = f"{mbin}:{os.environ['PATH']}"
+              r_m1 = subprocess.run(["env", f"PATH={mpath}", "bash", str(m_file)], capture_output=True, text=True)
+              assert r_m1.returncode == 0, r_m1.stdout + r_m1.stderr
+              mz1 = (logs / "maint_zfs.log").read_text(encoding="utf-8")
+              mp1 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
+              assert "destroy nitro/root/cachyos@pre-upd-20261101" in mz1 and "destroy nitro/root/cachyos@pre-upd-20261102" in mz1 and "20261103" not in mz1, mz1
+              assert "trim nitro" in mp1 and "scrub nitro" in mp1 and "scrub pool" not in mp1, mp1
+              (logs / "maint_zpool.log").unlink()
+              (mstate / "last_scrub_nitro").write_text(str(int(_time.time()) - 12 * 86400), encoding="utf-8")
+              r_m2 = subprocess.run(["env", f"PATH={mpath}", "bash", str(m_file)], capture_output=True, text=True)
+              assert r_m2.returncode == 0, r_m2.stdout + r_m2.stderr
+              mp2 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
+              assert "scrub pool" in mp2 and "trim nitro" not in mp2 and "scrub nitro" not in mp2, mp2
+              print("OK [RT-10] scripts/symbiont-zfs-maint.sh runtime teszt (rotáció + trim + eltolt scrub) zöld!")
           finally:
               subprocess.run(["sudo", "rm", "-rf", str(tdir)], check=False)
           PY

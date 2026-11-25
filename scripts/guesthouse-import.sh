@@ -116,7 +116,7 @@ pid, out_path = sys.argv[1], sys.argv[2]
 with open(f"/proc/{pid}/cmdline", "rb") as f:
     args = [a.decode("utf-8", errors="ignore") for a in f.read().split(b"\0") if a]
 
-keywords = ("vmbus", "dxgkrnl", "gpupv", "guesthouse", "frames.sock", "gpio", "iomem", "hv-timesync")
+keywords = ("vmbus", "dxgkrnl", "gpupv", "guesthouse", "frames.sock", "gpio", "iomem", "hv-timesync", "id=gpg", "id=gpv")
 extracted = []
 i = 0
 while i < len(args):

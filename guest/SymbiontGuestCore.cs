@@ -491,6 +491,43 @@ namespace SymbiontGuestCore
         [DllImport("user32.dll")]
         public static extern bool IsWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        public static extern bool IsHungAppWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+        [DllImport("shcore.dll")]
+        public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_DEVICE_INFO_HEADER { public int type; public int size; public LUID adapterId; public uint id; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_SOURCE_DPI_SCALE_GET { public DISPLAYCONFIG_DEVICE_INFO_HEADER header; public int minScaleRel; public int curScaleRel; public int maxScaleRel; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_SOURCE_DPI_SCALE_SET { public DISPLAYCONFIG_DEVICE_INFO_HEADER header; public int scaleRel; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_PATH_SOURCE_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_PATH_TARGET_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public int outputTechnology; public int rotation; public int scaling; public uint refreshRateNum; public uint refreshRateDen; public int scanLineOrdering; public int targetAvailable; public uint statusFlags; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_PATH_INFO { public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo; public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo; public uint flags; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_MODE_INFO { public int infoType; public uint id; public LUID adapterId; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 48)] public byte[] data; }
+        [DllImport("user32.dll")]
+        public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+        [DllImport("user32.dll")]
+        public static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+        [DllImport("user32.dll")]
+        public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
+        [DllImport("user32.dll")]
+        public static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_SET requestPacket);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int ChangeDisplaySettingsExW(string lpszDeviceName, ref DEVMODEW lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
 
@@ -772,19 +809,13 @@ namespace SymbiontGuestCore
             finally { Marshal.FreeHGlobal(ptr); }
         }
 
-        private static string? FindPrimaryGuesthouseDisplay()
-        {
-            var dd = new NativeMethods.DISPLAY_DEVICEW { cb = Marshal.SizeOf<NativeMethods.DISPLAY_DEVICEW>() };
-            for (uint i = 0; NativeMethods.EnumDisplayDevicesW(null, i, ref dd, 0); i++)
-            {
-                if ((dd.StateFlags & 0x1) != 0 &&
-                    (dd.DeviceString.Contains("Guesthouse", StringComparison.OrdinalIgnoreCase) ||
-                     dd.DeviceString.Contains("RDPUDD", StringComparison.OrdinalIgnoreCase)))
-                    return dd.DeviceName;
-                dd.cb = Marshal.SizeOf<NativeMethods.DISPLAY_DEVICEW>();
-            }
-            return null;
-        }
+        private static readonly int[] DpiSteps = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+        private static int _desiredScalePercent;
+        private static bool TryGetPrimaryDisplayPath(out NativeMethods.DISPLAYCONFIG_PATH_INFO path) { path = default; if (NativeMethods.GetDisplayConfigBufferSizes(2, out uint np, out uint nm) != 0 || np == 0) return false; var paths = new NativeMethods.DISPLAYCONFIG_PATH_INFO[np]; var modes = new NativeMethods.DISPLAYCONFIG_MODE_INFO[nm]; if (NativeMethods.QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero) != 0 || np == 0) return false; path = paths[0]; return true; }
+        private static int GetCurrentScalePercent() { IntPtr mon = NativeMethods.MonitorFromWindow(IntPtr.Zero, 1); if (mon != IntPtr.Zero && NativeMethods.GetDpiForMonitor(mon, 0, out uint dpiX, out _) == 0 && dpiX > 0) return (int)Math.Round(dpiX * 100.0 / 96.0); return 100; }
+        private static bool SetLiveDpiScale(int percent) { int targetIdx = Array.IndexOf(DpiSteps, percent); if (targetIdx < 0 || !TryGetPrimaryDisplayPath(out var path)) return false; int curIdx = Array.IndexOf(DpiSteps, GetCurrentScalePercent()); if (curIdx < 0) return false; if (DpiSteps[curIdx] == percent) { _desiredScalePercent = percent; return true; } var get = new NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_GET { header = new NativeMethods.DISPLAYCONFIG_DEVICE_INFO_HEADER { type = -3, size = Marshal.SizeOf<NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_GET>(), adapterId = path.sourceInfo.adapterId, id = path.sourceInfo.id } }; if (NativeMethods.DisplayConfigGetDeviceInfo(ref get) != 0) return false; int recIdx = curIdx - get.curScaleRel; int rel = targetIdx - recIdx; if (rel < get.minScaleRel || rel > get.maxScaleRel) return false; var set = new NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_SET { header = new NativeMethods.DISPLAYCONFIG_DEVICE_INFO_HEADER { type = -4, size = Marshal.SizeOf<NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_SET>(), adapterId = path.sourceInfo.adapterId, id = path.sourceInfo.id }, scaleRel = rel }; if (NativeMethods.DisplayConfigSetDeviceInfo(ref set) == 0) { _desiredScalePercent = percent; return true; } return false; }
+        private static bool GiveFocusSafe(IntPtr hwnd) { if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd) || NativeMethods.IsHungAppWindow(hwnd)) return false; if (NativeMethods.IsIconic(hwnd)) NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE); IntPtr fg = NativeMethods.GetForegroundWindow(); uint fgThread = (fg != IntPtr.Zero && !NativeMethods.IsHungAppWindow(fg)) ? NativeMethods.GetWindowThreadProcessId(fg, out _) : 0; uint myThread = NativeMethods.GetCurrentThreadId(); bool attached = fgThread != 0 && fgThread != myThread && NativeMethods.AttachThreadInput(myThread, fgThread, true); try { NativeMethods.BringWindowToTop(hwnd); return NativeMethods.SetForegroundWindow(hwnd); } finally { if (attached) NativeMethods.AttachThreadInput(myThread, fgThread, false); } }
+        private static string? FindPrimaryGuesthouseDisplay() { string? fallback = null; int ddSize = Marshal.SizeOf<NativeMethods.DISPLAY_DEVICEW>(); var dd = new NativeMethods.DISPLAY_DEVICEW { cb = ddSize }; for (uint i = 0; NativeMethods.EnumDisplayDevicesW(null, i, ref dd, 0); i++) { if ((dd.StateFlags & 0x1) != 0) { var mon = new NativeMethods.DISPLAY_DEVICEW { cb = ddSize }; for (uint j = 0; NativeMethods.EnumDisplayDevicesW(dd.DeviceName, j, ref mon, 0); j++) { if (!string.IsNullOrEmpty(mon.DeviceID) && mon.DeviceID.StartsWith(@"MONITOR\GHS0001\", StringComparison.OrdinalIgnoreCase)) return dd.DeviceName; mon.cb = ddSize; } if (fallback == null && (dd.DeviceString.Contains("Guesthouse", StringComparison.OrdinalIgnoreCase) || dd.DeviceString.Contains("RDPUDD", StringComparison.OrdinalIgnoreCase))) fallback = dd.DeviceName; } dd.cb = ddSize; } return fallback; }
 
         private static void RecalculateVirtualLayout()
         {
@@ -863,7 +894,7 @@ namespace SymbiontGuestCore
 
                 foreach (var head in ordered)
                 {
-                    if (head.Hwnd != IntPtr.Zero && NativeMethods.IsWindow(head.Hwnd))
+                    if (head.Hwnd != IntPtr.Zero && NativeMethods.IsWindow(head.Hwnd) && !NativeMethods.IsHungAppWindow(head.Hwnd))
                     {
                         if (NativeMethods.IsIconic(head.Hwnd) || NativeMethods.IsZoomed(head.Hwnd))
                             NativeMethods.ShowWindow(head.Hwnd, NativeMethods.SW_RESTORE);
@@ -878,6 +909,7 @@ namespace SymbiontGuestCore
                             NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
                     }
                 }
+                if (_desiredScalePercent > 0 && GetCurrentScalePercent() != _desiredScalePercent) SetLiveDpiScale(_desiredScalePercent);
                 UpdateVirtualScreenMetrics();
             }
         }
@@ -1180,7 +1212,13 @@ namespace SymbiontGuestCore
                                 NativeMethods.SetSuspendState(false, true, false);
                                 break;
 
-                            case "HIBERNATE_NOW":
+                            case "SET_SCALE":
+                            if (parts.Length >= 2 && int.TryParse(parts[1], out int pct)) SetLiveDpiScale(pct);
+                            break;
+                        case "FOCUS_HEAD":
+                            if (parts.Length >= 2 && uint.TryParse(parts[1], out uint fid) && ActiveHeads.TryGetValue(fid, out var fh)) GiveFocusSafe(fh.Hwnd);
+                            break;
+                        case "HIBERNATE_NOW":
                                 NativeMethods.SetSuspendState(true, true, false);
                                 break;
                         }

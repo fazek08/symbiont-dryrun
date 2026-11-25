@@ -1177,12 +1177,45 @@ jobs:
                   except asyncio.CancelledError:
                       pass
 
-                  # 7. Stage 2 Hollow Tile (pre_hollow_ram_bytes mentés/visszaállítás) & S4 shutdown útvonal
+                  # 7. Valós Stage 1 -> 2 -> 3 életciklus + pre_hollow_ram_bytes visszaállítás
+                  import inspect as _insp
                   assert hasattr(daemon, "pre_hollow_ram_bytes"), "Hiányzik a pre_hollow_ram_bytes mező!"
+                  daemon.focused = False
+                  daemon.stage1_done = daemon.stage2_done = daemon.stage3_done = False
                   daemon.target_ram_bytes = 16 * 1024**3
                   daemon.pre_hollow_ram_bytes = 16 * 1024**3
-                  daemon.stage2_done = True
+                  stage_fn = next(
+                      getattr(daemon, n) for n in dir(daemon)
+                      if not n.startswith("__") and callable(getattr(daemon, n))
+                      and "idle_sec >= 60.0" in (_insp.getsource(getattr(daemon, n)) if _insp.ismethod(getattr(daemon, n)) else "")
+                  )
+                  is_loop = "while " in _insp.getsource(stage_fn)
+                  if is_loop:
+                      daemon.unfocused_since = time.monotonic() - 2.0
+                      st_task = asyncio.create_task(stage_fn())
+                      await asyncio.sleep(0.25)
+                      assert daemon.stage1_done and not daemon.stage2_done, "Stage 1 (1s) nem futott le!"
+                      daemon.unfocused_since = time.monotonic() - 65.0
+                      await asyncio.sleep(0.85)
+                      assert daemon.stage2_done and not daemon.stage3_done, "Stage 2 (60s Hollow Tile) nem futott le!"
+                      daemon.unfocused_since = time.monotonic() - 905.0
+                      await asyncio.sleep(0.25)
+                      assert daemon.stage3_done, "Stage 3 (900s S3) nem futott le!"
+                      st_task.cancel()
+                      try: await st_task
+                      except asyncio.CancelledError: pass
+                  else:
+                      daemon.unfocused_since = time.monotonic() - 2.0
+                      await stage_fn()
+                      assert daemon.stage1_done and not daemon.stage2_done, "Stage 1 (1s) nem futott le!"
+                      daemon.unfocused_since = time.monotonic() - 65.0
+                      await stage_fn()
+                      assert daemon.stage2_done and not daemon.stage3_done, "Stage 2 (60s Hollow Tile) nem futott le!"
+                      daemon.unfocused_since = time.monotonic() - 905.0
+                      await stage_fn()
+                      assert daemon.stage3_done, "Stage 3 (900s S3) nem futott le!"
                   await daemon.on_focus_in()
+                  assert not daemon.stage1_done and not daemon.stage2_done and not daemon.stage3_done, "FOCUS_IN nem törölte a Stage flageket!"
                   assert daemon.target_ram_bytes >= 16 * 1024**3, "Stage 2 után a FOCUS_IN nem állította vissza a pre_hollow_ram_bytes értéket!"
                   ql_s4_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
                   for req_s4 in ("PREPARE_S4", "HIBERNATE_NOW", "system_powerdown"):
@@ -1235,10 +1268,16 @@ jobs:
                       f.truncate(64 * 1024 * 1024)
 
               # 1. Valós prod parancs-generálás auditja (minden prod flag ellenőrzése)
+              prod_mounts = [
+                  (i, t, t, f"/tmp/{t}", [], 1024)
+                  for i, t in enumerate(("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static"))
+              ]
               prod_cmd = ql.build_qemu_cmd(
                   ovmf_code=ovmf_code, ovmf_vars=ovmf_vars, raw_disk=raw_os,
-                  mounts=[], gpupv_flags=gpupv_args,
+                  mounts=prod_mounts, gpupv_flags=gpupv_args,
               )
+              for _, _st, _ft, _, _, _ in prod_mounts:
+                  assert f"vhost-user-fs-pci,chardev=chr-{_st},tag={_ft},queue-size=1024" in " ".join(prod_cmd), f"Hiányzó mount flag: {_ft}"
               prod_joined = " ".join(prod_cmd)
               for req_flag in (
                   "accel=kvm", "-no-shutdown", "pci-hole64-size=256G",
@@ -1412,8 +1451,32 @@ jobs:
 
               run_s4_scenario(trigger_timeout=False)
               run_s4_scenario(trigger_timeout=True)
-              for fn in ("save_zram_s4_state", "clear_zram_s4_state"):
-                  assert hasattr(ql, fn) and callable(getattr(ql, fn)), f"Hiányzó S4 ZRAM függvény: {fn}"
+              import builtins as _bi
+              with tempfile.TemporaryDirectory(prefix="symbiont-zram-s4-") as _ztmp:
+                  _zdir = pathlib.Path(_ztmp)
+                  _dummy = _zdir / "dummy_zram.bin"
+                  _dummy.write_bytes(b"SYMBIONT_ZRAM_S4" * (256 * 1024))
+                  _orig_dir, _orig_open = ql.ZRAM_SNAP_DIR, _bi.open
+                  ql.ZRAM_SNAP_DIR = _zdir / "snap"
+                  def _mock_open(file, *a, **kw):
+                      if isinstance(file, str) and file.startswith("/dev/zram"):
+                          return _orig_open(_dummy, *a, **kw)
+                      return _orig_open(file, *a, **kw)
+                  _bi.open = _mock_open
+                  try:
+                      ql.save_zram_s4_state()
+                      for _idx in ql.ZRAM_LABELS:
+                          _dst = ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst"
+                          _tmp = ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst.tmp"
+                          assert _dst.is_file() and _dst.stat().st_size > 0, f"Hiányzó ZRAM S4 mentés: {_dst}"
+                          assert not _tmp.exists(), f"Hátramaradt .tmp fájl: {_tmp}"
+                          subprocess.run(["zstd", "-t", "-q", str(_dst)], check=True)
+                      ql.clear_zram_s4_state()
+                      for _idx in ql.ZRAM_LABELS:
+                          assert not (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").exists(), "clear_zram_s4_state nem törölte a mentést!"
+                  finally:
+                      _bi.open = _orig_open
+                      ql.ZRAM_SNAP_DIR = _orig_dir
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
 
           PY
@@ -2091,6 +2154,31 @@ jobs:
           }
           if (originX[1] != 0 || originX[2] != 2560 || originX[3] != 4480 || cursorX != 5760)
               throw new Exception($"Multi-head reflow hibás: {string.Join(", ", originX.Select(k => $"{k.Key}->{k.Value}"))}");
+
+          // Valódi SymbiontGuestCore.Program.RecalculateVirtualLayout() teszt Reflectionnel
+          var progT = typeof(InputPacket).Assembly.GetType("SymbiontGuestCore.Program")!;
+          var headT = progT.GetNestedType("HeadSession", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!;
+          var activeHeadsField = progT.GetField("ActiveHeads", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+          var activeHeads = (System.Collections.IDictionary)activeHeadsField.GetValue(null)!;
+          var recalcFn = progT.GetMethod("RecalculateVirtualLayout", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+          activeHeads.Clear();
+          try {
+              object MkHead(uint id, int w, int h) {
+                  var o = Activator.CreateInstance(headT)!;
+                  headT.GetProperty("DisplayId")!.SetValue(o, id);
+                  headT.GetProperty("Width")!.SetValue(o, w);
+                  headT.GetProperty("Height")!.SetValue(o, h);
+                  return o;
+              }
+              var h1 = MkHead(1u, 2560, 1440); var h2 = MkHead(2u, 1920, 1080); var h3 = MkHead(3u, 1280, 800);
+              activeHeads[1u] = h1; activeHeads[2u] = h2; activeHeads[3u] = h3;
+              recalcFn.Invoke(null, null);
+              int ox1 = (int)headT.GetProperty("OffsetX")!.GetValue(h1)!;
+              int ox2 = (int)headT.GetProperty("OffsetX")!.GetValue(h2)!;
+              int ox3 = (int)headT.GetProperty("OffsetX")!.GetValue(h3)!;
+              if (ox1 != 0 || ox2 != 2560 || ox3 != 4480)
+                  throw new Exception($"Valódi RecalculateVirtualLayout() hibás: {ox1}/{ox2}/{ox3}");
+          } finally { activeHeads.Clear(); }
 
           int penNormX = 16384, penNormY = 32767;
           int headId = 2;

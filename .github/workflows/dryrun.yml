@@ -1613,6 +1613,117 @@ jobs:
           file viewer/target/release/symbiont-wayland-viewer | grep -q "ELF 64-bit"
           file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
 
+      - name: Runtime sandbox tests for msr-init.sh, symbiont-update.sh, bootstrap.sh & install-host.sh
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, stat, subprocess, tempfile
+
+          def mk_shim(bdir, name, body):
+              f = bdir / name
+              f.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8")
+              f.chmod(0o755)
+
+          with tempfile.TemporaryDirectory(prefix="symbiont-rt-") as tmp:
+              tdir = pathlib.Path(tmp)
+              fbin = tdir / "bin"
+              fbin.mkdir()
+              logs = tdir / "logs"
+              logs.mkdir()
+
+              # --- 1. msr-init.sh runtime test ---
+              mk_shim(fbin, "modprobe", "exit 0")
+              mk_shim(fbin, "wrmsr", f"echo \"$*\" >> {logs}/wrmsr.log")
+              mk_shim(fbin, "rdmsr", "echo 1e1e")
+              mk_shim(fbin, "lspci", "echo \"0000:01:00.0 VGA compatible controller\"")
+              mk_shim(fbin, "setpci", f"echo \"$*\" >> {logs}/setpci.log")
+              mk_shim(fbin, "lsblk", "echo \"/dev/sda disk 1 900185481216\"")
+              mk_shim(fbin, "sdparm", f"case \"$*\" in *--get=WCE*) echo \"WCE 0\";; *--get=RCD*) echo \"RCD 1\";; *) echo \"$*\" >> {logs}/sdparm.log;; esac")
+              mk_shim(fbin, "systemctl", "exit 0")
+              env_msr = os.environ.copy()
+              env_msr["PATH"] = f"{fbin}:{env_msr['PATH']}"
+              r = subprocess.run(["sudo", "env", f"PATH={env_msr['PATH']}", "bash", "scripts/msr-init.sh"], capture_output=True, text=True)
+              assert r.returncode == 0, r.stdout + r.stderr
+              msr_log = (logs / "wrmsr.log").read_text(encoding="utf-8")
+              assert "-a 0x620 0x1e1e" in msr_log, msr_log
+              for c in (0, 1, 7, 13, 16, 29):
+                  assert f"-p {c} 0x1a4 0x0" in msr_log, f"Compute CPU {c} hiányzik"
+              for c in (14, 15, 30, 31):
+                  assert f"-p {c} 0x1a4 0x2" in msr_log, f"IO CPU {c} hiányzik"
+              assert "CAP_EXP+0x8.w=0x3100:0x7100" in (logs / "setpci.log").read_text(encoding="utf-8")
+              assert "--set=WCE --clear=RCD --save /dev/sda" in (logs / "sdparm.log").read_text(encoding="utf-8")
+              print("OK [RT-1] scripts/msr-init.sh runtime teszt zöld!")
+
+              # --- 2. symbiont-update.sh runtime test (PASS + FAIL) ---
+              ubin = tdir / "ubin"
+              ubin.mkdir()
+              mk_shim(ubin, "zfs", f"echo \"$*\" >> {logs}/upd_zfs.log")
+              mk_shim(ubin, "pacman", f"echo \"$*\" >> {logs}/upd_pac.log")
+              mk_shim(ubin, "uname", "echo 6.12.0-cachyos-zfs")
+              mk_shim(ubin, "dkms", "if [[ \"${FAKE_DKMS_OK:-0}\" == \"1\" ]]; then echo \"nvidia/615.88, 6.12.0-cachyos-zfs, x86_64: installed\"; for d in /usr/lib/modules/*; do [[ -d \"$d\" ]] && echo \"nvidia/615.88, $(basename \"$d\"), x86_64: installed\"; done; else echo \"nvidia/615.88: broken\"; fi")
+              upath = f"{ubin}:{os.environ['PATH']}"
+              r_ok = subprocess.run(["sudo", "env", f"PATH={upath}", "FAKE_DKMS_OK=1", "bash", "scripts/symbiont-update.sh", "--noconfirm"], capture_output=True, text=True)
+              assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+              uz = (logs / "upd_zfs.log").read_text(encoding="utf-8")
+              assert "snapshot nitro/root/cachyos@pre-upd-" in uz and "snapshot nitro/vm_os@pre-upd-" in uz, uz
+              assert "-Syu --noconfirm" in (logs / "upd_pac.log").read_text(encoding="utf-8")
+              r_fail = subprocess.run(["sudo", "env", f"PATH={upath}", "FAKE_DKMS_OK=0", "bash", "scripts/symbiont-update.sh", "--noconfirm"], capture_output=True, text=True)
+              assert r_fail.returncode != 0 and "DKMS/NVIDIA" in (r_fail.stdout + r_fail.stderr), r_fail.stdout + r_fail.stderr
+              print("OK [RT-2] scripts/symbiont-update.sh runtime teszt (PASS + FAIL) zöld!")
+
+              # --- 3. bootstrap.sh sandboxed runtime test (2 NVMe + 8 SAS + excluded SATA) ---
+              bbin = tdir / "bbin"
+              bbin.mkdir()
+              bmnt = tdir / "bmnt"
+              befi = tdir / "efivars"
+              bzfs = tdir / "etc_zfs"
+              for d in (befi, bzfs, bmnt / "etc/zfs", bmnt / "etc/default", bmnt / "etc/modprobe.d", bmnt / "etc/pacman.d", bmnt / "etc/systemd/system", bmnt / "etc/sysctl.d", bmnt / "boot/efi/EFI/ZBM"):
+                  d.mkdir(parents=True, exist_ok=True)
+              (bzfs / "zpool.cache").write_text("", encoding="utf-8")
+              (bmnt / "etc/pacman.conf").write_text("[options]\n#IgnorePkg =\n", encoding="utf-8")
+              (bmnt / "etc/mkinitcpio.conf").write_text("HOOKS=(base udev autodetect block filesystems)\n", encoding="utf-8")
+              mk_shim(bbin, "lsblk", "if [[ \"$*\" == *TRAN* ]]; then printf \"/dev/nvme0n1 disk nvme 128035676160\\n/dev/nvme1n1 disk nvme 128035676160\\n/dev/sda disk sata 128035676160\\n\"; else printf \"/dev/sda disk 0 128035676160\\n/dev/sdb disk 1 900185481216\\n/dev/sdc disk 1 900185481216\\n/dev/sdd disk 1 900185481216\\n/dev/sde disk 1 900185481216\\n/dev/sdf disk 1 900185481216\\n/dev/sdg disk 1 900185481216\\n/dev/sdh disk 1 900185481216\\n/dev/sdi disk 1 900185481216\\n\"; fi")
+              mk_shim(bbin, "sgdisk", f"echo \"$*\" >> {logs}/bs_sgdisk.log")
+              mk_shim(bbin, "zpool", f"echo \"$*\" >> {logs}/bs_zpool.log")
+              mk_shim(bbin, "zfs", f"echo \"$*\" >> {logs}/bs_zfs.log")
+              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "pacstrap", "genfstab", "arch-chroot", "curl", "efibootmgr", "blkid", "chroot", "systemctl"):
+                  mk_shim(bbin, tool, f"echo \"{tool} $*\" >> {logs}/bs_misc.log")
+              bs_src = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
+              bs_src = bs_src.replace("TARGET=\"/mnt\"", f"TARGET=\"{bmnt}\"")
+              bs_src = bs_src.replace("/sys/firmware/efi/efivars", str(befi))
+              bs_src = bs_src.replace("/etc/zfs", str(bzfs))
+              bs_file = tdir / "bootstrap_sandbox.sh"
+              bs_file.write_text(bs_src, encoding="utf-8")
+              bs_file.chmod(0o755)
+              bpath = f"{bbin}:{os.environ['PATH']}"
+              r_bs = subprocess.run(["sudo", "env", f"PATH={bpath}", "bash", str(bs_file)], capture_output=True, text=True)
+              assert r_bs.returncode == 0, r_bs.stdout + r_bs.stderr
+              sg_log = (logs / "bs_sgdisk.log").read_text(encoding="utf-8")
+              zp_log = (logs / "bs_zpool.log").read_text(encoding="utf-8")
+              zf_log = (logs / "bs_zfs.log").read_text(encoding="utf-8")
+              for lbl in ("EFI_ZBM", "NITRO_SPECIAL", "POOL_METADATA", "ZRAM_WB", "NITRO_STRIPE", "POOL_RAIDZ1"):
+                  assert lbl in sg_log, f"bootstrap sgdisk hiányzó partíció: {lbl}"
+              assert "/dev/sda" not in sg_log, "SATA SSD (/dev/sda) belekerült a bootstrap particionálásba!"
+              assert "create" in zp_log and "nitro" in zp_log and "raidz1" in zp_log, zp_log
+              assert "casesensitivity=insensitive" in zf_log and "normalization=formD" in zf_log, zf_log
+              print("OK [RT-3] scripts/bootstrap.sh sandboxed runtime teszt (2 NVMe + 8 SAS, SATA kizárva) zöld!")
+
+              # --- 4. install-host.sh runtime test ---
+              ibin = tdir / "ibin"
+              ibin.mkdir()
+              mk_shim(ibin, "systemctl", f"echo \"$*\" >> {logs}/inst_systemctl.log")
+              mk_shim(ibin, "update-desktop-database", "exit 0")
+              mk_shim(ibin, "symbiont-preflight.sh", "echo \"PREFLIGHT_OK\"")
+              subprocess.run(["sudo", "install", "-m", "0755", "/bin/true", "/usr/local/bin/guesthouse-daemon"], check=True)
+              subprocess.run(["sudo", "install", "-m", "0755", "viewer/target/release/symbiont-wayland-viewer", "/usr/local/bin/symbiont-wayland-viewer"], check=True)
+              ipath = f"{ibin}:{os.environ['PATH']}"
+              r_in = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", "scripts/install-host.sh", "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
+              assert r_in.returncode == 0, r_in.stdout + r_in.stderr
+              for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/etc/systemd/system/symbiont-vm.service", os.path.expanduser("~/.config/systemd/user/comfyui.service")):
+                  assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
+              print("OK [RT-4] scripts/install-host.sh runtime teszt zöld!")
+          PY
+
       - name: Collect & upload symbiont-binaries artifact
         uses: actions/upload-artifact@v4
         with:
@@ -1920,3 +2031,63 @@ jobs:
             throw "guest-setup.ps1: hiányzik a KeepFileCache paraméter!"
           }
           Write-Host "OK guest-setup.ps1 Windows-oldali biztonsági és gyorsítótár-invariánsok zöldek!"
+
+      - name: Runtime sandbox test for autounattend.xml commands & guest-setup.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          [xml]$xml = Get-Content -Raw guest/autounattend.xml
+          $cmds = @($xml.SelectNodes("//*[local-name()='Path' or local-name()='CommandLine']") | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ })
+          if ($cmds.Count -lt 4) { throw "autounattend.xml túl kevés parancsot tartalmaz: $($cmds.Count)" }
+          foreach ($c in $cmds) {
+            if ($c -match "powershell") {
+              $m = [regex]::Match($c, "-Command\s+(.+)$")
+              if ($m.Success) {
+                $inline = $m.Groups[1].Value.Trim('"', "'")
+                $errs = $null
+                [System.Management.Automation.Language.Parser]::ParseInput($inline, [ref]$null, [ref]$errs) | Out-Null
+                if ($errs.Count -gt 0) { throw "autounattend.xml hibás PowerShell parancs: $inline" }
+              }
+            }
+          }
+          Write-Host "OK [RT-5] autounattend.xml ($($cmds.Count) beágyazott parancs) runtime parser teszt zöld!"
+
+          $sb = Join-Path $env:TEMP "symbiont-guest-sb"
+          Remove-Item -Recurse -Force $sb -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $sb, "$sb\Symbiont", "$sb\ProgAdobe", "$sb\ProgDataAdobe", "$sb\U", "$sb\V", "$sb\W", "$sb\X", "$sb\Y", "$sb\Z" | Out-Null
+          $regLog = Join-Path $sb "reg.log"
+          $script:RegLogPath = $regLog
+          $raw = Get-Content -Raw guest/guest-setup.ps1
+          $raw = $raw -replace [regex]::Escape("C:\Symbiont"), "$sb\Symbiont"
+          $raw = $raw -replace [regex]::Escape("C:\Program Files\Adobe"), "$sb\ProgAdobe"
+          $raw = $raw -replace [regex]::Escape("C:\ProgramData\Adobe"), "$sb\ProgDataAdobe"
+          $sbPs1 = Join-Path $sb "guest-setup-sandbox.ps1"
+          Set-Content -Path $sbPs1 -Value $raw -Encoding UTF8
+
+          $harness = @"
+          `$ErrorActionPreference = "Continue"
+          `$regLog = "$regLog"
+          function Set-ItemProperty { param(`$Path, `$Name, `$Value, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
+          function New-ItemProperty { param(`$Path, `$Name, `$Value, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
+          function New-Item { param(`$Path, `$ItemType, [switch]`$Force, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType (`$ItemType ? `$ItemType : "Directory") -Force:`$Force -ErrorAction SilentlyContinue } }
+          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Register-ScheduledTask","Unregister-ScheduledTask","Set-ScheduledTask","Get-Disk","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
+            Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a) }
+          }
+          & "$sbPs1"
+          "@
+          $harnessFile = Join-Path $sb "run_harness.ps1"
+          Set-Content -Path $harnessFile -Value $harness -Encoding UTF8
+          pwsh -NoProfile -File $harnessFile | Out-Null
+
+          $rtxt = Get-Content -Raw $regLog
+          foreach ($needle in @("XORCURSORSUPPORTLEVEL|0", "HiberbootEnabled|0", "SDR10BIT|1", "HARDWARECURSOR|1", "SyncForegroundPolicy|1")) {
+            if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki: $needle" }
+          }
+          $mountCmd = Get-ChildItem -Path $sb -Recurse -Filter "symbiont-mount-virtiofs.cmd" | Select-Object -First 1
+          if (-not $mountCmd) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-mount-virtiofs.cmd fájlt!" }
+          $mtxt = Get-Content -Raw $mountCmd.FullName
+          if ($mtxt -match "-o\s+DirectIO") { throw "Generált symbiont-mount-virtiofs.cmd tiltott DirectIO-t tartalmaz!" }
+          foreach ($drv in @("U:", "V:", "W:", "X:", "Y:", "Z:")) {
+            if ($mtxt -notmatch [regex]::Escape($drv)) { throw "Generált symbiont-mount-virtiofs.cmd hiányzó meghajtó: $drv" }
+          }
+          Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

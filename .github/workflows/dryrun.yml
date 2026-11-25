@@ -1765,11 +1765,11 @@ jobs:
               (bzfs / "zpool.cache").write_text("", encoding="utf-8")
               (bmnt / "etc/pacman.conf").write_text("[options]\n#IgnorePkg =\n", encoding="utf-8")
               (bmnt / "etc/mkinitcpio.conf").write_text("HOOKS=(base udev autodetect block filesystems)\n", encoding="utf-8")
-              mk_shim(bbin, "lsblk", "if [[ \"$*\" == *TRAN* ]]; then printf \"/dev/nvme0n1 disk nvme 128035676160\\n/dev/nvme1n1 disk nvme 128035676160\\n/dev/sda disk sata 128035676160\\n\"; else printf \"/dev/sda disk 0 128035676160\\n/dev/sdb disk 1 900185481216\\n/dev/sdc disk 1 900185481216\\n/dev/sdd disk 1 900185481216\\n/dev/sde disk 1 900185481216\\n/dev/sdf disk 1 900185481216\\n/dev/sdg disk 1 900185481216\\n/dev/sdh disk 1 900185481216\\n/dev/sdi disk 1 900185481216\\n\"; fi")
+              mk_shim(bbin, "lsblk", "if [[ \"$*\" == *TRAN* ]]; then printf \"/dev/fake_nvme0 disk nvme 128035676160\\n/dev/fake_nvme1 disk nvme 128035676160\\n/dev/fake_sata0 disk sata 128035676160\\n\"; else printf \"/dev/fake_sata0 disk 0 128035676160\\n/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n/dev/fake_sas7 disk 1 900185481216\\n\"; fi")
               mk_shim(bbin, "sgdisk", f"echo \"$*\" >> {logs}/bs_sgdisk.log")
               mk_shim(bbin, "zpool", f"echo \"$*\" >> {logs}/bs_zpool.log")
               mk_shim(bbin, "zfs", f"echo \"$*\" >> {logs}/bs_zfs.log")
-              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "pacstrap", "genfstab", "arch-chroot", "curl", "efibootmgr", "blkid", "chroot", "systemctl"):
+              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "mkfs.vfat", "dd", "pacstrap", "genfstab", "arch-chroot", "curl", "efibootmgr", "blkid", "chroot", "systemctl"):
                   mk_shim(bbin, tool, f"echo \"{tool} $*\" >> {logs}/bs_misc.log")
               bs_src = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
               bs_src = bs_src.replace("TARGET=\"/mnt\"", f"TARGET=\"{bmnt}\"")
@@ -1786,7 +1786,7 @@ jobs:
               zf_log = (logs / "bs_zfs.log").read_text(encoding="utf-8")
               for lbl in ("EFI_ZBM", "NITRO_SPECIAL", "POOL_METADATA", "ZRAM_WB", "NITRO_STRIPE", "POOL_RAIDZ1"):
                   assert lbl in sg_log, f"bootstrap sgdisk hiányzó partíció: {lbl}"
-              assert "/dev/sda" not in sg_log, "SATA SSD (/dev/sda) belekerült a bootstrap particionálásba!"
+              assert "/dev/fake_sata0" not in sg_log, "SATA SSD (/dev/sda) belekerült a bootstrap particionálásba!"
               assert "create" in zp_log and "nitro" in zp_log and "raidz1" in zp_log, zp_log
               assert "casesensitivity=insensitive" in zf_log and "normalization=formD" in zf_log, zf_log
               print("OK [RT-3] scripts/bootstrap.sh sandboxed runtime teszt (2 NVMe + 8 SAS, SATA kizárva) zöld!")

@@ -717,6 +717,59 @@ jobs:
           PY
 
       # ========================================================================
+      - name: Runtime tests for guesthouse-import.sh flag extractor & preflight/update guards
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import importlib.util, json, pathlib, re, subprocess, tempfile
+
+          imp = pathlib.Path("scripts/guesthouse-import.sh").read_text(encoding="utf-8")
+          m = re.search(r"python3 - \"\$QEMU_PID\" \"\$FLAGS_JSON\" << \x27PY\x27\n(.*?)\nPY", imp, re.S)
+          if m:
+              with tempfile.TemporaryDirectory(prefix="symbiont-import-test-") as tmp:
+                  tdir = pathlib.Path(tmp)
+                  fake_cmd = tdir / "cmdline"
+                  out_json = tdir / "gpupv-flags.json"
+                  fake_args = [
+                      "qemu-system-x86_64",
+                      "-object", "memory-backend-file,id=gpio,size=64G,mem-path=/dev/shm/gpupv-iomem,share=on",
+                      "-chardev", "socket,id=gpg,fd=20",
+                      "-chardev", "socket,id=gpv,fd=21",
+                      "-device", "vmbus-bridge",
+                      "-device", "gpupv-global,chardev=gpg,iomem=gpio",
+                      "-device", "gpupv-render,chardev=gpv",
+                  ]
+                  fake_cmd.write_bytes(b"\0".join(a.encode() for a in fake_args) + b"\0")
+                  code = m.group(1).replace('f"/proc/{pid}/cmdline"', repr(str(fake_cmd)))
+                  res = subprocess.run(["python3", "-c", code, "99999", str(out_json)], capture_output=True, text=True)
+                  assert res.returncode == 0, res.stderr
+                  flags = json.loads(out_json.read_text(encoding="utf-8"))
+                  assert any("mem-path=/proc/self/fd/12" in x for x in flags), flags
+                  assert any("/run/symbiont/run/global.sock" in x for x in flags), flags
+                  assert any("/run/symbiont/run/vgpu.sock" in x for x in flags), flags
+                  qspec = importlib.util.spec_from_file_location("qemu_launch", "scripts/qemu-launch.py")
+                  ql = importlib.util.module_from_spec(qspec)
+                  qspec.loader.exec_module(ql)
+                  ql.FLAGS_JSON = out_json
+                  assert ql.load_gpupv_flags() == flags
+                  print("OK guesthouse-import.sh flag-kinyerő -> gpupv-flags.json -> qemu-launch.py zöld!")
+          else:
+              print("Info: guesthouse-import.sh nem használ inline QEMU flag-kinyerőt.")
+
+          if pathlib.Path("scripts/symbiont-preflight.sh").is_file():
+              pf = subprocess.run(["bash", "scripts/symbiont-preflight.sh"], capture_output=True, text=True)
+              comb = (pf.stdout + pf.stderr).lower()
+              for bad in ("unbound variable", "syntax error", "unexpected eof"):
+                  assert bad not in comb, f"symbiont-preflight.sh hiba ({bad}): {pf.stdout}{pf.stderr}"
+              print("OK symbiont-preflight.sh read-only smoke test zöld!")
+
+          if pathlib.Path("scripts/symbiont-update.sh").is_file():
+              upd = pathlib.Path("scripts/symbiont-update.sh").read_text(encoding="utf-8")
+              assert "zfs snapshot" in upd and "pre-upd" in upd, "symbiont-update.sh: hiányzik a @pre-upd ZFS snapshot!"
+              assert "615" in upd or "620" in upd, "symbiont-update.sh: hiányzik az NVIDIA 615/620 gate!"
+              print("OK symbiont-update.sh guard audit zöld!")
+          PY
+
       # 5. UPSTREAM GUESTHOUSE MAIN CLONE, BUILD & NATÍV TESZTEK
       # ========================================================================
       - name: Checkout & test upstream Guesthouse (ruxnhq/guesthouse main)
@@ -1821,6 +1874,15 @@ jobs:
               if (!NativeLibrary.TryGetExport(h, epName, out _) && !NativeLibrary.TryGetExport(h, epName + "W", out _) && !NativeLibrary.TryGetExport(h, epName + "A", out _))
                   throw new Exception($"Hiányzó P/Invoke export: {attr.Value}!{epName}");
           }
+          var progType = typeof(InputPacket).Assembly.GetType("SymbiontGuestCore.Program") ?? throw new Exception("Program hiányzik");
+          var bf = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+          int curScale = (int)(progType.GetMethod("GetCurrentScalePercent", bf)?.Invoke(null, null) ?? throw new Exception("GetCurrentScalePercent hiányzik"));
+          if (curScale < 100 || curScale > 500) throw new Exception($"Hibás DPI skála: {curScale}");
+          bool focusZero = (bool)(progType.GetMethod("GiveFocusSafe", bf)?.Invoke(null, new object[] { IntPtr.Zero }) ?? throw new Exception("GiveFocusSafe hiányzik"));
+          if (focusZero) throw new Exception("GiveFocusSafe(0) nem lehet true");
+          progType.GetMethod("FindPrimaryGuesthouseDisplay", bf)?.Invoke(null, null);
+          string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
+          if (!gSrc.Contains("case \"SET_SCALE\":") || !gSrc.Contains("case \"FOCUS_HEAD\":")) throw new Exception("SET_SCALE/FOCUS_HEAD hiányzik");
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 

@@ -1948,6 +1948,28 @@ jobs:
           # 1. XML & Systemd unit ellenőrzés
           for xf in ("guest/autounattend.xml", "configs/symbiont-archived.xml"):
               ET.parse(xf)
+          # 1b. KDE .desktop Service Menu + NUT upsmon-symbiont.conf inline ellenőrzés
+          dcp = configparser.ConfigParser(interpolation=None, strict=False)
+          dcp.read("configs/symbiont-restore.desktop", encoding="utf-8")
+          assert dcp.get("Desktop Entry", "Type") == "Service"
+          assert "application/x-symbiont-archived" in dcp.get("Desktop Entry", "MimeType")
+          act = dcp.get("Desktop Entry", "Actions").strip(";").split(";")[0]
+          exec_val = dcp.get(f"Desktop Action {act}", "Exec")
+          assert "/usr/local/bin/symbiont-restore-archive.sh" in exec_val
+          b_inner = exec_val.split("bash -c '", 1)[1].rsplit("' _ ", 1)[0]
+          subprocess.run(["bash", "-n"], input=b_inner, text=True, check=True)
+
+          ups_kv = {}
+          for raw in pathlib.Path("configs/upsmon-symbiont.conf").read_text(encoding="utf-8").splitlines():
+              ln = raw.strip()
+              if not ln or ln.startswith("#"):
+                  continue
+              k, v = ln.split(None, 1)
+              ups_kv[k] = v.strip()
+          assert ups_kv.get("SHUTDOWNCMD") == '"/usr/local/bin/symbiont-ups-shutdown.sh"', ups_kv
+          for num_k in ("FINALDELAY", "HOSTSYNC", "POLLFREQ", "POLLFREQALERT", "RBWARNTIME", "NOCOMMWARNTIME"):
+              assert int(ups_kv[num_k]) > 0, f"Érvénytelen NUT paraméter: {num_k}"
+          print("OK: configs/symbiont-restore.desktop & configs/upsmon-symbiont.conf validálva!")
           cfg_dir = pathlib.Path("configs")
           services = {f.stem for f in cfg_dir.glob("*.service")}
           for tf in cfg_dir.glob("*.timer"):

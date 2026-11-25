@@ -1833,7 +1833,7 @@ jobs:
               mk_shim(hbin, "pgrep", 'if [[ "$*" == *virtiofsd* ]]; then echo "${FAKE_VFS:-6}"; else exit "${FAKE_GH_RC:-0}"; fi')
               mk_shim(hbin, "logger", "exit 0")
               h_src = pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8")
-              h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', f'[[ ! -e "{hzram}/zram${{idx}}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4))
+              h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', f'[[ ! -e "{hzram}/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4))
               h_file = tdir / "health_sandbox.sh"; h_file.write_text(h_src, encoding="utf-8"); h_file.chmod(0o755)
               hpath = f"{hbin}:{os.environ['PATH']}"
               r_hok = subprocess.run(["env", f"PATH={hpath}", "bash", str(h_file)], capture_output=True, text=True)
@@ -1894,7 +1894,7 @@ jobs:
               mbin, mstate = tdir / "mbin", tdir / "mstate"
               mbin.mkdir(); mstate.mkdir()
               mk_shim(mbin, "logger", "exit 0")
-              mk_shim(mbin, "zfs", f'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${{@: -1}}"; for i in 1 2 3 4 5 6 7; do echo "${{ds}}@pre-upd-2026110${{i}}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> {logs}/maint_zfs.log; fi; exit 0')
+              mk_shim(mbin, "zfs", f'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${{@: -1}}"; for i in 1 2 3 4 5 6 7; do echo "${ds}@pre-upd-2026110${i}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> {logs}/maint_zfs.log; fi; exit 0')
               mk_shim(mbin, "zpool", f'if [[ "$1" == "status" ]]; then echo "state: ONLINE"; else echo "$*" >> {logs}/maint_zpool.log; fi; exit 0')
               m_src = pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace('STATE_DIR="/var/lib/symbiont"', f'STATE_DIR="{mstate}"')
               m_file = tdir / "maint_sandbox.sh"; m_file.write_text(m_src, encoding="utf-8"); m_file.chmod(0o755)

@@ -1788,13 +1788,13 @@ jobs:
                               vs.settimeout(2.0)
                               vs.connect(str(vsock))
                               vs.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
-                    def _io_rw(pid):
-                    d = dict(l.split(": ") for l in pathlib.Path(f"/proc/{pid}/io").read_text().splitlines() if ": " in l)
-                    return int(d["rchar"]), int(d["wchar"])
-                r0, w0 = _io_rw(viewer.pid)
-                time.sleep(1.0)
-                r1, w1 = _io_rw(viewer.pid)
-                assert r1 > r0 and w1 > w0, f"Nem volt kétirányú frames.sock forgalom (dr={r1-r0}, dw={w1-w0})!"
+                          def _io_rw(pid):
+                              d = dict(l.split(": ") for l in pathlib.Path(f"/proc/{pid}/io").read_text().splitlines() if ": " in l)
+                              return int(d["rchar"]), int(d["wchar"])
+                          r0, w0 = _io_rw(viewer.pid)
+                          time.sleep(1.0)
+                          r1, w1 = _io_rw(viewer.pid)
+                          assert r1 > r0 and w1 > w0, f"Nem volt kétirányú frames.sock forgalom (dr={r1-r0}, dw={w1-w0})!"
                           assert ff.poll() is None, "upstream fake_frames leállt élő frame-küldés közben!"
                           assert viewer.poll() is None, "symbiont-wayland-viewer leállt upstream fake_frames élő forgalom közben!"
                           with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:

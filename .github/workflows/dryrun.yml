@@ -1934,7 +1934,7 @@ jobs:
           update-mime-database "$MIME_TMP"
           test -f "$MIME_TMP/mime.cache"
           rm -rf "$MIME_TMP" 
-          python3 - <<'EOF'
+          sudo python3 - <<'EOF'
           import configparser, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
           import importlib.util
 

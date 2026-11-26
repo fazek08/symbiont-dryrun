@@ -2039,7 +2039,7 @@ jobs:
                       sdir = tdir / f"dir-{tag}"; sdir.mkdir()
                       sock = tdir / f"virtiofs-{tag}.sock"
                       mp = tag in ("render_cache", "creative_projects", "creative_assets")
-                      ex = (["--sandbox=namespace", f"--uid-map=:{os.getuid()}:0:1:", f"--gid-map=:{os.getgid()}:0:1:"] if mp else ["--sandbox=none"]) + (["--announce-submounts"] if tag == "creative_projects" else [])
+                      ex = (["--sandbox=namespace", f"--uid-map=:0:{os.getuid()}:1:", f"--gid-map=:0:{os.getgid()}:1:"] if mp else ["--sandbox=none"]) + (["--announce-submounts"] if tag == "creative_projects" else [])
                       p_vfs = ql.spawn_virtiofsd(0, tag, str(sdir), ex, threads=2)
                       procs.append(p_vfs)
                       for _ in range(40):

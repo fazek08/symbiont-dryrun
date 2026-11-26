@@ -434,9 +434,9 @@ def main() -> int:
 
     try:
         mounts = [
-            (14, "cache", "render_cache", "/nitro/render_cache", [f"--uid-map=:{SYMB_UID}:0:1:", f"--gid-map=:{SYMB_GID}:0:1:"], 4),
-            (14, "projects", "creative_projects", "/nitro/creative_projects", [f"--uid-map=:{SYMB_UID}:0:1:", f"--gid-map=:{SYMB_GID}:0:1:", "--announce-submounts"], 4),
-            (14, "assets", "creative_assets", "/pool/creative_assets", [f"--uid-map=:{SYMB_UID}:0:1:", f"--gid-map=:{SYMB_GID}:0:1:"], 2),
+            (14, "cache", "render_cache", "/nitro/render_cache", [f"--uid-map=:0:{SYMB_UID}:1:", f"--gid-map=:0:{SYMB_GID}:1:"], 4),
+            (14, "projects", "creative_projects", "/nitro/creative_projects", [f"--uid-map=:0:{SYMB_UID}:1:", f"--gid-map=:0:{SYMB_GID}:1:", "--announce-submounts"], 4),
+            (14, "assets", "creative_assets", "/pool/creative_assets", [f"--uid-map=:0:{SYMB_UID}:1:", f"--gid-map=:0:{SYMB_GID}:1:"], 2),
             (15, "scratch", "adobe_scratch", "/nitro/adobe_scratch", [], 4),
             (15, "apps", "win_apps", "/nitro/win_apps", [], 2),
             (15, "static", "win_static", "/nitro/win_appdata_static", [], 2),

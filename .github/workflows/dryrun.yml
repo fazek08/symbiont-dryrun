@@ -2264,7 +2264,7 @@ jobs:
           if (focusZero) throw new Exception("GiveFocusSafe(0) nem lehet true");
           (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
-          foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains(k)) throw new Exception($"Hiányzó parancs: {k}");
+          foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
           if (BitConverter.ToUInt64(BitConverter.GetBytes(536870912UL), 0) != 536870912UL) throw new Exception("5003 ABI hiba");
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs

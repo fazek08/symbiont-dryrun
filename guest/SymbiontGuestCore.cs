@@ -1221,6 +1221,9 @@ namespace SymbiontGuestCore
                         case "HIBERNATE_NOW":
                                 NativeMethods.SetSuspendState(true, true, false);
                                 break;
+                        case "WAKE_ACTIVE":
+                                RecalculateVirtualLayout();
+                                break;
                         }
                     }
                 }

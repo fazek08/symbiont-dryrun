@@ -1960,7 +1960,8 @@ jobs:
           update-mime-database "$MIME_TMP"
           test -f "$MIME_TMP/mime.cache"
           rm -rf "$MIME_TMP" 
-          sudo python3 - <<'EOF'
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+          python3 - <<'EOF'
           import configparser, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
           import importlib.util
 
@@ -2029,19 +2030,18 @@ jobs:
               if fd_ram != 13: os.close(fd_ram)
               procs, vfs_args = [], []
               try:
+                  ql.RUN_DIR, ql.VIRTIOFSD_BIN, ql.SYMB_UID, ql.SYMB_GID = tdir, vfsd, os.getuid(), os.getgid()
                   for tag in ("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static"):
                       sdir = tdir / f"dir-{tag}"; sdir.mkdir()
-                      sock = tdir / f"vfs-{tag}.sock"
-                      vfs_cmd = [vfsd, f"--socket-path={sock}", f"--shared-dir={sdir}", "--sandbox=none", "--cache=auto", "--inode-file-handles=prefer"]
-                      if tag in ("render_cache", "creative_projects", "creative_assets"): vfs_cmd.extend(["--uid-map=:1000:0:1:", "--gid-map=:1000:0:1:"])
-                      if tag == "creative_projects":
-                          vfs_cmd.append("--announce-submounts")
-                      p_vfs = subprocess.Popen(vfs_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                      sock = tdir / f"virtiofs-{tag}.sock"
+                      mp = tag in ("render_cache", "creative_projects", "creative_assets")
+                      ex = (["--sandbox=namespace", f"--uid-map=:{os.getuid()}:0:1:", f"--gid-map=:{os.getgid()}:0:1:"] if mp else ["--sandbox=none"]) + (["--announce-submounts"] if tag == "creative_projects" else [])
+                      p_vfs = ql.spawn_virtiofsd(0, tag, str(sdir), ex, threads=2)
                       procs.append(p_vfs)
                       for _ in range(40):
                           if sock.exists(): break
                           time.sleep(0.05)
-                      assert sock.exists(), f"virtiofsd socket nem jött létre ({tag}): {p_vfs.stderr.read() if p_vfs.poll() is not None else ''}"
+                      assert sock.exists() and p_vfs.poll() is None, f"spawn_virtiofsd fail ({tag}, rc={p_vfs.poll()})"
                       vfs_args.extend(["-chardev", f"socket,id=chr-{tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=chr-{tag},tag={tag},queue-size=1024"])
                   qmp = tdir / "qmp.sock"
                   cmd = [

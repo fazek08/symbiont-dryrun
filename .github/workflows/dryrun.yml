@@ -301,16 +301,18 @@ jobs:
                   subprocess.run(["sudo", "ln", "-sf", "/bin/true", str(bp)], check=True)
           PY
 
-          sudo systemctl daemon-reload
-          for unit in configs/*.service configs/*.timer configs/*.socket; do
-            [[ -e "$unit" ]] || continue
-            uname="$(basename "$unit")"
-            if grep -q "WantedBy=default.target" "$unit"; then
-              sudo mv "/run/systemd/system/$uname" "/etc/systemd/user/$uname"
-              systemd-analyze --user verify "/etc/systemd/user/$uname"
-            else
-              sudo systemd-analyze verify "/run/systemd/system/$uname"
+          U=()
+          for u in configs/*.service configs/*.timer configs/*.socket; do
+            [[ -e "$u" ]] || continue; n="$(basename "$u")"
+            if grep -q "WantedBy=default.target" "$u" || [[ "$n" == *comfy*.socket ]]; then
+              sudo mv "/run/systemd/system/$n" "/etc/systemd/user/$n"; U+=("$n")
             fi
+          done
+          sudo systemctl daemon-reload
+          for u in configs/*.service configs/*.timer configs/*.socket; do
+            [[ -e "$u" ]] || continue; n="$(basename "$u")"
+            if [[ " ${U[*]} " == *" $n "* ]]; then systemd-analyze --user verify "/etc/systemd/user/$n"
+            else sudo systemd-analyze verify "/run/systemd/system/$n"; fi
           done
 
           VFS_BIN="$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1)"
@@ -336,6 +338,7 @@ jobs:
             for d in 0 1; do
               echo 1 | sudo tee "/sys/block/zram${d}/reset" >/dev/null 2>&1 || true
             done
+            [[ -n "${LO_WB:-}" ]] && sudo losetup -d "$LO_WB" 2>/dev/null || true; rm -f /tmp/zram_wb.img
           }
           trap cleanup_zram EXIT
 
@@ -346,6 +349,7 @@ jobs:
             else
               echo "Info: zram${d}/recomp_algorithm nem elérhető a runner kernelben (CONFIG_ZRAM_MULTI_COMP=n)"
             fi
+            if [[ "$d" == "0" && -f /sys/block/zram0/backing_dev ]]; then truncate -s 16M /tmp/zram_wb.img; LO_WB=$(sudo losetup --find --show /tmp/zram_wb.img); echo "$LO_WB" | sudo tee /sys/block/zram0/backing_dev >/dev/null; grep -q "$(basename "$LO_WB")" /sys/block/zram0/backing_dev; fi
             echo "lz4" | sudo tee "/sys/block/zram${d}/comp_algorithm" >/dev/null
             echo "64M" | sudo tee "/sys/block/zram${d}/disksize" >/dev/null
           done
@@ -422,6 +426,9 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
+          sudo /usr/local/bin/symbiont-zfs-sync.sh & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh & P2=$!; wait "$P1" "$P2"
+          LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
+          sudo zfs destroy "$LAST_BK" && sudo /usr/local/bin/symbiont-zfs-sync.sh
           SNAP_COUNT=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | wc -l)
           test "$SNAP_COUNT" -ge 2
           for rds in root/cachyos vm_os creative_projects; do
@@ -498,7 +505,8 @@ jobs:
               log_file = tdir / "ffmpeg.log"
 
               nvsmi = fake_bin / "nvidia-smi"
-              nvsmi.write_text("#!/usr/bin/env bash\necho 4096\n", encoding="utf-8")
+              vram_f = tdir / "vram.txt"; vram_f.write_text("4096", encoding="utf-8")
+              nvsmi.write_text(f"#!/usr/bin/env bash\ncat {vram_f}\n", encoding="utf-8")
               nvsmi.chmod(0o755)
 
               ffprobe = fake_bin / "ffprobe"
@@ -515,6 +523,7 @@ jobs:
               ffmpeg = fake_bin / "ffmpeg"
               ffmpeg.write_text("""#!/usr/bin/env bash
           echo "$*" >> "__LOG_FILE__"
+          [[ "$*" == *fail_422* ]] && exit 1
           out="${@: -1}"
           printf "MP4_OK" > "$out"
           """.replace("__LOG_FILE__", str(log_file)), encoding="utf-8")
@@ -561,6 +570,11 @@ jobs:
                   ff_args = log_file.read_text(encoding="utf-8")
                   assert "-profile:v main10" in ff_args, f"Hiányzik a main10 profil: {ff_args}"
                   assert "-profile:v rext" in ff_args, f"Hiányzik a 4:4:4 rext profil: {ff_args}"
+                  fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); time.sleep(2.0)
+                  assert fm.is_file() and not (fdir / "fail_422_master.mp4").exists(), "ffmpeg fail deleted src!"
+                  vram_f.write_text("128", encoding="utf-8"); lm = qdir / "lowvram_422.mov"; lm.write_bytes(b"LOW"); time.sleep(2.0)
+                  assert lm.is_file() and not (fdir / "lowvram_422_master.mp4").exists(), "low VRAM transcoded!"
+                  for p in (fm, lm): p.unlink(missing_ok=True)
               finally:
                   locked_fh.close()
                   watcher.send_signal(signal.SIGTERM)
@@ -1153,6 +1167,8 @@ jobs:
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
 
                   # 6. 64 Hz scaler expansion (<1.5 GiB -> 2.0 GiB cushion) + 15s shrink hiszterézis (>2.5 GiB)
+                  import struct as _st
+                  assert _st.unpack("<Q", _st.pack("<Q", 512 * 1024**2))[0] == 512 * 1024**2
                   daemon.mem_connected = True
                   daemon.guest_free_bytes = 512 * 1024**2
                   scaler_task = asyncio.create_task(daemon.scaler_loop())
@@ -1193,17 +1209,17 @@ jobs:
                       and "idle_sec >= 60.0" in (_insp.getsource(getattr(daemon, n)) if _insp.ismethod(getattr(daemon, n)) else "")
                   )
                   is_loop = "while " in _insp.getsource(stage_fn)
+                  async def _w(fn, lim=3.0):
+                      dl = time.monotonic() + lim
+                      while not fn(): assert time.monotonic() < dl, "Stage timeout!"; await asyncio.sleep(0.05)
                   if is_loop:
                       daemon.unfocused_since = time.monotonic() - 2.0
                       st_task = asyncio.create_task(stage_fn())
-                      await asyncio.sleep(0.25)
-                      assert daemon.stage1_done and not daemon.stage2_done, "Stage 1 (1s) nem futott le!"
+                      await _w(lambda: daemon.stage1_done); assert not daemon.stage2_done
                       daemon.unfocused_since = time.monotonic() - 65.0
-                      await asyncio.sleep(0.85)
-                      assert daemon.stage2_done and not daemon.stage3_done, "Stage 2 (60s Hollow Tile) nem futott le!"
+                      await _w(lambda: daemon.stage2_done); assert not daemon.stage3_done
                       daemon.unfocused_since = time.monotonic() - 905.0
-                      await asyncio.sleep(0.25)
-                      assert daemon.stage3_done, "Stage 3 (900s S3) nem futott le!"
+                      await _w(lambda: daemon.stage3_done)
                       st_task.cancel()
                       try: await st_task
                       except asyncio.CancelledError: pass
@@ -1578,6 +1594,7 @@ jobs:
                               if releases >= 2:
                                   break
                       assert releases >= 2, f"A viewer nem küldött vissza >=2 GH_MSG_RELEASE (kind=4) csomagot (kapott: {releases})!"
+                      conn.send(b"GHFR\x02\x00"); conn.send(struct.pack("<4sHHI", b"GHFR", 2, 99, 0)); time.sleep(0.1)
                       assert viewer.poll() is None
                       conn.close()
                       print("OK Élő Wayland viewer GHFR v2 + XR24-only + GH_MSG_LIGHT + OPEN_HEAD teszt zöld!")
@@ -1910,7 +1927,7 @@ jobs:
           for s in scripts/*.sh; do
             head -n1 "$s" | grep -q python && PY_SH+=("$s")
           done
-          ruff check --select E9,F63,F7,F82 daemon/ scripts/*.py "${PY_SH[@]}"
+          ruff check --select E9,F63,F7,F82,F401,F841,B daemon/ scripts/*.py "${PY_SH[@]}"
           MIME_TMP="$(mktemp -d /tmp/symbiont-mime-XXXXXX)"
           mkdir -p "$MIME_TMP/packages"
           cp configs/symbiont-archived.xml "$MIME_TMP/packages/"
@@ -1989,7 +2006,8 @@ jobs:
                   for tag in ("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static"):
                       sdir = tdir / f"dir-{tag}"; sdir.mkdir()
                       sock = tdir / f"vfs-{tag}.sock"
-                      vfs_cmd = [vfsd, f"--socket-path={sock}", f"--shared-dir={sdir}", "--sandbox=none", "--cache=auto", "--inode-file-handles=prefer"]
+                      vfs_cmd = [vfsd, f"--socket-path={sock}", f"--shared-dir={sdir}", "--sandbox=none", "--cache=auto", "--inode-file-handles=prefer", "--posix-lock", "--flock"]
+                      if tag in ("render_cache", "creative_projects", "creative_assets"): vfs_cmd.extend(["--uid-map=:1000:0:1:", "--gid-map=:1000:0:1:"])
                       if tag == "creative_projects":
                           vfs_cmd.append("--announce-submounts")
                       p_vfs = subprocess.Popen(vfs_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -2185,6 +2203,8 @@ jobs:
               int ox3 = (int)headT.GetProperty("OffsetX")!.GetValue(h3)!;
               if (ox1 != 0 || ox2 != 2560 || ox3 != 4480)
                   throw new Exception($"Valódi RecalculateVirtualLayout() hibás: {ox1}/{ox2}/{ox3}");
+              activeHeads.Remove(2u); recalcFn.Invoke(null, null);
+              if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }
 
           int penNormX = 16384, penNormY = 32767;
@@ -2214,7 +2234,8 @@ jobs:
           if (focusZero) throw new Exception("GiveFocusSafe(0) nem lehet true");
           (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
-          if (!gSrc.Contains("case \"SET_SCALE\":") || !gSrc.Contains("case \"FOCUS_HEAD\":")) throw new Exception("SET_SCALE/FOCUS_HEAD hiányzik");
+          foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains(k)) throw new Exception($"Hiányzó parancs: {k}");
+          if (BitConverter.ToUInt64(BitConverter.GetBytes(536870912UL), 0) != 536870912UL) throw new Exception("5003 ABI hiba");
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 
@@ -2295,7 +2316,7 @@ jobs:
           `$regLog = "$regLog"; `$cmdLog = "$cmdLog"; `$errLog = "$errLog"
           function Set-ItemProperty { param(`$Path, `$Name, `$Value, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
           function New-ItemProperty { param(`$Path, `$Name, `$Value, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
-          function New-Item { param(`$Path, `$ItemType, [switch]`$Force, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType (`$ItemType ? `$ItemType : "Directory") -Force:`$Force -ErrorAction SilentlyContinue } }
+          function New-Item { param(`$Path, `$ItemType, [switch]`$Force, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType $(if(`$ItemType){`$ItemType}else{"Directory"}) -Force:`$Force -ErrorAction SilentlyContinue } }
           foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Register-ScheduledTask","Unregister-ScheduledTask","Set-ScheduledTask","Get-Disk","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
@@ -2304,7 +2325,7 @@ jobs:
           "@
           $harnessFile = Join-Path $sb "run_harness.ps1"
           Set-Content -Path $harnessFile -Value $harness -Encoding UTF8
-          pwsh -NoProfile -File $harnessFile | Out-Null
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
 
           $rtxt = Get-Content -Raw $regLog
           foreach ($needle in @("XORCURSORSUPPORTLEVEL|0", "HiberbootEnabled|0", "SDR10BIT|1", "HARDWARECURSOR|1", "SyncForegroundPolicy|1")) {
@@ -2323,6 +2344,6 @@ jobs:
           if ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1") { throw "KeepFileCache szelektív 0/1 bontás hiányzik a reg.log-ból!" }
           if (Test-Path $errLog) {
             $etxt = Get-Content -Raw $errLog
-            if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
+            if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|RuntimeException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
           }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

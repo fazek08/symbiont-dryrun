@@ -126,7 +126,7 @@ transcode_file() {
 
     if ffmpeg -nostdin -y -hide_banner -loglevel error \
         -i "$src" \
-        -map 0:v:0 -map 0:a? \
+        -map 0:v:0 -map "0:a?" \
         -c:v hevc_nvenc -preset p7 -tune hq \
         "${enc_args[@]}" \
         "${color_args[@]}" \
@@ -144,6 +144,7 @@ transcode_file() {
 
 shopt -s nullglob nocaseglob
 for existing in "$EXPORT_QUEUE"/*.mov "$EXPORT_QUEUE"/*.mxf; do
+    has_open_fd "$existing" && continue
     transcode_file "$(basename "$existing")"
 done
 shopt -u nullglob nocaseglob

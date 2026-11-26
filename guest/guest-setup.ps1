@@ -262,7 +262,8 @@ foreach ($m in $virtioMounts) {
         sc.exe delete $svcName | Out-Null
     }
     if (-not (Test-Path "$($m.Drive)\")) {
-        & $launchctl start $m.Class $m.Tag $m.Tag $m.Drive 2>$null | Out-Null
+        $prevEap = $ErrorActionPreference; $ErrorActionPreference = "SilentlyContinue"
+        try { & $launchctl start $m.Class $m.Tag $m.Tag $m.Drive 2>$null | Out-Null } finally { $ErrorActionPreference = $prevEap }
     }
     $mountCmds += "if not exist $($m.Drive)\ `"$launchctl`" start $($m.Class) $($m.Tag) $($m.Tag) $($m.Drive)"
 }

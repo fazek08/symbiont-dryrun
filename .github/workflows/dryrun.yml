@@ -1395,6 +1395,23 @@ jobs:
                   assert len(ql.qmp_exec(s, buf, {"execute": "query-cpus-fast"})["return"]) == 4
                   iots = {x["id"] for x in ql.qmp_exec(s, buf, {"execute": "query-iothreads"})["return"]}
                   assert {"iothread-sas", "iothread-scratch", "iothread-nvme"}.issubset(iots)
+                  import asyncio as _aio
+                  _prev_rd = os.environ.get("SYMBIONT_RUN_DIR")
+                  os.environ["SYMBIONT_RUN_DIR"] = str(tdir)
+                  _dspec = importlib.util.spec_from_file_location("symbiont_host_daemon_live", "daemon/symbiont-host-daemon.py")
+                  _dmod = importlib.util.module_from_spec(_dspec); _dspec.loader.exec_module(_dmod)
+                  async def _live_qmp():
+                      _d = _dmod.SymbiontHostDaemon()
+                      _d.set_ring0_c6_disable = lambda _: None; _d.set_compute_slices_cpus = lambda _: None
+                      assert await _d.connect_qmp() is True, "Daemon connect_qmp() sikertelen valodi QEMU-n!"
+                      _dmod.BASE_RAM_BYTES, _dmod.STEP_BYTES = 256 * 1024**2, 64 * 1024**2
+                      await _d.set_balloon_bytes(256 * 1024**2, wait_ack=False)
+                      if getattr(_d, "qmp_writer", None): _d.qmp_writer.close()
+                  try: _aio.run(_aio.wait_for(_live_qmp(), timeout=5.0))
+                  finally:
+                      if _prev_rd is None: os.environ.pop("SYMBIONT_RUN_DIR", None)
+                      else: os.environ["SYMBIONT_RUN_DIR"] = _prev_rd
+                  assert "actual" in ql.qmp_exec(s, buf, {"execute": "query-balloon"})["return"]
                   ql.qmp_exec(s, buf, {"execute": "quit"})
                   s.close()
                   proc.wait(timeout=5)
@@ -1606,10 +1623,14 @@ jobs:
                               break
                           time.sleep(0.05)
                       assert viewer_sock.exists(), "viewer.sock nem jött létre!"
-                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
-                          vs.settimeout(2.0)
-                          vs.connect(str(viewer_sock))
-                          vs.sendall(b"OPEN_HEAD 1 1280 720 adobe-photoshop Photoshop\n")
+                      csrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      csrv.bind(str(run_dir / "guest-ctrl.sock")); csrv.listen(2); csrv.settimeout(3.0)
+                      try:
+                          _sp = subprocess.run(["python3", "scripts/symbiont-spawn.sh", "photoshop", "1283", "721"], env=venv, capture_output=True, text=True)
+                          assert _sp.returncode == 0, f"symbiont-spawn.sh live hiba: {_sp.stderr}"
+                          _cc, _ = csrv.accept(); _cmsg = _cc.recv(512).decode().strip(); _cc.close()
+                          assert _cmsg == r"SPAWN_HEAD 1 1280 720 W:\Adobe Photoshop 2026\Photoshop.exe", f"Hibás live SPAWN_HEAD: {_cmsg}"
+                      finally: csrv.close()
 
                       # GH_MSG_CURSOR_SHAPE (kind=7, 36B header + 16x16 RGBA) & GH_MSG_CURSOR_MOVE (kind=8, 21B)
                       cursor_pixels = bytes([0xFF] * (16 * 16 * 4))
@@ -2374,6 +2395,8 @@ jobs:
           "@
           $harnessFile = Join-Path $sb "run_harness.ps1"
           Set-Content -Path $harnessFile -Value $harness -Encoding utf8BOM
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
+          if (Test-Path $errLog) { $e1 = Get-Content -Raw $errLog; if ($e1 -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException") { throw "PS hiba (1. futas): $e1" }; Remove-Item $errLog -Force }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
 
           $rtxt = Get-Content -Raw $regLog

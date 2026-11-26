@@ -1178,7 +1178,7 @@ jobs:
                       pass
 
                   # 7. Valós Stage 1 -> 2 -> 3 életciklus + pre_hollow_ram_bytes visszaállítás
-                  import inspect as _insp
+                  import inspect as _insp, time
                   assert hasattr(daemon, "pre_hollow_ram_bytes"), "Hiányzik a pre_hollow_ram_bytes mező!"
                   daemon.focused = False
                   daemon.stage1_done = daemon.stage2_done = daemon.stage3_done = False

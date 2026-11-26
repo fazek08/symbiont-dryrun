@@ -136,13 +136,15 @@ def spawn_virtiofsd(core: int, tag: str, shared_dir: str, extra_args: list[str],
         f"--socket-path={sock_path}",
         f"--shared-dir={shared_dir}",
         "--cache=auto",
-        "--cache-timeout=0",
         "--inode-file-handles=prefer",
-        "--clean-traffic-on-exit",
         f"--thread-pool-size={threads}",
         *extra_args,
     ]
-    return subprocess.Popen(cmd, preexec_fn=lambda: os.sched_setaffinity(0, {core}))
+    unpriv = os.geteuid() == 0 and any("--uid-map" in a for a in extra_args)
+    if unpriv:
+        os.chown(RUN_DIR, SYMB_UID, SYMB_GID)
+        cmd.append("--sandbox=namespace")
+    return subprocess.Popen(cmd, user=SYMB_UID if unpriv else None, group=SYMB_GID if unpriv else None, preexec_fn=lambda: os.sched_setaffinity(0, {core}))
 
 
 def qmp_recv(sock: socket.socket, buf: bytearray) -> dict | None:

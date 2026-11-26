@@ -429,8 +429,12 @@ jobs:
           sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
           sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
+          for i in 1 2 3 4 5; do sudo zfs snapshot "nitro/creative_projects@auto-20260101T00000${i}Z"; done
+          echo "ROT" | sudo tee /nitro/creative_projects/rot.txt >/dev/null
+          sudo /usr/local/bin/symbiont-zfs-sync.sh
+          test "$(sudo zfs list -H -t snapshot -o name nitro/creative_projects | grep -c @auto-)" -eq 6
           SNAP_COUNT=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | wc -l)
-          test "$SNAP_COUNT" -ge 2
+          test "$SNAP_COUNT" -ge 7
           for rds in root/cachyos vm_os creative_projects; do
             sudo zfs list -H "pool/backup_nitro/${rds}" >/dev/null
             test "$(sudo zfs list -H -t snapshot -o name "pool/backup_nitro/${rds}" | wc -l)" -ge 1
@@ -570,10 +574,12 @@ jobs:
                   ff_args = log_file.read_text(encoding="utf-8")
                   assert "-profile:v main10" in ff_args, f"Hiányzik a main10 profil: {ff_args}"
                   assert "-profile:v rext" in ff_args, f"Hiányzik a 4:4:4 rext profil: {ff_args}"
-                  fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); time.sleep(2.0)
-                  assert fm.is_file() and not (fdir / "fail_422_master.mp4").exists(), "ffmpeg fail deleted src!"
-                  vram_f.write_text("128", encoding="utf-8"); lm = qdir / "lowvram_422.mov"; lm.write_bytes(b"LOW"); time.sleep(2.0)
-                  assert lm.is_file() and not (fdir / "lowvram_422_master.mp4").exists(), "low VRAM transcoded!"
+                  fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); dl = time.monotonic() + 15.0
+                  while time.monotonic() < dl and "fail_422.mov" not in log_file.read_text(encoding="utf-8"): time.sleep(0.2)
+                  assert "fail_422.mov" in log_file.read_text(encoding="utf-8"); time.sleep(0.3)
+                  assert fm.is_file() and not (fdir / "fail_422_master.mp4").exists()
+                  vram_f.write_text("128", encoding="utf-8"); lm = qdir / "lowvram_422.mov"; lm.write_bytes(b"LOW"); time.sleep(3.0)
+                  assert lm.is_file() and not (fdir / "lowvram_422_master.mp4").exists() and "lowvram_422.mov" not in log_file.read_text(encoding="utf-8")
                   for p in (fm, lm): p.unlink(missing_ok=True)
               finally:
                   locked_fh.close()
@@ -627,7 +633,12 @@ jobs:
           st_env = os.environ.copy(); st_env["SYMBIONT_RUN_DIR"] = str(st_dir)
           st_res = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           assert st_res.returncode == 0, f"symbiont-status.sh hiba (rc={st_res.returncode}): {st_res.stderr}"
-          assert st_res.stdout.strip(), "symbiont-status.sh üres kimenetet adott!"
+          assert "ACTIVE" in st_res.stdout.upper() and any(x in st_res.stdout for x in ("8192","8.0","8G","8 "))
+          (st_dir / "status.json").unlink(); r_m = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
+          assert "unbound variable" not in (r_m.stdout + r_m.stderr).lower()
+          (st_dir / "status.json").write_text("{bad", encoding="utf-8"); r_b = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
+          assert "unbound variable" not in (r_b.stdout + r_b.stderr).lower()
+          import shutil as _sh; _sh.rmtree(st_dir, ignore_errors=True)
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (custom + preset + 4B align) zöld!")
           PY
 
@@ -1167,8 +1178,18 @@ jobs:
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
 
                   # 6. 64 Hz scaler expansion (<1.5 GiB -> 2.0 GiB cushion) + 15s shrink hiszterézis (>2.5 GiB)
-                  import struct as _st
-                  assert _st.unpack("<Q", _st.pack("<Q", 512 * 1024**2))[0] == 512 * 1024**2
+                  import inspect as _in5, struct as _st
+                  m_fn = next((getattr(daemon, n) for n in dir(daemon) if not n.startswith("__") and callable(getattr(daemon, n)) and _in5.iscoroutinefunction(getattr(daemon, n)) and "guest_free_bytes" in _in5.getsource(getattr(daemon, n)) and len(_in5.signature(getattr(daemon, n)).parameters) == 2), None)
+                  if m_fn:
+                      ms = _in5.getsource(m_fn); rdr = asyncio.StreamReader()
+                      class _DW:
+                          def close(self): pass
+                          async def wait_closed(self): pass
+                      pay = _st.pack("<QQ", 777 * 1024**2, 8192 * 1024**2) if "QQ" in ms else (_st.pack("<Q", 777 * 1024**2) if "unpack" in ms else f"{777 * 1024**2}\n".encode())
+                      rdr.feed_data(pay); rdr.feed_eof(); daemon.mem_event.clear()
+                      try: await asyncio.wait_for(m_fn(rdr, _DW()), timeout=2.0)
+                      except asyncio.IncompleteReadError: pass
+                      assert daemon.guest_free_bytes == 777 * 1024**2 and daemon.mem_event.is_set()
                   daemon.mem_connected = True
                   daemon.guest_free_bytes = 512 * 1024**2
                   scaler_task = asyncio.create_task(daemon.scaler_loop())
@@ -1494,6 +1515,11 @@ jobs:
                           assert _dst.is_file() and _dst.stat().st_size > 0, f"Hiányzó ZRAM S4 mentés: {_dst}"
                           assert not _tmp.exists(), f"Hátramaradt .tmp fájl: {_tmp}"
                           subprocess.run(["zstd", "-t", "-q", str(_dst)], check=True)
+                          assert subprocess.check_output(["zstd", "-d", "-c", "-q", str(_dst)]) == _dummy.read_bytes()
+                      import inspect as _in8
+                      if hasattr(ql, "restore_zram_s4_state") and "open(" in _in8.getsource(ql.restore_zram_s4_state):
+                          _ob = _dummy.read_bytes(); _dummy.write_bytes(b"\x00" * len(_ob)); ql.restore_zram_s4_state()
+                          assert _dummy.read_bytes() == _ob
                       ql.clear_zram_s4_state()
                       for _idx in ql.ZRAM_LABELS:
                           assert not (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").exists(), "clear_zram_s4_state nem törölte a mentést!"
@@ -2309,7 +2335,7 @@ jobs:
           $raw = $raw -replace [regex]::Escape("C:\ProgramData\Symbiont"), "$sb\Symbiont"
           $raw = $raw -replace [regex]::Escape("$env:ProgramData\Symbiont"), "$sb\Symbiont"
           $sbPs1 = Join-Path $sb "guest-setup-sandbox.ps1"
-          Set-Content -Path $sbPs1 -Value $raw -Encoding UTF8
+          Set-Content -Path $sbPs1 -Value $raw -Encoding utf8BOM
 
           $harness = @"
           `$ErrorActionPreference = "Continue"
@@ -2324,7 +2350,7 @@ jobs:
           if (`$Error.Count -gt 0) { `$Error | ForEach-Object { Add-Content -Path `$errLog -Value `$_.Exception.Message } }
           "@
           $harnessFile = Join-Path $sb "run_harness.ps1"
-          Set-Content -Path $harnessFile -Value $harness -Encoding UTF8
+          Set-Content -Path $harnessFile -Value $harness -Encoding utf8BOM
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
 
           $rtxt = Get-Content -Raw $regLog
@@ -2344,6 +2370,6 @@ jobs:
           if ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1") { throw "KeepFileCache szelektív 0/1 bontás hiányzik a reg.log-ból!" }
           if (Test-Path $errLog) {
             $etxt = Get-Content -Raw $errLog
-            if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|RuntimeException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
+            if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
           }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

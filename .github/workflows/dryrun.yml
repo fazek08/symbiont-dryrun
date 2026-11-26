@@ -31,7 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
             zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
             qemu-system-x86 ovmf virtiofsd \
-            weston desktop-file-utils shared-mime-info
+            weston desktop-file-utils shared-mime-info duperemove
           rustup component add clippy
           command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
@@ -388,6 +388,7 @@ jobs:
           for img in sp1 sp2; do
             truncate -s 64M "${TMP_ZFS}/${img}.img"
           done
+          for img in pm1 pm2; do truncate -s 64M "${TMP_ZFS}/${img}.img"; done
           for img in p1 p2 p3; do
             truncate -s 896M "${TMP_ZFS}/${img}.img"
           done
@@ -398,6 +399,8 @@ jobs:
           LO_P1=$(sudo losetup --find --show "${TMP_ZFS}/p1.img")
           LO_P2=$(sudo losetup --find --show "${TMP_ZFS}/p2.img")
           LO_P3=$(sudo losetup --find --show "${TMP_ZFS}/p3.img")
+          LO_PM1=$(sudo losetup --find --show "${TMP_ZFS}/pm1.img")
+          LO_PM2=$(sudo losetup --find --show "${TMP_ZFS}/pm2.img")
 
           sudo zpool create -f -o ashift=12 \
             -O mountpoint=/nitro -O compression=zstd-3 -O atime=off -O xattr=sa -O acltype=posixacl \
@@ -407,7 +410,7 @@ jobs:
           sudo zpool create -f -o ashift=12 \
             -O mountpoint=/pool -O compression=zstd-3 -O atime=off -O xattr=sa -O acltype=posixacl \
             -O sync=disabled -O logbias=throughput \
-            pool raidz1 "$LO_P1" "$LO_P2" "$LO_P3"
+            pool raidz1 "$LO_P1" "$LO_P2" "$LO_P3" special mirror "$LO_PM1" "$LO_PM2"
 
           sudo zfs create -p -o canmount=off nitro/root
           sudo zfs create -o recordsize=128k -o special_small_blocks=128k nitro/root/cachyos
@@ -417,6 +420,7 @@ jobs:
           sudo zfs create -o recordsize=1M -o special_small_blocks=0 nitro/downloads
           sudo zfs create -o recordsize=1M -o special_small_blocks=0 pool/vault_zpaq
           sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 pool/cold_downloads
+          sudo zfs create -o recordsize=1M -o primarycache=metadata -o special_small_blocks=0 pool/backup_nitro
 
           echo "PSD_PAYLOAD" | sudo tee /nitro/creative_projects/CaseCheck.PSD >/dev/null
           test "$(sudo cat /nitro/creative_projects/casecheck.psd)" = "PSD_PAYLOAD"
@@ -426,7 +430,7 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
-          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0
+          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; ! grep -Eiq "cannot receive|dataset is busy|already exists" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
           sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
           for i in 1 2 3 4 5; do sudo zfs snapshot "nitro/creative_projects@auto-20260101T00000${i}Z"; done
@@ -442,6 +446,7 @@ jobs:
           sudo dd if=/dev/urandom of=/nitro/creative_projects/brt_src.bin bs=1M count=2 status=none
           sudo cp --reflink=always /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
           cmp -s /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_a.bin bs=1M count=4 status=none && sudo cp /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --lookup-extents=no --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && test -s "${TMP_ZFS}/brt.hash" && sudo rm -f /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin
           sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
 
           sudo mkdir -p /nitro/creative_projects/ProjOld /nitro/creative_projects/ProjOpen
@@ -460,6 +465,10 @@ jobs:
 
           sudo /usr/local/bin/symbiont-restore-archive.sh /nitro/creative_projects/ProjOld.archived
           test -f /nitro/creative_projects/ProjOld/scene.blend
+          test "$(sudo cat /nitro/creative_projects/ProjOld/scene.blend)" = "ARCHIVE_ME"
+          test -n "$(sudo find /nitro/creative_projects/ProjOld -maxdepth 0 -mmin -5)"
+          sudo mkdir -p "/nitro/creative_projects/Miléna Projekt 01" && echo "ACCENT_OK" | sudo tee "/nitro/creative_projects/Miléna Projekt 01/fájl.psd" >/dev/null && sudo find "/nitro/creative_projects/Miléna Projekt 01" -exec touch -d "40 days ago" {} + && sudo /usr/local/bin/symbiont-tiering-gc.sh && test -f "/nitro/creative_projects/Miléna Projekt 01.archived" && DESK_CMD=$(python3 -c "import configparser;c=configparser.ConfigParser(interpolation=None,strict=False);c.read('configs/symbiont-restore.desktop');a=c.get('Desktop Entry','Actions').strip(';').split(';')[0];e=c.get(f'Desktop Action {a}','Exec');print(e.split('bash -c '+'\x27',1)[1].rsplit('\x27 _ ',1)[0])") && sudo bash -c "$DESK_CMD" _ "/nitro/creative_projects/Miléna Projekt 01.archived" && test "$(sudo cat "/nitro/creative_projects/Miléna Projekt 01/fájl.psd")" = "ACCENT_OK" && sudo rm -rf "/nitro/creative_projects/Miléna Projekt 01"
+          VFS_Z=$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1); sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true; "$VFS_Z" --socket-path="${TMP_ZFS}/zfs-vfs.sock" --shared-dir=/nitro/creative_projects --cache=auto --inode-file-handles=prefer --announce-submounts --sandbox=namespace --uid-map=":0:$(id -u):1:" --gid-map=":0:$(id -g):1:" >/dev/null 2>&1 & VFSP=$!; for _ in $(seq 1 40); do [ -S "${TMP_ZFS}/zfs-vfs.sock" ] && break; sleep 0.05; done; test -S "${TMP_ZFS}/zfs-vfs.sock" && kill -0 "$VFSP"; kill "$VFSP" 2>/dev/null || true; wait "$VFSP" 2>/dev/null || true
           test ! -f /nitro/creative_projects/ProjOld.archived
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -d /nitro/creative_projects/ProjOld
@@ -552,6 +561,8 @@ jobs:
 
               hq444_mov = qdir / "grade_444.mov"
               hq444_mov.write_bytes(b"PRORES4444_NOALPHA")
+              sp_mov = qdir / "Kliens Vágás 01.mov"
+              sp_mov.write_bytes(b"PRORES422_SP")
 
               env = os.environ.copy()
               env["PATH"] = f"{fake_bin}:{env['PATH']}"
@@ -564,12 +575,14 @@ jobs:
                           (adir / "logo_alpha.mov").is_file()
                           and (fdir / "edit_422_master.mp4").is_file()
                           and (fdir / "grade_444_master.mp4").is_file()
+                          and (fdir / "Kliens Vágás 01_master.mp4").is_file()
                       ):
                           break
                       time.sleep(0.3)
                   assert (adir / "logo_alpha.mov").is_file(), "Alpha master nem került át az Alpha_Masters mappába!"
                   assert (fdir / "edit_422_master.mp4").is_file(), "Standard ProRes 422 nem transzkódolódott!"
                   assert (fdir / "grade_444_master.mp4").is_file(), "ProRes 4444 (no-alpha) nem transzkódolódott!"
+                  assert (fdir / "Kliens Vágás 01_master.mp4").is_file(), "Szóközös/ékezetes .mov nem transzkódolódott!"
                   assert locked_mov.is_file(), "A még írás alatt álló (nyitott FD-s) .mov fájlt korán elvitte a watcher!"
                   ff_args = log_file.read_text(encoding="utf-8")
                   assert "-profile:v main10" in ff_args, f"Hiányzik a main10 profil: {ff_args}"
@@ -589,7 +602,7 @@ jobs:
                   locked_fh.close()
                   watcher.send_signal(signal.SIGTERM)
                   watcher.wait(timeout=10)
-                  for p in (locked_mov, adir / "logo_alpha.mov", fdir / "edit_422_master.mp4", fdir / "grade_444_master.mp4"):
+                  for p in (locked_mov, adir / "logo_alpha.mov", fdir / "edit_422_master.mp4", fdir / "grade_444_master.mp4", fdir / "Kliens Vágás 01_master.mp4"):
                       p.unlink(missing_ok=True)
 
               # symbiont-spawn.sh socket + 4-byte align (custom & preset ág)
@@ -656,7 +669,8 @@ jobs:
 
           imp = pathlib.Path("scripts/guesthouse-import.sh").read_text(encoding="utf-8")
           m = re.search(r"python3 - \"\$QEMU_PID\" \"\$FLAGS_JSON\" << \x27PY\x27\n(.*?)\nPY", imp, re.S)
-          if m:
+          assert m, "guesthouse-import.sh: hiányzik az inline QEMU flag-kinyerő!"
+          if True:
               with tempfile.TemporaryDirectory(prefix="symbiont-import-test-") as tmp:
                   tdir = pathlib.Path(tmp)
                   fake_cmd = tdir / "cmdline"
@@ -684,8 +698,7 @@ jobs:
                   ql.FLAGS_JSON = out_json
                   assert ql.load_gpupv_flags() == flags
                   print("OK guesthouse-import.sh flag-kinyerő -> gpupv-flags.json -> qemu-launch.py zöld!")
-          else:
-              print("Info: guesthouse-import.sh nem használ inline QEMU flag-kinyerőt.")
+
 
           if pathlib.Path("scripts/symbiont-preflight.sh").is_file():
               pf = subprocess.run(["bash", "scripts/symbiont-preflight.sh"], capture_output=True, text=True)
@@ -1133,7 +1146,13 @@ jobs:
               daemon.set_compute_slices_cpus = lambda c: cpu_calls.append(str(c))
 
               try:
-                  # 1. QMP connect & 128 MiB THP balloon clamp
+                  # 1. QMP late-start, connect, EOF reconnect & 128 MiB THP balloon clamp
+                  _orig_qmp = mod.QMP_SOCK; mod.QMP_SOCK = tmp / "missing-qmp.sock"
+                  assert await daemon.connect_qmp() is False
+                  mod.QMP_SOCK = _orig_qmp
+                  assert await daemon.connect_qmp() is True
+                  if getattr(daemon, "qmp_writer", None): daemon.qmp_writer.close()
+                  await asyncio.sleep(0.05)
                   assert await daemon.connect_qmp() is True
                   assert daemon.target_ram_bytes == mod.BASE_RAM_BYTES
 
@@ -1196,6 +1215,7 @@ jobs:
                   # 6. 64 Hz scaler expansion (<1.5 GiB -> 2.0 GiB cushion) + 15s shrink hiszterézis (>2.5 GiB)
                   import inspect as _in5, struct as _st
                   m_fn = next((getattr(daemon, n) for n in dir(daemon) if not n.startswith("__") and callable(getattr(daemon, n)) and _in5.iscoroutinefunction(getattr(daemon, n)) and "guest_free_bytes" in _in5.getsource(getattr(daemon, n)) and len(_in5.signature(getattr(daemon, n)).parameters) == 2), None)
+                  assert m_fn is not None, "Hiányzik az 5003 mem handler!"
                   if m_fn:
                       ms = _in5.getsource(m_fn); rdr = asyncio.StreamReader()
                       class _DW:
@@ -1505,12 +1525,20 @@ jobs:
                   cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   cli.connect(str(sdir / "qmp-life.sock"))
                   try:
-                      rc = ql.run_lifecycle_loop(
-                          fq, cli, bytearray(), lambda: True,
+                      import signal as _sig
+                      _stop = {"v": False}
+                      _prev_sig = _sig.getsignal(_sig.SIGTERM)
+                      _sig.signal(_sig.SIGTERM, lambda *_: _stop.__setitem__("v", True))
+                      threading.Timer(0.15, lambda: os.kill(os.getpid(), _sig.SIGTERM)).start()
+                      try:
+                          rc = ql.run_lifecycle_loop(
+                              fq, cli, bytearray(), lambda: _stop["v"],
                           run_dir=sdir, s4_timeout=1.5, sync_script=str(sync_sh),
                           on_save_s4=lambda: state_calls.append("save"),
-                          on_clear_s4=lambda: state_calls.append("clear"),
-                      )
+                              on_clear_s4=lambda: state_calls.append("clear"),
+                          )
+                      finally:
+                          _sig.signal(_sig.SIGTERM, _prev_sig)
                   finally:
                       cli.close(); ctrl_srv.close(); qmp_srv.close()
                       t_ctrl.join(timeout=2.0); t_qmp.join(timeout=2.0)
@@ -1550,7 +1578,8 @@ jobs:
                           subprocess.run(["zstd", "-t", "-q", str(_dst)], check=True)
                           assert subprocess.check_output(["zstd", "-d", "-c", "-q", str(_dst)]) == _dummy.read_bytes()
                       import inspect as _in8
-                      if hasattr(ql, "restore_zram_s4_state") and "open(" in _in8.getsource(ql.restore_zram_s4_state):
+                      assert hasattr(ql, "restore_zram_s4_state"), "Hiányzik a restore_zram_s4_state()!"
+                      if "open(" in _in8.getsource(ql.restore_zram_s4_state):
                           _ob = _dummy.read_bytes(); _dummy.write_bytes(b"\x00" * len(_ob)); ql.restore_zram_s4_state()
                           assert _dummy.read_bytes() == _ob
                       ql.clear_zram_s4_state()
@@ -1658,10 +1687,33 @@ jobs:
                               if releases >= 2:
                                   break
                       assert releases >= 2, f"A viewer nem küldött vissza >=2 GH_MSG_RELEASE (kind=4) csomagot (kapott: {releases})!"
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _vs2:
+                          _vs2.settimeout(2.0); _vs2.connect(str(viewer_sock)); _vs2.sendall(b"OPEN_HEAD 2 640 360 blender Blender\n")
+                      time.sleep(0.15)
+                      mfd2 = os.memfd_create("gh-test-slot2", 0); os.ftruncate(mfd2, 64 * 64 * 4)
+                      try:
+                          conn.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 2, 1, 0)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", mfd2))])
+                          conn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 2, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+                      finally: os.close(mfd2)
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _vs3:
+                          _vs3.settimeout(2.0); _vs3.connect(str(viewer_sock)); _vs3.sendall(b"CLOSE_HEAD 1\n")
+                      time.sleep(0.15)
+                      conn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 2, 0, 2, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+                      rel2 = 0
+                      for _ in range(12):
+                          pkt2 = conn.recv(256)
+                          if struct.unpack_from("<4sHH", pkt2, 0) == (b"GHFR", 2, 4):
+                              rel2 += 1
+                              if rel2 >= 2: break
+                      assert rel2 >= 2, f"Multi-head CLOSE_HEAD 1 után head 2 nem küldött RELEASE-t (rel2={rel2})!"
                       conn.send(b"GHFR\x02\x00"); conn.send(struct.pack("<4sHHI", b"GHFR", 2, 99, 0)); time.sleep(0.1)
                       assert viewer.poll() is None
                       conn.close()
-                      print("OK Élő Wayland viewer GHFR v2 + XR24-only + GH_MSG_LIGHT + OPEN_HEAD teszt zöld!")
+                      srv.settimeout(4.0)
+                      conn2, _ = srv.accept(); conn2.settimeout(2.0)
+                      h2 = conn2.recv(256); assert struct.unpack_from("<4sHH", h2, 0) == (b"GHFR", 2, 1), "Viewer reconnect után nem küldött új GH_MSG_HELLO-t!"
+                      conn2.close()
+                      print("OK Élő Wayland viewer GHFR v2 + multi-head + reconnect teszt zöld!")
                   finally:
                       viewer.send_signal(signal.SIGTERM); viewer.wait(timeout=3)
                       daemon_proc.send_signal(signal.SIGTERM)
@@ -1712,7 +1764,7 @@ jobs:
 
                       venv = wenv.copy()
                       venv["WAYLAND_DISPLAY"] = "wayland-gh0"
-                      venv["SYMBIONT_RUN_DIR"] = str(run_dir)
+                      venv["SYMBIONT_RUN_DIR"] = str(run_dir); venv["RUST_LOG"] = "debug"
                       viewer = subprocess.Popen([str(viewer_bin)], env=venv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                       try:
                           vsock = run_dir / "viewer.sock"
@@ -1741,6 +1793,7 @@ jobs:
                           except subprocess.TimeoutExpired:
                               viewer.kill(); vout, _ = viewer.communicate()
                           assert "panicked" not in vout.lower(), f"viewer panic upstream forgalmon:\n{vout}"
+                          assert len(vout.strip()) > 0, "viewer RUST_LOG=debug kimenete üres (nem dolgozott fel forgalmat)!"
                   finally:
                       ff.send_signal(signal.SIGTERM)
                       try: ff.wait(timeout=3)
@@ -1864,6 +1917,8 @@ jobs:
               assert "IgnorePkg = nvidia-open-dkms" in (bmnt / "etc/pacman.conf").read_text(encoding="utf-8")
               assert "zfs_arc_max=" in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8")
               assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
+              ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
+              for req_ch in ("mkinitcpio", "systemctl enable", "zfs"): assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
               print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 sandbox runtime teszt (2 NVMe + 8 SAS, SATA kizárva) zöld!")
 
               # --- 4. install-host.sh runtime test ---
@@ -2080,6 +2135,7 @@ jobs:
                   _ql_tree = _ast.parse(pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8"))
                   _m_node = next(n for n in _ast.walk(_ql_tree) if isinstance(n, _ast.List) and len(n.elts) == 6 and "render_cache" in _ast.unparse(n) and "creative_projects" in _ast.unparse(n))
                   _real_mounts = eval(compile(_ast.Expression(_m_node), "<ql>", "eval"), {"SYMB_UID": os.getuid(), "SYMB_GID": os.getgid()})
+                  live_mounts = []
                   for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
                       sdir = tdir / f"dir-{fs_tag}"; sdir.mkdir()
                       sock = tdir / f"virtiofs-{sock_tag}.sock"
@@ -2089,14 +2145,13 @@ jobs:
                           if sock.exists(): break
                           time.sleep(0.05)
                       assert sock.exists() and p_vfs.poll() is None, f"spawn_virtiofsd fail ({fs_tag}, rc={p_vfs.poll()})"
-                      vfs_args.extend(["-chardev", f"socket,id=chr-{sock_tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=chr-{sock_tag},tag={fs_tag},queue-size=1024"])
+                      live_mounts.append((_core, sock_tag, fs_tag, str(sdir), ex, 1024))
+                  ovmf_c = "/usr/share/OVMF/OVMF_CODE_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_CODE_4M.fd") else "/usr/share/OVMF/OVMF_CODE.fd"
+                  ovmf_v = tdir / "OVMF_VARS.fd"; ovmf_v.write_bytes(pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_VARS_4M.fd") else "/usr/share/OVMF/OVMF_VARS.fd").read_bytes())
+                  raw_os, z2, z3 = tdir / "os.raw", tdir / "z2.raw", tdir / "z3.raw"
+                  for im in (raw_os, z2, z3): open(im, "wb").truncate(64 * 1024 * 1024)
                   qmp = tdir / "qmp.sock"
-                  cmd = [
-                      "qemu-system-x86_64", "-S", "-display", "none", "-nodefaults", "-no-user-config",
-                      "-machine", "q35,accel=tcg,memory-backend=ram0", "-m", "256M",
-                      "-object", "memory-backend-file,id=ram0,size=256M,mem-path=/proc/self/fd/13,share=on,prealloc=off",
-                      *vfs_args, "-qmp", f"unix:{qmp},server=on,wait=off",
-                  ]
+                  cmd = ql.build_qemu_cmd(ovmf_code=ovmf_c, ovmf_vars=ovmf_v, raw_disk=raw_os, mounts=live_mounts, gpupv_flags=[], run_dir=tdir, vm_dir=tdir, qemu_bin="qemu-system-x86_64", bios_dir="", accel="tcg", kernel_irqchip="off", cpu="max", smp="2,sockets=1,dies=1,cores=1,threads=2", mem="256M", aio="threads", zram2=str(z2), zram3=str(z3), audiodev="none,id=sound", include_vsock=False, extra_args=["-S", "-display", "none"])
                   qp = subprocess.Popen(cmd, pass_fds=(13,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                   procs.append(qp)
                   for _ in range(100):
@@ -2112,7 +2167,7 @@ jobs:
                       assert ql.qmp_exec(s, buf, {"execute": "query-status"})["return"]["status"] == "prelaunch"
                       pci_devs = [d for b in ql.qmp_exec(s, buf, {"execute": "query-pci"})["return"] for d in b.get("devices", [])]
                       virtio_cnt = sum(1 for d in pci_devs if d.get("id", {}).get("vendor") == 0x1af4)
-                      assert virtio_cnt >= 6, f"Elvárt >=6 VirtIO PCI eszköz, kapott: {virtio_cnt}"
+                      assert virtio_cnt >= 11, f"Elvárt >=11 VirtIO PCI eszköz (6x virtiofs + blk/balloon/net), kapott: {virtio_cnt}"
                       ql.qmp_exec(s, buf, {"execute": "quit"})
                   qp.wait(timeout=5)
                   print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")
@@ -2308,7 +2363,7 @@ jobs:
           (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
           foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
-          if (BitConverter.ToUInt64(BitConverter.GetBytes(536870912UL), 0) != 536870912UL) throw new Exception("5003 ABI hiba");
+          var dispFn = progType.GetMethods(bf).FirstOrDefault(m => m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string) && (m.Name.Contains("Control") || m.Name.Contains("Command"))); if (dispFn != null) { foreach (var bad in new[]{"", "UNKNOWN_CMD 1", "SET_SCALE bad", "FOCUS_HEAD"}) dispFn.Invoke(null, new object[]{ bad }); }
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 
@@ -2387,8 +2442,8 @@ jobs:
           $harness = @"
           `$ErrorActionPreference = "Continue"
           `$regLog = "$regLog"; `$cmdLog = "$cmdLog"; `$errLog = "$errLog"
-          function Set-ItemProperty { param(`$Path, `$Name, `$Value, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
-          function New-ItemProperty { param(`$Path, `$Name, `$Value, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value" }
+          function Set-ItemProperty { param(`$Path, `$Name, `$Value, `$PropertyType, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
+          function New-ItemProperty { param(`$Path, `$Name, `$Value, `$PropertyType, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
           function New-Item { param(`$Path, `$ItemType, [switch]`$Force, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType `$(if(`$ItemType){`$ItemType}else{"Directory"}) -Force:`$Force -ErrorAction SilentlyContinue } }
           foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Register-ScheduledTask","Unregister-ScheduledTask","Set-ScheduledTask","Get-Disk","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
@@ -2403,6 +2458,8 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
 
           $rtxt = Get-Content -Raw $regLog
+          if ($rtxt -notmatch "XORCURSORSUPPORTLEVEL\\|0\\|DWord") { throw "XORCURSORSUPPORTLEVEL típusa kötelezően DWord!" }
+          if ($rtxt -notmatch "KeepFileCache\\|0\\|DWord" -or $rtxt -notmatch "KeepFileCache\\|1\\|DWord") { throw "KeepFileCache 0/1 típusa kötelezően DWord!" }
           foreach ($needle in @("XORCURSORSUPPORTLEVEL|0", "HiberbootEnabled|0", "SDR10BIT|1", "HARDWARECURSOR|1", "SyncForegroundPolicy|1")) {
             if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki: $needle" }
           }

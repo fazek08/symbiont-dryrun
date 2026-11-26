@@ -142,6 +142,10 @@ transcode_file() {
     fi
 }
 
+coproc INOTIFY { exec inotifywait -m -q -e close_write,moved_to --format '%f' "$EXPORT_QUEUE"; }
+trap 'kill "${INOTIFY_PID:-}" 2>/dev/null || true; exit 0' TERM INT EXIT
+sleep 0.2
+
 shopt -s nullglob nocaseglob
 for existing in "$EXPORT_QUEUE"/*.mov "$EXPORT_QUEUE"/*.mxf; do
     has_open_fd "$existing" && continue
@@ -149,6 +153,6 @@ for existing in "$EXPORT_QUEUE"/*.mov "$EXPORT_QUEUE"/*.mxf; do
 done
 shopt -u nullglob nocaseglob
 
-inotifywait -m -e close_write,moved_to --format '%f' "$EXPORT_QUEUE" | while IFS= read -r fname; do
+while IFS= read -r -u "${INOTIFY[0]}" fname; do
     transcode_file "$fname"
 done

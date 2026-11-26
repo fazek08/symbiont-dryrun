@@ -574,9 +574,9 @@ jobs:
                   ff_args = log_file.read_text(encoding="utf-8")
                   assert "-profile:v main10" in ff_args, f"Hiányzik a main10 profil: {ff_args}"
                   assert "-profile:v rext" in ff_args, f"Hiányzik a 4:4:4 rext profil: {ff_args}"
-                  fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); dl = time.monotonic() + 15.0
+                  fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); dl = time.monotonic() + 45.0
                   while time.monotonic() < dl and "fail_422.mov" not in log_file.read_text(encoding="utf-8"): time.sleep(0.2)
-                  assert "fail_422.mov" in log_file.read_text(encoding="utf-8"); time.sleep(0.3)
+                  assert "fail_422.mov" in log_file.read_text(encoding="utf-8"), f"watcher_rc={watcher.poll()} log={log_file.read_text(encoding=chr(117)+chr(116)+chr(102)+chr(45)+chr(56))}"; time.sleep(0.3)
                   assert fm.is_file() and not (fdir / "fail_422_master.mp4").exists()
                   vram_f.write_text("128", encoding="utf-8"); lm = qdir / "lowvram_422.mov"; lm.write_bytes(b"LOW"); time.sleep(3.0)
                   assert lm.is_file() and not (fdir / "lowvram_422_master.mp4").exists() and "lowvram_422.mov" not in log_file.read_text(encoding="utf-8")

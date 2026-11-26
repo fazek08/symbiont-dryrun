@@ -1184,6 +1184,9 @@ jobs:
                   daemon.stage1_done = daemon.stage2_done = daemon.stage3_done = False
                   daemon.target_ram_bytes = 16 * 1024**3
                   daemon.pre_hollow_ram_bytes = 16 * 1024**3
+                  guest_ctrls = []
+                  async def _cap_ctrl(cmd): guest_ctrls.append(str(cmd))
+                  daemon.send_guest_ctrl = _cap_ctrl
                   stage_fn = next(
                       getattr(daemon, n) for n in dir(daemon)
                       if not n.startswith("__") and callable(getattr(daemon, n))
@@ -1214,8 +1217,12 @@ jobs:
                       daemon.unfocused_since = time.monotonic() - 905.0
                       await stage_fn()
                       assert daemon.stage3_done, "Stage 3 (900s S3) nem futott le!"
+                  assert c6_calls[-1] is False and cpu_calls[-1] == "0-13,16-29", f"Stage 1 mellékhatás hibás: c6={c6_calls[-1]}, cpu={cpu_calls[-1]}"
+                  assert "HOLLOW_TILE" in guest_ctrls, f"Stage 2 nem küldött HOLLOW_TILE-t: {guest_ctrls}"
                   await daemon.on_focus_in()
                   assert not daemon.stage1_done and not daemon.stage2_done and not daemon.stage3_done, "FOCUS_IN nem törölte a Stage flageket!"
+                  await asyncio.sleep(0.05)
+                  assert "WAKE_ACTIVE" in guest_ctrls and c6_calls[-1] is True and cpu_calls[-1] == "8-13,24-29", "FOCUS_IN mellékhatás hibás!"
                   assert daemon.target_ram_bytes >= 16 * 1024**3, "Stage 2 után a FOCUS_IN nem állította vissza a pre_hollow_ram_bytes értéket!"
                   ql_s4_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
                   for req_s4 in ("PREPARE_S4", "HIBERNATE_NOW", "system_powerdown"):

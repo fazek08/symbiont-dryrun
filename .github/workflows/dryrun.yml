@@ -426,9 +426,9 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
-          sudo /usr/local/bin/symbiont-zfs-sync.sh & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh & P2=$!; wait "$P1" "$P2"
+          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
-          sudo zfs destroy "$LAST_BK" && sudo /usr/local/bin/symbiont-zfs-sync.sh
+          sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
           SNAP_COUNT=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | wc -l)
           test "$SNAP_COUNT" -ge 2
           for rds in root/cachyos vm_os creative_projects; do

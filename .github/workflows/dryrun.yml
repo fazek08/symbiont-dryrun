@@ -1559,35 +1559,45 @@ jobs:
               import builtins as _bi
               with tempfile.TemporaryDirectory(prefix="symbiont-zram-s4-") as _ztmp:
                   _zdir = pathlib.Path(_ztmp)
-                  _dummy = _zdir / "dummy_zram.bin"
-                  _dummy.write_bytes(b"SYMBIONT_ZRAM_S4" * (256 * 1024))
-                  _orig_dir, _orig_open = ql.ZRAM_SNAP_DIR, _bi.open
+                  _payloads = {_idx: f"SYMBIONT_ZRAM_S4_{_idx}_".encode() * (64 * 1024) for _idx in ql.ZRAM_LABELS}
+                  for _idx, _pay in _payloads.items():
+                      (_zdir / f"dummy_zram{_idx}.bin").write_bytes(_pay)
+                      _sb = _zdir / f"sys/block/zram{_idx}"
+                      (_sb / "queue").mkdir(parents=True, exist_ok=True)
+                      (_sb / "recomp_algorithm").write_text("", encoding="utf-8")
+                      (_sb / "queue/read_ahead_kb").write_text("128", encoding="utf-8")
+                      (_sb / "disksize").write_text("0", encoding="utf-8")
+                      (_sb / "comp_algorithm").write_text("", encoding="utf-8")
+                  _orig_dir, _orig_open, _orig_path, _orig_exists = ql.ZRAM_SNAP_DIR, _bi.open, ql.Path, os.path.exists
                   ql.ZRAM_SNAP_DIR = _zdir / "snap"
                   def _mock_open(file, *a, **kw):
                       if isinstance(file, str) and file.startswith("/dev/zram"):
-                          return _orig_open(_dummy, *a, **kw)
+                          return _orig_open(_zdir / f"dummy_{os.path.basename(file)}.bin", *a, **kw)
                       return _orig_open(file, *a, **kw)
                   _bi.open = _mock_open
+                  ql.Path = lambda p: (_zdir / p.lstrip("/")) if isinstance(p, str) and p.startswith("/sys/block/zram") else _orig_path(p)
+                  os.path.exists = lambda p: True if isinstance(p, str) and p.startswith("/dev/zram") else _orig_exists(p)
                   try:
                       ql.save_zram_s4_state()
-                      for _idx in ql.ZRAM_LABELS:
+                      for _idx, _pay in _payloads.items():
                           _dst = ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst"
                           _tmp = ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst.tmp"
                           assert _dst.is_file() and _dst.stat().st_size > 0, f"Hiányzó ZRAM S4 mentés: {_dst}"
                           assert not _tmp.exists(), f"Hátramaradt .tmp fájl: {_tmp}"
                           subprocess.run(["zstd", "-t", "-q", str(_dst)], check=True)
-                          assert subprocess.check_output(["zstd", "-d", "-c", "-q", str(_dst)]) == _dummy.read_bytes()
-                      import inspect as _in8
-                      assert hasattr(ql, "restore_zram_s4_state"), "Hiányzik a restore_zram_s4_state()!"
-                      if "open(" in _in8.getsource(ql.restore_zram_s4_state):
-                          _ob = _dummy.read_bytes(); _dummy.write_bytes(b"\x00" * len(_ob)); ql.restore_zram_s4_state()
-                          assert _dummy.read_bytes() == _ob
-                      ql.clear_zram_s4_state()
-                      for _idx in ql.ZRAM_LABELS:
-                          assert not (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").exists(), "clear_zram_s4_state nem törölte a mentést!"
+                          assert subprocess.check_output(["zstd", "-d", "-c", "-q", str(_dst)]) == _pay
+                          (_zdir / f"dummy_zram{_idx}.bin").write_bytes(b"\x00" * 16)
+                      ql.ensure_zram_disks()
+                      for _idx, _pay in _payloads.items():
+                          _sb = _zdir / f"sys/block/zram{_idx}"
+                          assert (_sb / "recomp_algorithm").read_text(encoding="utf-8") == "algo=zstd priority=1"
+                          assert (_sb / "queue/read_ahead_kb").read_text(encoding="utf-8") == "0"
+                          assert (_sb / "comp_algorithm").read_text(encoding="utf-8") == "lz4"
+                          assert (_sb / "disksize").read_text(encoding="utf-8") == "10737418240"
+                          assert (_zdir / f"dummy_zram{_idx}.bin").read_bytes() == _pay, f"ensure_zram_disks() nem állította vissza: zram{_idx}"
+                          assert not (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").exists(), "ensure_zram_disks() nem törölte a mentést!"
                   finally:
-                      _bi.open = _orig_open
-                      ql.ZRAM_SNAP_DIR = _orig_dir
+                      _bi.open, ql.ZRAM_SNAP_DIR, ql.Path, os.path.exists = _orig_open, _orig_dir, _orig_path, _orig_exists
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
 
           PY

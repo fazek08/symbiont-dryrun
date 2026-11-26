@@ -304,7 +304,7 @@ jobs:
           U=()
           for u in configs/*.service configs/*.timer configs/*.socket; do
             [[ -e "$u" ]] || continue; n="$(basename "$u")"
-            if grep -q "WantedBy=default.target" "$u" || [[ "$n" == *comfy*.socket ]]; then
+            if grep -q "WantedBy=default.target" "$u"; then
               sudo mv "/run/systemd/system/$n" "/etc/systemd/user/$n"; U+=("$n")
             fi
           done

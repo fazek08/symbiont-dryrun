@@ -1591,20 +1591,22 @@ jobs:
                       time.sleep(0.05)
                   assert (xdg_dir / "wayland-sym0").exists(), "Headless Weston wayland-sym0 socket nem jött létre!"
 
-                  fsrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                  fsrv.bind(str(run_dir / "focus.sock"))
-                  fsrv.listen(2); fsrv.settimeout(3.0)
-                  srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                  srv.bind(str(gh_run / "frames.sock"))
-                  srv.listen(1)
-
                   venv = wenv.copy()
                   venv["WAYLAND_DISPLAY"] = "wayland-sym0"
                   venv["SYMBIONT_RUN_DIR"] = str(run_dir)
+                  daemon_proc = subprocess.Popen([sys.executable, "-c", "import os, runpy; os.chown = lambda *a, **k: None; runpy.run_path('daemon/symbiont-host-daemon.py', run_name='__main__')"], env=venv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  for _ in range(80):
+                      if daemon_proc.poll() is not None:
+                          raise RuntimeError(f"symbiont-host-daemon.py leállt indításkor (rc={daemon_proc.returncode}):\n{daemon_proc.stdout.read()}")
+                      if (run_dir / "focus.sock").exists() and (run_dir / "guest-ctrl.sock").exists(): break
+                      time.sleep(0.05)
+                  assert (run_dir / "focus.sock").exists() and (run_dir / "guest-ctrl.sock").exists(), "daemon nem hozta létre focus.sock / guest-ctrl.sock socketeket!"
+                  srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                  srv.bind(str(gh_run / "frames.sock"))
+                  srv.listen(1)
                   viewer = subprocess.Popen([str(viewer_bin)], env=venv)
                   try:
                       conn, _ = srv.accept()
-                      fconn, _ = fsrv.accept(); fconn.close(); fsrv.close()
                       conn.settimeout(3.0)
                       hello = conn.recv(256)
                       magic, ver, kind, _hz, _nits, fmt_count, fourcc = struct.unpack_from("<4sHHIIHI", hello, 0)
@@ -1623,14 +1625,9 @@ jobs:
                               break
                           time.sleep(0.05)
                       assert viewer_sock.exists(), "viewer.sock nem jött létre!"
-                      csrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                      csrv.bind(str(run_dir / "guest-ctrl.sock")); csrv.listen(2); csrv.settimeout(3.0)
-                      try:
-                          _sp = subprocess.run(["python3", "scripts/symbiont-spawn.sh", "photoshop", "1283", "721"], env=venv, capture_output=True, text=True)
-                          assert _sp.returncode == 0, f"symbiont-spawn.sh live hiba: {_sp.stderr}"
-                          _cc, _ = csrv.accept(); _cmsg = _cc.recv(512).decode().strip(); _cc.close()
-                          assert _cmsg == r"SPAWN_HEAD 1 1280 720 W:\Adobe Photoshop 2026\Photoshop.exe", f"Hibás live SPAWN_HEAD: {_cmsg}"
-                      finally: csrv.close()
+                      _sp = subprocess.run(["python3", "scripts/symbiont-spawn.sh", "photoshop", "1283", "721"], env=venv, capture_output=True, text=True)
+                      assert _sp.returncode == 0, f"symbiont-spawn.sh live (viewer+daemon) hiba: {_sp.stderr}"
+                      assert daemon_proc.poll() is None, "symbiont-host-daemon.py leállt a live SPAWN_HEAD után!"
 
                       # GH_MSG_CURSOR_SHAPE (kind=7, 36B header + 16x16 RGBA) & GH_MSG_CURSOR_MOVE (kind=8, 21B)
                       cursor_pixels = bytes([0xFF] * (16 * 16 * 4))
@@ -1667,6 +1664,10 @@ jobs:
                       print("OK Élő Wayland viewer GHFR v2 + XR24-only + GH_MSG_LIGHT + OPEN_HEAD teszt zöld!")
                   finally:
                       viewer.send_signal(signal.SIGTERM); viewer.wait(timeout=3)
+                      daemon_proc.send_signal(signal.SIGTERM)
+                      try: _dout, _ = daemon_proc.communicate(timeout=3)
+                      except subprocess.TimeoutExpired: daemon_proc.kill(); _dout, _ = daemon_proc.communicate()
+                      assert "Traceback" not in _dout, f"symbiont-host-daemon.py hiba élő futásban:\n{_dout}"
                       if srv: srv.close()
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
@@ -1885,7 +1886,9 @@ jobs:
               assert r_in.returncode == 0, r_in.stdout + r_in.stderr
               for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/etc/systemd/system/symbiont-vm.service", os.path.expanduser("~/.config/systemd/user/comfyui.service")):
                   assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
-              print("OK [RT-4] scripts/install-host.sh runtime teszt zöld!")
+              r_in2 = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
+              assert r_in2.returncode == 0, f"install-host.sh 2. (idempotens) futas hiba:\n{r_in2.stdout}{r_in2.stderr}"
+              print("OK [RT-4] scripts/install-host.sh 2x idempotens runtime teszt zöld!")
 
               # --- 5. [RT-7] symbiont-health.sh runtime test (PASS + FAIL) ---
               hbin, hs4, hzram = tdir / "hbin", tdir / "hs4", tdir / "hzram"

@@ -1176,6 +1176,18 @@ jobs:
                   st2 = json.loads(mod.STATUS_FILE.read_text(encoding="utf-8"))
                   assert st2["state"] == "ACTIVE"
 
+                  # 4b. Élő focus.sock protokoll teszt (FOCUS_OUT / FOCUS_IN -> handle_focus_client)
+                  focus_srv = await asyncio.start_unix_server(daemon.handle_focus_client, path=str(mod.FOCUS_SOCK))
+                  try:
+                      _fr, _fw = await asyncio.open_unix_connection(str(mod.FOCUS_SOCK))
+                      _fw.write(b"FOCUS_OUT\n"); await _fw.drain(); await asyncio.sleep(0.08)
+                      assert daemon.focused is False, "focus.sock FOCUS_OUT hiba!"
+                      _fw.write(b"FOCUS_IN\n"); await _fw.drain(); await asyncio.sleep(0.08)
+                      assert daemon.focused is True, "focus.sock FOCUS_IN hiba!"
+                      _fw.close(); await _fw.wait_closed()
+                  finally:
+                      focus_srv.close()
+
                   # 5. Viewer socket forwarding
                   await daemon.forward_to_viewer("OPEN_HEAD 1 2560 1440 adobe-photoshop Photoshop")
                   await asyncio.sleep(0.05)
@@ -1562,6 +1574,9 @@ jobs:
                       time.sleep(0.05)
                   assert (xdg_dir / "wayland-sym0").exists(), "Headless Weston wayland-sym0 socket nem jött létre!"
 
+                  fsrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  fsrv.bind(str(run_dir / "focus.sock"))
+                  fsrv.listen(2); fsrv.settimeout(3.0)
                   srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                   srv.bind(str(gh_run / "frames.sock"))
                   srv.listen(1)
@@ -1572,6 +1587,7 @@ jobs:
                   viewer = subprocess.Popen([str(viewer_bin)], env=venv)
                   try:
                       conn, _ = srv.accept()
+                      fconn, _ = fsrv.accept(); fconn.close(); fsrv.close()
                       conn.settimeout(3.0)
                       hello = conn.recv(256)
                       magic, ver, kind, _hz, _nits, fmt_count, fourcc = struct.unpack_from("<4sHHIIHI", hello, 0)
@@ -1798,8 +1814,9 @@ jobs:
               mk_shim(bbin, "zfs", f"echo \"$*\" >> {logs}/bs_zfs.log")
               mk_shim(bbin, "genfstab", "echo \"UUID=FAKE-EFI /boot/efi vfat defaults 0 2\"")
               mk_shim(bbin, "curl", "out=\"\"; while [[ $# -gt 0 ]]; do if [[ \"$1\" == \"-o\" ]]; then out=\"$2\"; shift 2; else shift; fi; done; [[ -n \"$out\" ]] && truncate -s 11000000 \"$out\"")
-              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "mkfs.vfat", "dd", "pacstrap", "arch-chroot", "efibootmgr", "blkid", "chroot", "systemctl", "fuser"):
+              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "mkfs.vfat", "dd", "pacstrap", "efibootmgr", "blkid", "chroot", "systemctl", "fuser"):
                   mk_shim(bbin, tool, f"echo \"{tool} $*\" >> {logs}/bs_misc.log")
+              mk_shim(bbin, "arch-chroot", f"echo \"arch-chroot $*\" >> {logs}/bs_misc.log\nif [ ! -t 0 ]; then cat > {logs}/chroot_in.sh; [ -s {logs}/chroot_in.sh ] && bash -n {logs}/chroot_in.sh; fi")
               bs_src = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
               bs_src = bs_src.replace("TARGET=\"/mnt\"", f"TARGET=\"{bmnt}\"")
               bs_src = bs_src.replace("/sys/firmware/efi/efivars", str(befi))
@@ -2035,18 +2052,20 @@ jobs:
               procs, vfs_args = [], []
               try:
                   ql.RUN_DIR, ql.VIRTIOFSD_BIN, ql.SYMB_UID, ql.SYMB_GID = tdir, vfsd, os.getuid(), os.getgid()
-                  for tag in ("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static"):
-                      sdir = tdir / f"dir-{tag}"; sdir.mkdir()
-                      sock = tdir / f"virtiofs-{tag}.sock"
-                      mp = tag in ("render_cache", "creative_projects", "creative_assets")
-                      ex = (["--sandbox=namespace", f"--uid-map=:0:{os.getuid()}:1:", f"--gid-map=:0:{os.getgid()}:1:"] if mp else ["--sandbox=none"]) + (["--announce-submounts"] if tag == "creative_projects" else [])
-                      p_vfs = ql.spawn_virtiofsd(0, tag, str(sdir), ex, threads=2)
+                  import ast as _ast
+                  _ql_tree = _ast.parse(pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8"))
+                  _m_node = next(n for n in _ast.walk(_ql_tree) if isinstance(n, _ast.List) and len(n.elts) == 6 and "render_cache" in _ast.unparse(n) and "creative_projects" in _ast.unparse(n))
+                  _real_mounts = eval(compile(_ast.Expression(_m_node), "<ql>", "eval"), {"SYMB_UID": os.getuid(), "SYMB_GID": os.getgid()})
+                  for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
+                      sdir = tdir / f"dir-{fs_tag}"; sdir.mkdir()
+                      sock = tdir / f"virtiofs-{sock_tag}.sock"
+                      p_vfs = ql.spawn_virtiofsd(0, sock_tag, str(sdir), ex, threads=2)
                       procs.append(p_vfs)
                       for _ in range(40):
                           if sock.exists(): break
                           time.sleep(0.05)
-                      assert sock.exists() and p_vfs.poll() is None, f"spawn_virtiofsd fail ({tag}, rc={p_vfs.poll()})"
-                      vfs_args.extend(["-chardev", f"socket,id=chr-{tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=chr-{tag},tag={tag},queue-size=1024"])
+                      assert sock.exists() and p_vfs.poll() is None, f"spawn_virtiofsd fail ({fs_tag}, rc={p_vfs.poll()})"
+                      vfs_args.extend(["-chardev", f"socket,id=chr-{sock_tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=chr-{sock_tag},tag={fs_tag},queue-size=1024"])
                   qmp = tdir / "qmp.sock"
                   cmd = [
                       "qemu-system-x86_64", "-S", "-display", "none", "-nodefaults", "-no-user-config",
@@ -2351,7 +2370,7 @@ jobs:
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
           `$Error.Clear(); & "$sbPs1"
-          if (`$Error.Count -gt 0) { `$Error | ForEach-Object { Add-Content -Path `$errLog -Value `$_.Exception.Message } }
+          if (`$Error.Count -gt 0) { `$Error | ForEach-Object { Add-Content -Path `$errLog -Value "`$(`$_.Exception.GetType().FullName): `$(`$_.Exception.Message)" } }
           "@
           $harnessFile = Join-Path $sb "run_harness.ps1"
           Set-Content -Path $harnessFile -Value $harness -Encoding utf8BOM

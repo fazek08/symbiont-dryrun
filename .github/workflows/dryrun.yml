@@ -435,7 +435,7 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
-          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; ! grep -Eiq "cannot receive|dataset is busy|already exists" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"
+          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; ! grep -Eiq "cannot receive|cannot send|dataset is busy|already exists|traceback|syntax error" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
           sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
           for i in 1 2 3 4 5; do sudo zfs snapshot "nitro/creative_projects@auto-20260101T00000${i}Z"; done
@@ -451,7 +451,8 @@ jobs:
           sudo dd if=/dev/urandom of=/nitro/creative_projects/brt_src.bin bs=1M count=2 status=none
           sudo cp --reflink=always /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
           cmp -s /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
-          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_a.bin bs=1M count=4 status=none && sudo cp /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --lookup-extents=no --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && test -s "${TMP_ZFS}/brt.hash" && sudo rm -f /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin
+          sudo zpool sync nitro; BCL=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0); echo "Info [3B] nitro bcloneused=${BCL}"; test "$BCL" -gt 0
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_a.bin bs=1M count=4 status=none && sudo cp /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --lookup-extents=no --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && test -s "${TMP_ZFS}/brt.hash" && cmp -s /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo rm -f /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin
           sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
 
           sudo mkdir -p /nitro/creative_projects/ProjOld /nitro/creative_projects/ProjOpen
@@ -503,6 +504,8 @@ jobs:
           sudo touch -d "3 days ago" /nitro/downloads/big_payload.bin
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -f /pool/cold_downloads/big_payload.bin
+          test ! -f /nitro/downloads/big_payload.bin
+          sudo zpool sync nitro; CAP2=$(sudo zpool list -H -o cap nitro | tr -d "%"); echo "Info [3B] nitro telítettség watermark után: ${CAP2}%"; test "$CAP2" -lt 80
           echo "OK [3B] Loopback ZFS + inkrementális sync + 30d ZPAQ + 80% watermark őr zöld!"
 
       # ========================================================================
@@ -590,9 +593,14 @@ jobs:
                   assert (fdir / "Kliens Vágás 01_master.mp4").is_file(), "Szóközös/ékezetes .mov nem transzkódolódott!"
                   assert locked_mov.is_file(), "A még írás alatt álló (nyitott FD-s) .mov fájlt korán elvitte a watcher!"
                   ff_args = log_file.read_text(encoding="utf-8")
-                  assert "-profile:v main10" in ff_args, f"Hiányzik a main10 profil: {ff_args}"
-                  assert "-profile:v rext" in ff_args, f"Hiányzik a 4:4:4 rext profil: {ff_args}"
+                  ff_lines = ff_args.splitlines()
+                  assert any("edit_422.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"edit_422 nem main10: {ff_args}"
+                  assert any("grade_444.mov" in ln and "-profile:v rext" in ln for ln in ff_lines), f"grade_444 nem rext: {ff_args}"
+                  assert any("Kliens Vágás 01.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"Kliens Vágás 01 nem main10: {ff_args}"
+                  assert not any("logo_alpha.mov" in ln for ln in ff_lines), f"Alpha master nem mehet ffmpeg-re: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
+                  for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov):
+                      assert not _done_src.exists(), f"Feldolgozott forrás még a queue-ban maradt: {_done_src}"
                   fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); dl = time.monotonic() + 45.0
                   while time.monotonic() < dl and "fail_422.mov" not in log_file.read_text(encoding="utf-8"): time.sleep(0.2)
                   assert "fail_422.mov" in log_file.read_text(encoding="utf-8"), f"watcher_rc={watcher.poll()} log={log_file.read_text(encoding=chr(117)+chr(116)+chr(102)+chr(45)+chr(56))}"; time.sleep(0.3)
@@ -657,9 +665,9 @@ jobs:
           assert st_res.returncode == 0, f"symbiont-status.sh hiba (rc={st_res.returncode}): {st_res.stderr}"
           assert "ACTIVE" in st_res.stdout.upper() and any(x in st_res.stdout for x in ("8192","8.0","8G","8 "))
           (st_dir / "status.json").unlink(); r_m = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
-          assert "unbound variable" not in (r_m.stdout + r_m.stderr).lower()
+          for _bad in ("unbound variable", "traceback", "parse error", "jq: error", "syntax error"): assert _bad not in (r_m.stdout + r_m.stderr).lower()
           (st_dir / "status.json").write_text("{bad", encoding="utf-8"); r_b = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
-          assert "unbound variable" not in (r_b.stdout + r_b.stderr).lower()
+          for _bad in ("unbound variable", "traceback", "parse error", "jq: error", "syntax error"): assert _bad not in (r_b.stdout + r_b.stderr).lower()
           import shutil as _sh; _sh.rmtree(st_dir, ignore_errors=True)
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (custom + preset + 4B align) zöld!")
           PY
@@ -714,7 +722,8 @@ jobs:
           assert any(k in comb for k in ("fail", "hiba", "hiányz", "error", "nem ", "kritikus", "✗", "[!]")), f"symbiont-preflight.sh FAIL kimenete üres:\n{pf.stdout}{pf.stderr}"
           print(f"OK symbiont-preflight.sh FAIL-ág teszt zöld (rc={pf.returncode})!")
 
-          if pathlib.Path("scripts/symbiont-update.sh").is_file():
+          assert pathlib.Path("scripts/symbiont-update.sh").is_file(), "Hiányzó scripts/symbiont-update.sh!"
+          if True:
               upd = pathlib.Path("scripts/symbiont-update.sh").read_text(encoding="utf-8")
               assert "zfs snapshot" in upd and "pre-upd" in upd, "symbiont-update.sh: hiányzik a @pre-upd ZFS snapshot!"
               assert "615" in upd or "620" in upd, "symbiont-update.sh: hiányzik az NVIDIA 615/620 gate!"
@@ -1147,7 +1156,23 @@ jobs:
               qmp_srv = await asyncio.start_unix_server(qmp_handler, path=str(mod.QMP_SOCK))
               viewer_srv = await asyncio.start_unix_server(viewer_handler, path=str(mod.VIEWER_SOCK))
 
+              import inspect as _in_dm, re as _re_dm
+              _c6_src = _re_dm.sub(r"#.*", "", _in_dm.getsource(mod.SymbiontHostDaemon.set_ring0_c6_disable))
+              _sl_src = _re_dm.sub(r"#.*", "", _in_dm.getsource(mod.SymbiontHostDaemon.set_compute_slices_cpus))
+              assert "state3/disable" in _c6_src and not _re_dm.search(r"\b(14|15|30|31)\b", _c6_src), f"Ring 0 C6 kód gyanús: {_c6_src}"
+              assert "app.slice" in _sl_src and "background.slice" in _sl_src and "session.slice" not in _sl_src, f"Slice izoláció gyanús: {_sl_src}"
               daemon = mod.SymbiontHostDaemon()
+              _sc_cmds = []
+              if hasattr(mod, "subprocess"):
+                  _orig_sp_run = mod.subprocess.run
+                  mod.subprocess.run = lambda cmd, *a, **kw: (_sc_cmds.append(list(cmd) if isinstance(cmd, (list, tuple)) else [str(cmd)]), type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())[1]
+                  try:
+                      daemon.set_compute_slices_cpus("8-13,24-29")
+                  finally:
+                      mod.subprocess.run = _orig_sp_run
+                  if _sc_cmds:
+                      _flat = " ".join(" ".join(c) for c in _sc_cmds)
+                      assert "app.slice" in _flat and "background.slice" in _flat and "session.slice" not in _flat and "AllowedCPUs=8-13,24-29" in _flat, f"Valódi set_compute_slices_cpus hibás: {_sc_cmds}"
               c6_calls, cpu_calls = [], []
               daemon.set_ring0_c6_disable = lambda d: c6_calls.append(bool(d))
               daemon.set_compute_slices_cpus = lambda c: cpu_calls.append(str(c))
@@ -1738,7 +1763,7 @@ jobs:
                       rel2 = 0
                       for _ in range(12):
                           pkt2 = conn.recv(256)
-                          if struct.unpack_from("<4sHH", pkt2, 0) == (b"GHFR", 2, 4):
+                          if len(pkt2) >= 12 and struct.unpack_from("<4sHHI", pkt2, 0) == (b"GHFR", 2, 4, 2):
                               rel2 += 1
                               if rel2 >= 2: break
                       assert rel2 >= 2, f"Multi-head CLOSE_HEAD 1 után head 2 nem küldött RELEASE-t (rel2={rel2})!"
@@ -2021,6 +2046,10 @@ jobs:
                   assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
               r_in2 = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
               assert r_in2.returncode == 0, f"install-host.sh 2. (idempotens) futas hiba:\n{r_in2.stdout}{r_in2.stderr}"
+              _sc_log = (logs / "inst_systemctl.log").read_text(encoding="utf-8")
+              assert "daemon-reload" in _sc_log, f"install-host.sh nem hívott daemon-reload-ot: {_sc_log}"
+              for _req_u in ['symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service']:
+                  assert _req_u in _sc_log, f"install-host.sh nem engedélyezte: {_req_u}"
               print("OK [RT-4] scripts/install-host.sh 2x idempotens runtime teszt zöld!")
 
               # --- 5. [RT-7] symbiont-health.sh runtime test (PASS + FAIL) ---
@@ -2259,12 +2288,12 @@ jobs:
                   _ql_tree = _ast.parse(pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8"))
                   _m_node = next(n for n in _ast.walk(_ql_tree) if isinstance(n, _ast.List) and len(n.elts) == 6 and "render_cache" in _ast.unparse(n) and "creative_projects" in _ast.unparse(n))
                   _real_mounts = eval(compile(_ast.Expression(_m_node), "<ql>", "eval"), {"SYMB_UID": os.getuid(), "SYMB_GID": os.getgid()})
-                  live_mounts = []
+                  live_mounts, vfs_procs = [], []
                   for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
                       sdir = tdir / f"dir-{fs_tag}"; sdir.mkdir()
                       sock = tdir / f"virtiofs-{sock_tag}.sock"
                       p_vfs = ql.spawn_virtiofsd(0, sock_tag, str(sdir), ex, threads=2)
-                      procs.append(p_vfs)
+                      procs.append(p_vfs); vfs_procs.append(p_vfs)
                       for _ in range(40):
                           if sock.exists(): break
                           time.sleep(0.05)
@@ -2292,6 +2321,7 @@ jobs:
                       pci_devs = [d for b in ql.qmp_exec(s, buf, {"execute": "query-pci"})["return"] for d in b.get("devices", [])]
                       virtio_cnt = sum(1 for d in pci_devs if d.get("id", {}).get("vendor") == 0x1af4)
                       assert virtio_cnt >= 11, f"Elvárt >=11 VirtIO PCI eszköz (6x virtiofs + blk/balloon/net), kapott: {virtio_cnt}"
+                      assert len(vfs_procs) == 6 and all(p.poll() is None for p in vfs_procs), f"Valamelyik virtiofsd leállt QEMU handshake közben: {[p.poll() for p in vfs_procs]}"
                       ql.qmp_exec(s, buf, {"execute": "quit"})
                   qp.wait(timeout=5)
                   print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")
@@ -2516,7 +2546,7 @@ jobs:
           (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
           foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
-          var dispFn = progType.GetMethods(bf).FirstOrDefault(m => m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string) && (m.Name.Contains("Control") || m.Name.Contains("Command"))); if (dispFn != null) { foreach (var bad in new[]{"", "UNKNOWN_CMD 1", "SET_SCALE bad", "FOCUS_HEAD"}) dispFn.Invoke(null, new object[]{ bad }); }
+          var dispFn = progType.GetMethod("SendControlReply", bf) ?? throw new Exception("Hiányzó parancs-dispatcher: SendControlReply"); foreach (var bad in new[]{"", "UNKNOWN_CMD 1", "SET_SCALE bad", "FOCUS_HEAD"}) { dispFn.Invoke(null, new object[]{ bad }); }
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 
@@ -2611,8 +2641,10 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
 
           $rtxt = Get-Content -Raw $regLog
-          if ($rtxt -notmatch "XORCURSORSUPPORTLEVEL\\|0\\|DWord") { throw "XORCURSORSUPPORTLEVEL típusa kötelezően DWord!" }
-          if ($rtxt -notmatch "KeepFileCache\\|0\\|DWord" -or $rtxt -notmatch "KeepFileCache\\|1\\|DWord") { throw "KeepFileCache 0/1 típusa kötelezően DWord!" }
+          if ($rtxt -notmatch "XORCURSORSUPPORTLEVEL\|0\|DWord") { throw "XORCURSORSUPPORTLEVEL típusa kötelezően DWord!" }
+          if ($rtxt -notmatch "KeepFileCache\|0\|DWord" -or $rtxt -notmatch "KeepFileCache\|1\|DWord") { throw "KeepFileCache 0/1 típusa kötelezően DWord!" }
+          if ($rtxt -notmatch "VirtioFsNoCache\|KeepFileCache\|0\|DWord") { throw "VirtioFsNoCache KeepFileCache=0 DWord hiányzik!" }
+          if ($rtxt -notmatch "VirtioFsCached\|KeepFileCache\|1\|DWord") { throw "VirtioFsCached KeepFileCache=1 DWord hiányzik!" }
           foreach ($needle in @("XORCURSORSUPPORTLEVEL|0", "HiberbootEnabled|0", "SDR10BIT|1", "HARDWARECURSOR|1", "SyncForegroundPolicy|1")) {
             if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki: $needle" }
           }
@@ -2622,6 +2654,9 @@ jobs:
           if ($mtxt -match "-o\s+DirectIO") { throw "Generált symbiont-mount-virtiofs.cmd tiltott DirectIO-t tartalmaz!" }
           foreach ($drv in @("U:", "V:", "W:", "X:", "Y:", "Z:")) {
             if ($mtxt -notmatch [regex]::Escape($drv)) { throw "Generált symbiont-mount-virtiofs.cmd hiányzó meghajtó: $drv" }
+          }
+          foreach ($tag in @("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static")) {
+            if ($mtxt -notmatch [regex]::Escape($tag)) { throw "Generált symbiont-mount-virtiofs.cmd hiányzó VirtIO-FS tag: $tag" }
           }
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }

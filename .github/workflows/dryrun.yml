@@ -1406,13 +1406,14 @@ jobs:
                   daemon.mem_event.set()
                   await asyncio.sleep(0.15)
                   assert daemon.target_ram_bytes < expanded, "15s hiszterézis után sem zsugorította a balloont!"
+                  _pre_zp_ram = daemon.target_ram_bytes
                   _orig_zp_fn = daemon._compute_zram_pressure
                   daemon._compute_zram_pressure = lambda: True
                   try:
                       daemon.guest_free_bytes = 512 * 1024**2
                       daemon.mem_event.set()
                       await asyncio.sleep(0.15)
-                      assert not scaler_task.done() and mod.BASE_RAM_BYTES <= daemon.target_ram_bytes <= mod.MAX_RAM_BYTES, "scaler_loop() hiba ZRAM pressure alatt!"
+                      assert not scaler_task.done() and daemon.target_ram_bytes <= _pre_zp_ram, f"ZRAM pressure mellett bővített a scaler ({_pre_zp_ram} -> {daemon.target_ram_bytes})!"
                   finally:
                       daemon._compute_zram_pressure = _orig_zp_fn
 
@@ -2791,7 +2792,8 @@ jobs:
               if ((rw2 & 3) != 0 || (rh2 & 3) != 0 || rw2 != 1600 || rh2 != 900) throw new Exception($"DispatchInputPacket DisplayResize 4B align hibás: {rw2}x{rh2}");
               var closePkt = new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayClose")), DisplayId = 2 };
               dispPkt2.Invoke(null, new object?[] { closePkt, null });
-              activeHeads.Remove(2u); recalcFn.Invoke(null, null);
+              if (activeHeads.Contains(2u)) throw new Exception("DispatchInputPacket DisplayClose nem távolította el a 2-es headet!");
+              if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("DispatchInputPacket DisplayClose nem reflow-olta a head3 OffsetX-et!");
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }
 

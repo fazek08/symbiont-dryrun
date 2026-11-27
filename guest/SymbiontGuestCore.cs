@@ -1530,13 +1530,13 @@ namespace SymbiontGuestCore
                 case InputEventType.DisplayResize:
                     if (pkt.DisplayId == 0 && ActiveHeads.IsEmpty)
                     {
-                        ActiveHeads[0] = new HeadSession { DisplayId = 0, Width = (int)pkt.X, Height = (int)pkt.Y };
+                        ActiveHeads[0] = new HeadSession { DisplayId = 0, Width = Math.Max(64, (int)pkt.X & ~3), Height = Math.Max(64, (int)pkt.Y & ~3) };
                         RecalculateVirtualLayout();
                     }
                     else if (ActiveHeads.TryGetValue(pkt.DisplayId, out var resizeHead))
                     {
-                        resizeHead.Width = (int)pkt.X;
-                        resizeHead.Height = (int)pkt.Y;
+                        resizeHead.Width = Math.Max(64, (int)pkt.X & ~3);
+                        resizeHead.Height = Math.Max(64, (int)pkt.Y & ~3);
                         RecalculateVirtualLayout();
                     }
                     break;

@@ -138,9 +138,9 @@ mkdir -p "/var/cache"
 for pool_pair in "nitro:/nitro/creative_projects" "pool:/pool/creative_assets"; do
     pool_name="${pool_pair%%:*}"
     dedup_root="${pool_pair#*:}"
-    hash_db="/var/cache/symbiont_brt_${pool_name}.hash"
+    hash_db="/var/cache/symbiont_brt_${pool_name}.json"
     [ -d "$dedup_root" ] || continue
-    if [ -f "$hash_db" ] && [ "$(stat -c%s "$hash_db" 2>/dev/null || echo 0)" -gt 268435456 ]; then
+    if [ -f "$hash_db" ] && [ "$(stat -c%s "$hash_db" 2>/dev/null || echo 0)" -gt 67108864 ]; then
         rm -f "$hash_db"
     fi
     dedup_targets=()
@@ -152,11 +152,145 @@ for pool_pair in "nitro:/nitro/creative_projects" "pool:/pool/creative_assets"; 
         dedup_targets+=("$target_dir")
     done
     if [ "${#dedup_targets[@]}" -ne 0 ]; then
-        duperemove -r -dd \
-            -b 1048576 \
-            --dedupe-options=same,partial \
-            \
-            --hashfile="$hash_db" \
-            "${dedup_targets[@]}" >/dev/null 2>&1 || true
+        python3 - "$hash_db" "${dedup_targets[@]}" << 'PY' || true
+import errno, fcntl, hashlib, json, os, pathlib, stat, struct, subprocess, sys
+
+cache_path = pathlib.Path(sys.argv[1])
+roots = [pathlib.Path(p) for p in sys.argv[2:]]
+min_size = 1048576
+FIDEDUPERANGE = 0xC0189436
+DEDUPE_CHUNK = 16 * 1024 * 1024
+
+try:
+    done = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
+except Exception:
+    done = {}
+
+by_size = {}
+for root in roots:
+    for dp, _, fns in os.walk(root, followlinks=False):
+        for fn in fns:
+            if fn.startswith(".symbiont-brt-"):
+                continue
+            fp = pathlib.Path(dp) / fn
+            try:
+                st = os.lstat(fp)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size < min_size:
+                continue
+            by_size.setdefault(st.st_size, []).append((fp, st))
+
+def sha256_file(path, limit=None):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        if limit is not None:
+            h.update(f.read(limit))
+        else:
+            for chunk in iter(lambda: f.read(1048576), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+def try_fideduperange(src_path, dst_path, total_size):
+    src_fd = dst_fd = -1
+    try:
+        src_fd = os.open(src_path, os.O_RDONLY)
+        dst_fd = os.open(dst_path, os.O_RDWR)
+        off = 0
+        while off < total_size:
+            ln = min(DEDUPE_CHUNK, total_size - off)
+            buf = bytearray(struct.pack("<QQHHIqQQiI", off, ln, 1, 0, 0, dst_fd, off, 0, 0, 0))
+            fcntl.ioctl(src_fd, FIDEDUPERANGE, buf, True)
+            _, _, _, _, _, _, _, deduped, status, _ = struct.unpack("<QQHHIqQQiI", buf)
+            if status == 1:
+                return "differs"
+            if status < 0:
+                if -status in (errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL):
+                    return "unsupported"
+                return "error"
+            off += deduped if deduped > 0 else ln
+        return "ok"
+    except OSError as e:
+        if e.errno in (errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL):
+            return "unsupported"
+        return "error"
+    finally:
+        if src_fd >= 0:
+            os.close(src_fd)
+        if dst_fd >= 0:
+            os.close(dst_fd)
+
+fidedupe_supported = True
+used_mode = None
+changed = False
+for size, entries in by_size.items():
+    if len(entries) < 2:
+        continue
+    by_prefix = {}
+    for fp, st in entries:
+        try:
+            by_prefix.setdefault(sha256_file(fp, 65536), []).append((fp, st))
+        except OSError:
+            continue
+    for group in by_prefix.values():
+        if len(group) < 2:
+            continue
+        seen_hash = {}
+        for fp, st in group:
+            try:
+                digest = sha256_file(fp)
+            except OSError:
+                continue
+            if digest not in seen_hash:
+                seen_hash[digest] = (fp, st)
+                continue
+            src_fp, src_st = seen_hash[digest]
+            if (st.st_dev, st.st_ino) == (src_st.st_dev, src_st.st_ino):
+                continue
+            ckey = f"{st.st_dev}:{st.st_ino}"
+            if done.get(ckey) == [st.st_mtime_ns, st.st_size, digest]:
+                continue
+            if fidedupe_supported:
+                res = try_fideduperange(src_fp, fp, size)
+                if res == "ok":
+                    done[ckey] = [st.st_mtime_ns, st.st_size, digest]
+                    used_mode = "fideduperange"
+                    changed = True
+                    continue
+                if res == "differs":
+                    continue
+                if res == "unsupported":
+                    fidedupe_supported = False
+            tmp_fp = fp.parent / f".symbiont-brt-{os.getpid()}-{st.st_ino}.tmp"
+            try:
+                st_now = os.lstat(fp)
+                src_now = os.lstat(src_fp)
+                if (st_now.st_mtime_ns, st_now.st_size) != (st.st_mtime_ns, st.st_size):
+                    continue
+                if (src_now.st_mtime_ns, src_now.st_size) != (src_st.st_mtime_ns, src_st.st_size):
+                    continue
+                r = subprocess.run(["cp", "--reflink=always", "--", str(src_fp), str(tmp_fp)], capture_output=True)
+                if r.returncode != 0:
+                    tmp_fp.unlink(missing_ok=True)
+                    continue
+                os.chown(tmp_fp, st.st_uid, st.st_gid)
+                os.chmod(tmp_fp, st.st_mode & 0o7777)
+                os.utime(tmp_fp, ns=(st.st_atime_ns, st.st_mtime_ns))
+                os.replace(tmp_fp, fp)
+                new_st = os.lstat(fp)
+                done[f"{new_st.st_dev}:{new_st.st_ino}"] = [new_st.st_mtime_ns, new_st.st_size, digest]
+                used_mode = used_mode or "ficlonerange"
+                changed = True
+            except OSError:
+                tmp_fp.unlink(missing_ok=True)
+
+if used_mode:
+    done["__mode__"] = used_mode
+if changed or not cache_path.exists():
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_tmp = cache_path.with_suffix(".tmp")
+    cache_tmp.write_text(json.dumps(done), encoding="utf-8")
+    os.replace(cache_tmp, cache_path)
+PY
     fi
 done

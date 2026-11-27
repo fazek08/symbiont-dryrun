@@ -435,7 +435,7 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
-          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; ! grep -Eiq "cannot receive|cannot send|dataset is busy|already exists|traceback|syntax error" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"
+          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; if grep -Eiq "cannot receive|cannot send|dataset is busy|already exists|traceback|syntax error" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"; then exit 1; fi
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
           sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
           for i in 1 2 3 4 5; do sudo zfs snapshot "nitro/creative_projects@auto-20260101T00000${i}Z"; done
@@ -457,21 +457,16 @@ jobs:
           sudo cp --reflink=never /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
           sudo zpool sync nitro
           BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
-          DUP_OUT="$(sudo duperemove -r -dd -b 1048576 --dedupe-options=same,partial --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_test 2>&1 || true)"
-          echo "$DUP_OUT"
-          ! grep -q "Files scanned: 0/0" <<<"$DUP_OUT"
+          sudo rm -f /var/cache/symbiont_brt_nitro.json
+          sudo /usr/local/bin/symbiont-tiering-gc.sh
           sudo zpool sync nitro
           BCL_POST=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
-          echo "Info [3B] bcloneused pre=${BCL_PRE} post=${BCL_POST}"
-          if [[ "$BCL_POST" -le "$BCL_PRE" ]]; then
-            if grep -Eiq "not supported|EOPNOTSUPP|Operation not supported|skipping" <<<"$DUP_OUT"; then
-              echo "Info [3B] Runner OpenZFS ($(zfs version | head -n1)) még nem támogatja a FIDEDUPERANGE ioctl-t (FICLONERANGE BRT már zöld: BCL0=${BCL0})."
-            else
-              echo "::error::duperemove -dd nem növelte a bcloneused értéket és nem EOPNOTSUPP miatt!"
-              exit 1
-            fi
-          fi
-          test -s "${TMP_ZFS}/brt.hash"
+          echo "Info [3B] BRT bcloneused pre=${BCL_PRE} post=${BCL_POST}"
+          test "$BCL_POST" -gt "$BCL_PRE"
+          test -s /var/cache/symbiont_brt_nitro.json
+          BRT_MODE=$(python3 -c 'import json; print(json.load(open("/var/cache/symbiont_brt_nitro.json")).get("__mode__", ""))')
+          echo "Info [3B] BRT dedupe mode=${BRT_MODE}"
+          test "$BRT_MODE" = "fideduperange" -o "$BRT_MODE" = "ficlonerange"
           cmp -s /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
           sudo rm -rf /nitro/creative_projects/dup_test
           sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
@@ -483,7 +478,7 @@ jobs:
           sudo find /nitro/creative_projects/ProjOpen -exec touch -d "40 days ago" {} +
 
           exec 9< /nitro/creative_projects/ProjOpen/locked.psd
-          GC1_OUT="$(sudo /usr/local/bin/symbiont-tiering-gc.sh 2>&1)"; echo "$GC1_OUT"; ! grep -q "Unknown option ignored" <<<"$GC1_OUT"
+          GC1_OUT="$(sudo /usr/local/bin/symbiont-tiering-gc.sh 2>&1)"; echo "$GC1_OUT"; if grep -q "Unknown option ignored" <<<"$GC1_OUT"; then exit 1; fi
           exec 9<&-
 
           test -d /nitro/creative_projects/ProjOpen
@@ -517,7 +512,7 @@ jobs:
           pgrep -x ffmpeg >/dev/null
           GC_OUT="$(sudo /usr/local/bin/symbiont-tiering-gc.sh 2>&1)"
           echo "$GC_OUT"
-          ! grep -q "Unknown option ignored" <<<"$GC_OUT"
+          if grep -q "Unknown option ignored" <<<"$GC_OUT"; then exit 1; fi
           kill "$FF_PID" 2>/dev/null || true
           wait "$FF_PID" 2>/dev/null || true
           test -d /nitro/creative_projects/ProjBusy

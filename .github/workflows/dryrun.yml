@@ -451,8 +451,8 @@ jobs:
           sudo dd if=/dev/urandom of=/nitro/creative_projects/brt_src.bin bs=1M count=2 status=none
           sudo cp --reflink=always /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
           cmp -s /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
-          sudo zpool sync nitro; BCL=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0); echo "Info [3B] nitro bcloneused=${BCL}"; test "$BCL" -gt 0
-          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_a.bin bs=1M count=4 status=none && sudo cp /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --lookup-extents=no --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && test -s "${TMP_ZFS}/brt.hash" && cmp -s /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo rm -f /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin
+          sudo zpool sync nitro; BCL0=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0); test "$BCL0" -gt 0
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_a.bin bs=1M count=4 status=none && sudo cp /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo zpool sync nitro && BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0) && sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --lookup-extents=no --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo zpool sync nitro && BCL_POST=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0) && echo "Info [3B] bcloneused pre=${BCL_PRE} post=${BCL_POST}" && test "$BCL_POST" -gt "$BCL_PRE" && test -s "${TMP_ZFS}/brt.hash" && cmp -s /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo rm -f /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin
           sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
 
           sudo mkdir -p /nitro/creative_projects/ProjOld /nitro/creative_projects/ProjOpen
@@ -1156,23 +1156,32 @@ jobs:
               qmp_srv = await asyncio.start_unix_server(qmp_handler, path=str(mod.QMP_SOCK))
               viewer_srv = await asyncio.start_unix_server(viewer_handler, path=str(mod.VIEWER_SOCK))
 
-              import inspect as _in_dm, re as _re_dm
-              _c6_src = _re_dm.sub(r"#.*", "", _in_dm.getsource(mod.SymbiontHostDaemon.set_ring0_c6_disable))
-              _sl_src = _re_dm.sub(r"#.*", "", _in_dm.getsource(mod.SymbiontHostDaemon.set_compute_slices_cpus))
-              assert "state3/disable" in _c6_src and not _re_dm.search(r"\b(14|15|30|31)\b", _c6_src), f"Ring 0 C6 kód gyanús: {_c6_src}"
-              assert "app.slice" in _sl_src and "background.slice" in _sl_src and "session.slice" not in _sl_src, f"Slice izoláció gyanús: {_sl_src}"
+              _sys_tmp = tmp / "fake_sys_cg"
+              for _c in range(32):
+                  _st3 = _sys_tmp / f"sys/devices/system/cpu/cpu{_c}/cpuidle/state3"
+                  _st3.mkdir(parents=True, exist_ok=True)
+                  (_st3 / "disable").write_text("0", encoding="utf-8")
+              _cg_u = _sys_tmp / "sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service"
+              for _sl in ("app.slice", "background.slice", "session.slice"):
+                  (_cg_u / _sl).mkdir(parents=True, exist_ok=True)
+                  (_cg_u / _sl / "cpuset.cpus").write_text("0-31", encoding="utf-8")
+              _orig_dm_path = mod.Path
+              mod.Path = lambda arg: (_sys_tmp / str(arg).lstrip("/")) if str(arg).startswith(("/sys/devices/system/cpu", "/sys/fs/cgroup")) else _orig_dm_path(arg)
+              try:
+                  mod.SymbiontHostDaemon.set_ring0_c6_disable(True)
+                  for _c in (*range(0, 8), *range(16, 24)):
+                      assert (_sys_tmp / f"sys/devices/system/cpu/cpu{_c}/cpuidle/state3/disable").read_text() == "1", f"Ring 0 CPU {_c} C6 nincs tiltva!"
+                  for _c in (*range(8, 16), *range(24, 32)):
+                      assert (_sys_tmp / f"sys/devices/system/cpu/cpu{_c}/cpuidle/state3/disable").read_text() == "0", f"Ring 1 CPU {_c} C6 nem módosítható!"
+                  mod.SymbiontHostDaemon.set_ring0_c6_disable(False)
+                  assert (_sys_tmp / "sys/devices/system/cpu/cpu0/cpuidle/state3/disable").read_text() == "0"
+                  mod.SymbiontHostDaemon.set_compute_slices_cpus("8-13,24-29")
+                  assert (_cg_u / "app.slice/cpuset.cpus").read_text() == "8-13,24-29"
+                  assert (_cg_u / "background.slice/cpuset.cpus").read_text() == "8-13,24-29"
+                  assert (_cg_u / "session.slice/cpuset.cpus").read_text() == "0-31", "session.slice nem korlátozható!"
+              finally:
+                  mod.Path = _orig_dm_path
               daemon = mod.SymbiontHostDaemon()
-              _sc_cmds = []
-              if hasattr(mod, "subprocess"):
-                  _orig_sp_run = mod.subprocess.run
-                  mod.subprocess.run = lambda cmd, *a, **kw: (_sc_cmds.append(list(cmd) if isinstance(cmd, (list, tuple)) else [str(cmd)]), type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())[1]
-                  try:
-                      daemon.set_compute_slices_cpus("8-13,24-29")
-                  finally:
-                      mod.subprocess.run = _orig_sp_run
-                  if _sc_cmds:
-                      _flat = " ".join(" ".join(c) for c in _sc_cmds)
-                      assert "app.slice" in _flat and "background.slice" in _flat and "session.slice" not in _flat and "AllowedCPUs=8-13,24-29" in _flat, f"Valódi set_compute_slices_cpus hibás: {_sc_cmds}"
               c6_calls, cpu_calls = [], []
               daemon.set_ring0_c6_disable = lambda d: c6_calls.append(bool(d))
               daemon.set_compute_slices_cpus = lambda c: cpu_calls.append(str(c))
@@ -1948,7 +1957,7 @@ jobs:
               assert r.returncode == 0, r.stdout + r.stderr
               msr_log = (logs / "wrmsr.log").read_text(encoding="utf-8")
               assert "-a 0x620 0x1e1e" in msr_log, msr_log
-              for c in (0, 1, 7, 13, 16, 29):
+              for c in (*range(0, 14), *range(16, 30)):
                   assert f"-p {c} 0x1a4 0x0" in msr_log, f"Compute CPU {c} hiányzik"
               for c in (14, 15, 30, 31):
                   assert f"-p {c} 0x1a4 0x2" in msr_log, f"IO CPU {c} hiányzik"
@@ -2040,10 +2049,13 @@ jobs:
               inst_file.write_text(inst_src, encoding="utf-8")
               inst_file.chmod(0o755)
               ipath = f"{ibin}:{os.environ['PATH']}"
+              subprocess.run(["sudo", "mkdir", "-p", "/etc/nut"], check=True)
+              subprocess.run(["sudo", "touch", "/etc/nut/upsmon.conf"], check=True)
               r_in = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
               assert r_in.returncode == 0, r_in.stdout + r_in.stderr
-              for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/etc/systemd/system/symbiont-vm.service", os.path.expanduser("~/.config/systemd/user/comfyui.service")):
+              for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/usr/local/bin/symbiont-postinstall-audit.sh", "/etc/systemd/system/symbiont-vm.service", "/etc/nut/upsmon-symbiont.conf", os.path.expanduser("~/.config/systemd/user/comfyui.service"), os.path.expanduser("~/.local/share/applications/symbiont-restore.desktop")):
                   assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
+              assert "symbiont-ups-shutdown.sh" in pathlib.Path("/etc/nut/upsmon.conf").read_text(encoding="utf-8")
               r_in2 = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
               assert r_in2.returncode == 0, f"install-host.sh 2. (idempotens) futas hiba:\n{r_in2.stdout}{r_in2.stderr}"
               _sc_log = (logs / "inst_systemctl.log").read_text(encoding="utf-8")
@@ -2158,7 +2170,7 @@ jobs:
               (aroot / "proc/irq/41/smp_affinity_list").write_text("31\n", encoding="utf-8")
               (aroot / "sys/block/sda/queue/scheduler").write_text("[none] mq-deadline\n", encoding="utf-8")
               (aroot / "proc/swaps").write_text("Filename\n/dev/zram0 partition\n/dev/zram1 partition\n", encoding="utf-8")
-              for i in range(6):
+              for i in range(4):
                   zb = aroot / f"sys/block/zram{i}"
                   (zb / "queue").mkdir(parents=True, exist_ok=True)
                   (zb / "comp_algorithm").write_text("[lz4] zstd\n", encoding="utf-8")
@@ -2405,6 +2417,9 @@ jobs:
               Marshal.Copy(ptr, roundTrip, 0, 64);
               if (!rustFixture.SequenceEqual(roundTrip))
                   throw new Exception("InputPacket C# vissza-szerializáció eltér a Rust bájtsorozattól!");
+              var progDispT = typeof(InputPacket).Assembly.GetType("SymbiontGuestCore.Program")!;
+              var dispPktFn = progDispT.GetMethod("DispatchInputPacket", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+              dispPktFn.Invoke(null, new object?[] { decoded, null });
           } finally { Marshal.FreeHGlobal(ptr); }
 
 
@@ -2546,7 +2561,7 @@ jobs:
           (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
           foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
-          var dispFn = progType.GetMethod("SendControlReply", bf) ?? throw new Exception("Hiányzó parancs-dispatcher: SendControlReply"); foreach (var bad in new[]{"", "UNKNOWN_CMD 1", "SET_SCALE bad", "FOCUS_HEAD"}) { dispFn.Invoke(null, new object[]{ bad }); }
+          foreach (var k in new[]{"SPAWN_HEAD","CLOSE_HEAD"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 
@@ -2645,8 +2660,8 @@ jobs:
           if ($rtxt -notmatch "KeepFileCache\|0\|DWord" -or $rtxt -notmatch "KeepFileCache\|1\|DWord") { throw "KeepFileCache 0/1 típusa kötelezően DWord!" }
           if ($rtxt -notmatch "VirtioFsNoCache\|KeepFileCache\|0\|DWord") { throw "VirtioFsNoCache KeepFileCache=0 DWord hiányzik!" }
           if ($rtxt -notmatch "VirtioFsCached\|KeepFileCache\|1\|DWord") { throw "VirtioFsCached KeepFileCache=1 DWord hiányzik!" }
-          foreach ($needle in @("XORCURSORSUPPORTLEVEL|0", "HiberbootEnabled|0", "SDR10BIT|1", "HARDWARECURSOR|1", "SyncForegroundPolicy|1")) {
-            if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki: $needle" }
+          foreach ($needle in @("XORCURSORSUPPORTLEVEL|0|DWord", "HiberbootEnabled|0|DWord", "SDR10BIT|1|DWord", "HARDWARECURSOR|1|DWord", "SyncForegroundPolicy|1|DWord")) {
+            if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki (DWord): $needle" }
           }
           $mountCmd = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-mount-virtiofs.cmd" -ErrorAction SilentlyContinue; Get-Item "C:\ProgramData\Symbiont\symbiont-mount-virtiofs.cmd","C:\Windows\System32\symbiont-mount-virtiofs.cmd","C:\Symbiont\symbiont-mount-virtiofs.cmd" -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $mountCmd) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-mount-virtiofs.cmd fájlt!" }
@@ -2655,8 +2670,8 @@ jobs:
           foreach ($drv in @("U:", "V:", "W:", "X:", "Y:", "Z:")) {
             if ($mtxt -notmatch [regex]::Escape($drv)) { throw "Generált symbiont-mount-virtiofs.cmd hiányzó meghajtó: $drv" }
           }
-          foreach ($tag in @("render_cache", "creative_projects", "creative_assets", "adobe_scratch", "win_apps", "win_static")) {
-            if ($mtxt -notmatch [regex]::Escape($tag)) { throw "Generált symbiont-mount-virtiofs.cmd hiányzó VirtIO-FS tag: $tag" }
+          foreach ($pair in @("VirtioFsCached win_static win_static U:", "VirtioFsCached creative_assets creative_assets V:", "VirtioFsCached win_apps win_apps W:", "VirtioFsCached adobe_scratch adobe_scratch X:", "VirtioFsNoCache render_cache render_cache Y:", "VirtioFsNoCache creative_projects creative_projects Z:")) {
+            if ($mtxt -notmatch [regex]::Escape($pair)) { throw "Generált symbiont-mount-virtiofs.cmd hibás Class/Tag/Drive párosítás: $pair" }
           }
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }

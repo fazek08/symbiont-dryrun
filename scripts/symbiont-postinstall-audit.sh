@@ -258,7 +258,7 @@ fi
 ZRAM_BAD=()
 SWAPS_TXT=""
 [[ -r "${ROOT}/proc/swaps" ]] && SWAPS_TXT="$(cat "${ROOT}/proc/swaps")"
-for i in 0 1 2 3 4 5; do
+for i in 0 1 2 3; do
   ca="$(read_val "/sys/block/zram${i}/comp_algorithm" || true)"
   ra="$(read_val "/sys/block/zram${i}/recomp_algorithm" || true)"
   dsz="$(read_val "/sys/block/zram${i}/disksize" || true)"
@@ -275,7 +275,7 @@ for i in 0 1 2 3 4 5; do
   fi
 done
 if (( ${#ZRAM_BAD[@]} == 0 )); then
-  ok "In-kernel 2-tier ZRAM zram0..5 (lz4->zstd, writeback, 4x10G guest) OK"
+  ok "In-kernel 2-tier ZRAM zram0..3 (lz4->zstd, writeback, 2x10G guest) OK"
 else
   fail "ZRAM eltérés: ${ZRAM_BAD[*]}"
 fi

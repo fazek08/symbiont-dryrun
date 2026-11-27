@@ -1252,6 +1252,28 @@ jobs:
                   await daemon.forward_to_viewer("OPEN_HEAD 1 2560 1440 adobe-photoshop Photoshop")
                   await asyncio.sleep(0.05)
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
+                  # 5b. _vsock_ctrl_reader (5002 guest -> host) & _compute_zram_pressure (/proc/meminfo + arcstats)
+                  _crdr = asyncio.StreamReader()
+                  _crdr.feed_data(b"OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop\n")
+                  _crdr.feed_eof()
+                  await asyncio.wait_for(daemon._vsock_ctrl_reader(_crdr), timeout=2.0)
+                  await asyncio.sleep(0.05)
+                  assert any("OPEN_HEAD 1 1920 1080" in _vc for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította az OPEN_HEAD-et: {viewer_cmds}"
+                  import builtins as _bi7
+                  _zp_dir = tmp / "fake_proc"
+                  (_zp_dir / "proc/spl/kstat/zfs").mkdir(parents=True, exist_ok=True)
+                  _orig_open7, _orig_path7 = _bi7.open, mod.Path
+                  _bi7.open = lambda f, *a, **kw: _orig_open7(_zp_dir / "proc/meminfo", *a, **kw) if str(f) == "/proc/meminfo" else _orig_open7(f, *a, **kw)
+                  mod.Path = lambda arg: (_zp_dir / str(arg).lstrip("/")) if str(arg).startswith("/proc/spl/kstat/zfs") else _orig_path7(arg)
+                  try:
+                      (_zp_dir / "proc/meminfo").write_text("MemTotal:       131072000 kB\nMemAvailable:     524288 kB\n", encoding="utf-8")
+                      (_zp_dir / "proc/spl/kstat/zfs/arcstats").write_text("c_min 4 17179869184\nsize 4 17179869184\n", encoding="utf-8")
+                      assert daemon._compute_zram_pressure() is True, "_compute_zram_pressure() nem jelzett alacsony RAM mellett!"
+                      (_zp_dir / "proc/meminfo").write_text("MemTotal:       131072000 kB\nMemAvailable:   67108864 kB\n", encoding="utf-8")
+                      (_zp_dir / "proc/spl/kstat/zfs/arcstats").write_text("c_min 4 17179869184\nsize 4 34359738368\n", encoding="utf-8")
+                      assert daemon._compute_zram_pressure() is False, "_compute_zram_pressure() fals riasztást adott 64 GiB szabad RAM mellett!"
+                  finally:
+                      _bi7.open, mod.Path = _orig_open7, _orig_path7
 
                   # 6. 64 Hz scaler expansion (<1.5 GiB -> 2.0 GiB cushion) + 15s shrink hiszterézis (>2.5 GiB)
                   import socket as _sk, struct as _st
@@ -2084,6 +2106,7 @@ jobs:
               assert "symbiont-ups-shutdown.sh" in pathlib.Path("/etc/nut/upsmon.conf").read_text(encoding="utf-8")
               r_in2 = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
               assert r_in2.returncode == 0, f"install-host.sh 2. (idempotens) futas hiba:\n{r_in2.stdout}{r_in2.stderr}"
+              assert pathlib.Path("/etc/nut/upsmon.conf").read_text(encoding="utf-8").count("symbiont-ups-shutdown.sh") == 1
               _sc_log = (logs / "inst_systemctl.log").read_text(encoding="utf-8")
               assert "daemon-reload" in _sc_log, f"install-host.sh nem hívott daemon-reload-ot: {_sc_log}"
               for _req_u in ['symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service']:
@@ -2526,10 +2549,11 @@ jobs:
           byte[] rustFixture = System.IO.File.ReadAllBytes("_abi_fixture/input_packet_fixture.bin");
           if (rustFixture.Length != 64)
               throw new Exception($"Rust InputPacket fixture méret hibás: {rustFixture.Length} B");
+          InputPacket decoded;
           IntPtr ptr = Marshal.AllocHGlobal(64);
           try {
               Marshal.Copy(rustFixture, 0, ptr, 64);
-              var decoded = Marshal.PtrToStructure<InputPacket>(ptr);
+              decoded = Marshal.PtrToStructure<InputPacket>(ptr);
               if (decoded.EventType != 16 || decoded.DisplayId != 3 || decoded.Flags != 0x05 ||
                   decoded.Code != 0x1234 || decoded.Value != -424242 ||
                   decoded.X != 1234.5 || decoded.Y != 678.25 || decoded.Pressure != 0.875 ||
@@ -2541,9 +2565,6 @@ jobs:
               Marshal.Copy(ptr, roundTrip, 0, 64);
               if (!rustFixture.SequenceEqual(roundTrip))
                   throw new Exception("InputPacket C# vissza-szerializáció eltér a Rust bájtsorozattól!");
-              var progDispT = typeof(InputPacket).Assembly.GetType("SymbiontGuestCore.Program")!;
-              var dispPktFn = progDispT.GetMethod("DispatchInputPacket", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-              dispPktFn.Invoke(null, new object?[] { decoded, null });
           } finally { Marshal.FreeHGlobal(ptr); }
 
 
@@ -2630,6 +2651,8 @@ jobs:
               var penBuf = (Array)progT.GetField("SinglePenBuf", sbf)!.GetValue(null)!;
               penDevF.SetValue(null, new IntPtr(1));
               try {
+                  var dispPktFn = progT.GetMethod("DispatchInputPacket", sbf)!;
+                  dispPktFn.Invoke(null, new object?[] { decoded, null });
                   progT.GetField("_penInRange", sbf)!.SetValue(null, true);
                   progT.GetField("_penTipDown", sbf)!.SetValue(null, true);
                   progT.GetField("_penBarrelDown", sbf)!.SetValue(null, true);
@@ -2685,7 +2708,7 @@ jobs:
           (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
           foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
-          foreach (var k in new[]{"SPAWN_HEAD","CLOSE_HEAD"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
+          if (!gSrc.Contains("case \"SPAWN_HEAD\":") || !gSrc.Contains("InputEventType.DisplayClose")) throw new Exception("Hiányzó SPAWN_HEAD vagy InputEventType.DisplayClose!");
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 
@@ -2805,4 +2828,7 @@ jobs:
             $etxt = Get-Content -Raw $errLog
             if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
           }
+          $bootInit = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-boot-init.ps1" -ErrorAction SilentlyContinue; Get-Item "C:\Windows\System32\symbiont-boot-init.ps1","C:\Symbiont\symbiont-boot-init.ps1" -ErrorAction SilentlyContinue) | Select-Object -First 1
+          if (-not $bootInit) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-boot-init.ps1 fájlt!" }
+          powershell.exe -NoProfile -Command "`$e=`$null; [System.Management.Automation.Language.Parser]::ParseFile('$($bootInit.FullName)',[ref]`$null,[ref]`$e)|Out-Null; if(`$e.Count -gt 0){`$e|ForEach-Object{Write-Error `$_};exit 1}"
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

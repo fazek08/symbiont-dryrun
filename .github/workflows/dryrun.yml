@@ -1299,7 +1299,8 @@ jobs:
                           assert daemon.guest_free_bytes == 888 * 1024**2 and daemon.mem_event.is_set()
                           print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria zöld!")
                           _proxyd = next((x for x in ("/usr/lib/systemd/systemd-socket-proxyd", "/lib/systemd/systemd-socket-proxyd") if os.path.exists(x)), None)
-                          if _proxyd:
+                          assert _proxyd, "Hiányzó systemd-socket-proxyd!"
+                          if True:
                               _vs_srv = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM)
                               _vs_srv.bind((_sk.VMADDR_CID_ANY, 18188)); _vs_srv.listen(4)
                               os.dup2(_vs_srv.fileno(), 3); os.set_inheritable(3, True)
@@ -1831,6 +1832,13 @@ jobs:
                       conn2, _ = srv.accept(); conn2.settimeout(2.0)
                       h2 = conn2.recv(256); assert struct.unpack_from("<4sHH", h2, 0) == (b"GHFR", 2, 1), "Viewer reconnect után nem küldött új GH_MSG_HELLO-t!"
                       conn2.close()
+                      import json as _j9
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _fs9:
+                          _fs9.settimeout(2.0); _fs9.connect(str(run_dir / "focus.sock")); _fs9.sendall(b"FOCUS_IN\n")
+                      for _ in range(40):
+                          if (run_dir / "status.json").is_file(): break
+                          time.sleep(0.05)
+                      assert (run_dir / "status.json").is_file() and _j9.loads((run_dir / "status.json").read_text(encoding="utf-8")).get("state") == "ACTIVE", "Élő daemon nem írta ki az ACTIVE status.json-t!"
                       print("OK Élő Wayland viewer GHFR v2 + multi-head + reconnect teszt zöld!")
                   finally:
                       viewer.send_signal(signal.SIGTERM); viewer.wait(timeout=3)
@@ -2483,7 +2491,7 @@ jobs:
                           for pr in mg_procs:
                               if pr.poll() is None: pr.kill(); pr.wait()
                   else:
-                      print(f"Info: QEMU micro-guest kihagyva (vmlinuz={_vmlinuz.is_file()}, virtiofs_mod={_mod_ok})")
+                      raise AssertionError(f"QEMU micro-guest nem indítható (vmlinuz={_vmlinuz.is_file()}, virtiofs_mod={_mod_ok})")
               finally:
                   for pr in procs:
                       if pr.poll() is None: pr.kill(); pr.wait()
@@ -2606,22 +2614,6 @@ jobs:
           if (port != 5003 || cid != 2)
               throw new Exception($"VSockEndPoint szerializáció hibás: cid={cid}, port={port}");
 
-          var heads = new SortedDictionary<int, (int W, int H)>
-          {
-              [1] = (2563 & ~3, 1441 & ~3),
-              [2] = (1920 & ~3, 1080 & ~3),
-              [3] = (1280 & ~3, 800 & ~3),
-          };
-          int cursorX = 0;
-          var originX = new Dictionary<int, int>();
-          foreach (var kv in heads)
-          {
-              originX[kv.Key] = cursorX;
-              cursorX += kv.Value.W;
-          }
-          if (originX[1] != 0 || originX[2] != 2560 || originX[3] != 4480 || cursorX != 5760)
-              throw new Exception($"Multi-head reflow hibás: {string.Join(", ", originX.Select(k => $"{k.Key}->{k.Value}"))}");
-
           // Valódi SymbiontGuestCore.Program.RecalculateVirtualLayout() teszt Reflectionnel
           var progT = typeof(InputPacket).Assembly.GetType("SymbiontGuestCore.Program")!;
           var headT = progT.GetNestedType("HeadSession", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!;
@@ -2651,8 +2643,20 @@ jobs:
               var penBuf = (Array)progT.GetField("SinglePenBuf", sbf)!.GetValue(null)!;
               penDevF.SetValue(null, new IntPtr(1));
               try {
+                  progT.GetField("_penPressure", sbf)!.SetValue(null, 0u);
+                  progT.GetField("_penTiltX", sbf)!.SetValue(null, 0);
+                  progT.GetField("_penTiltY", sbf)!.SetValue(null, 0);
+                  penBuf.SetValue(Activator.CreateInstance(penBuf.GetType().GetElementType()!), 0);
                   var dispPktFn = progT.GetMethod("DispatchInputPacket", sbf)!;
                   dispPktFn.Invoke(null, new object?[] { decoded, null });
+                  uint dp = (uint)progT.GetField("_penPressure", sbf)!.GetValue(null)!;
+                  int dtx = (int)progT.GetField("_penTiltX", sbf)!.GetValue(null)!;
+                  int dty = (int)progT.GetField("_penTiltY", sbf)!.GetValue(null)!;
+                  if (dp < 895u || dp > 897u || dtx < -16 || dtx > -15 || dty < 22 || dty > 23)
+                      throw new Exception($"DispatchInputPacket Rust->C# pen state hibás: p={dp}, tx={dtx}, ty={dty}");
+                  var dpti = penBuf.GetValue(0)!;
+                  if ((uint)dpti.GetType().GetField("type")!.GetValue(dpti)! != 3u)
+                      throw new Exception("DispatchInputPacket nem töltötte a SinglePenBuf[0] PT_PEN keretet!");
                   progT.GetField("_penInRange", sbf)!.SetValue(null, true);
                   progT.GetField("_penTipDown", sbf)!.SetValue(null, true);
                   progT.GetField("_penBarrelDown", sbf)!.SetValue(null, true);
@@ -2679,13 +2683,6 @@ jobs:
               activeHeads.Remove(2u); recalcFn.Invoke(null, null);
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }
-
-          int penNormX = 16384, penNormY = 32767;
-          int headId = 2;
-          int mappedX = originX[headId] + (int)Math.Round((penNormX / 32767.0) * (heads[headId].W - 1));
-          int mappedY = (int)Math.Round((penNormY / 32767.0) * (heads[headId].H - 1));
-          if (mappedX < 3519 || mappedX > 3521 || mappedY != 1079)
-              throw new Exception($"PT_PEN skálázás hibás: ({mappedX}, {mappedY})");
 
           var asmTypes = typeof(InputPacket).Assembly.GetTypes();
           if (asmTypes.Length < 3)
@@ -2831,4 +2828,7 @@ jobs:
           $bootInit = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-boot-init.ps1" -ErrorAction SilentlyContinue; Get-Item "C:\Windows\System32\symbiont-boot-init.ps1","C:\Symbiont\symbiont-boot-init.ps1" -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $bootInit) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-boot-init.ps1 fájlt!" }
           powershell.exe -NoProfile -Command "`$e=`$null; [System.Management.Automation.Language.Parser]::ParseFile('$($bootInit.FullName)',[ref]`$null,[ref]`$e)|Out-Null; if(`$e.Count -gt 0){`$e|ForEach-Object{Write-Error `$_};exit 1}"
+          if ($ctxt -notmatch "Register-ScheduledTask.*SymbiontVirtioFsMount") { throw "SymbiontVirtioFsMount scheduled task regisztráció hiányzik!" }
+          $biTxt = Get-Content -Raw $bootInit.FullName
+          if ([string]::IsNullOrWhiteSpace($biTxt) -or $biTxt.Length -lt 100) { throw "symbiont-boot-init.ps1 üres vagy csonka!" }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

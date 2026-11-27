@@ -50,6 +50,7 @@ jobs:
           echo "=== 1A. Bash / Python scripts syntax + ShellCheck ==="
           shopt -s nullglob
           for sh in scripts/*.sh; do
+            test -x "$sh" || { echo "::error::$sh nem futtatható (+x hiányzik)!"; exit 1; }
             if head -n1 "$sh" | grep -q python; then
               echo "  Checking $sh (Python)"
               python3 -m py_compile "$sh"
@@ -62,6 +63,8 @@ jobs:
 
           echo "=== 1B. Python syntax ==="
           python3 -m py_compile daemon/symbiont-host-daemon.py scripts/qemu-launch.py
+          test -x daemon/symbiont-host-daemon.py && test -x scripts/qemu-launch.py
+          python3 -c 'import pathlib; bad=[str(p) for pat in ("scripts/*","daemon/*","configs/*","viewer/src/*",".github/workflows/*") for p in pathlib.Path(".").glob(pat) if p.is_file() and b"\r\n" in p.read_bytes()]; assert not bad, f"CRLF hiba: {bad}"; print("OK Linux fajlok +x es CRLF-mentesek")'
 
           echo "=== 1C. Rust Clippy (-D warnings) ==="
           cargo clippy --manifest-path viewer/Cargo.toml --all-targets -- -D warnings -A clippy::type_complexity -A clippy::manual_is_multiple_of -A clippy::collapsible_match
@@ -702,12 +705,14 @@ jobs:
                   print("OK guesthouse-import.sh flag-kinyerő -> gpupv-flags.json -> qemu-launch.py zöld!")
 
 
-          if pathlib.Path("scripts/symbiont-preflight.sh").is_file():
-              pf = subprocess.run(["bash", "scripts/symbiont-preflight.sh"], capture_output=True, text=True)
-              comb = (pf.stdout + pf.stderr).lower()
-              for bad in ("unbound variable", "syntax error", "unexpected eof"):
-                  assert bad not in comb, f"symbiont-preflight.sh hiba ({bad}): {pf.stdout}{pf.stderr}"
-              print("OK symbiont-preflight.sh read-only smoke test zöld!")
+          assert pathlib.Path("scripts/symbiont-preflight.sh").is_file(), "Hiányzó scripts/symbiont-preflight.sh!"
+          pf = subprocess.run(["bash", "scripts/symbiont-preflight.sh"], capture_output=True, text=True)
+          comb = (pf.stdout + pf.stderr).lower()
+          for bad in ("unbound variable", "syntax error", "unexpected eof"):
+              assert bad not in comb, f"symbiont-preflight.sh hiba ({bad}): {pf.stdout}{pf.stderr}"
+          assert pf.returncode != 0, f"symbiont-preflight.sh nem jelzett hibát csupasz runneren (rc=0)!\n{pf.stdout}{pf.stderr}"
+          assert any(k in comb for k in ("fail", "hiba", "hiányz", "error", "nem ", "kritikus", "✗", "[!]")), f"symbiont-preflight.sh FAIL kimenete üres:\n{pf.stdout}{pf.stderr}"
+          print(f"OK symbiont-preflight.sh FAIL-ág teszt zöld (rc={pf.returncode})!")
 
           if pathlib.Path("scripts/symbiont-update.sh").is_file():
               upd = pathlib.Path("scripts/symbiont-update.sh").read_text(encoding="utf-8")
@@ -2106,6 +2111,52 @@ jobs:
               mp2 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
               assert "scrub pool" in mp2 and "trim nitro" not in mp2 and "scrub nitro" not in mp2, mp2
               print("OK [RT-10] scripts/symbiont-zfs-maint.sh runtime teszt (rotáció + trim + eltolt scrub) zöld!")
+              # --- 9. [RT-11] symbiont-postinstall-audit.sh runtime test (PASS + FAIL) ---
+              aroot, abin, arun = tdir / "aroot", tdir / "abin", tdir / "arun"
+              for d in (aroot / "proc", aroot / "etc", aroot / "sys/kernel/mm/ksm", aroot / "sys/module/kvm_intel/parameters", aroot / "sys/module/kvm/parameters", aroot / "sys/module/nvidia", aroot / "sys/devices/system/cpu/cpu0/cpuidle/state3", aroot / "proc/irq/40", aroot / "proc/irq/41", aroot / "sys/block/sda/queue", arun / "run", abin):
+                  d.mkdir(parents=True, exist_ok=True)
+              (aroot / "proc/cmdline").write_text("split_lock_detect=off intel_iommu=on iommu=pt tsc=reliable clocksource=tsc pcie_aspm=off transparent_hugepage=madvise zswap.enabled=0 msr.allow_writes=on nvidia_drm.modeset=1\n", encoding="utf-8")
+              (aroot / "sys/kernel/mm/ksm/run").write_text("0\n", encoding="utf-8")
+              (aroot / "sys/module/kvm_intel/parameters/nested").write_text("N\n", encoding="utf-8")
+              (aroot / "sys/module/kvm_intel/parameters/ple_gap").write_text("0\n", encoding="utf-8")
+              (aroot / "sys/module/kvm_intel/parameters/enable_apicv").write_text("Y\n", encoding="utf-8")
+              (aroot / "sys/module/kvm/parameters/ignore_msrs").write_text("Y\n", encoding="utf-8")
+              (aroot / "etc/pacman.conf").write_text("[options]\nIgnorePkg = linux-cachyos-zfs nvidia-utils\n", encoding="utf-8")
+              (aroot / "sys/module/nvidia/version").write_text("615.88\n", encoding="utf-8")
+              (aroot / "sys/devices/system/cpu/cpu0/cpuidle/state3/disable").write_text("1\n", encoding="utf-8")
+              (aroot / "proc/interrupts").write_text(" 40: 100 nvme0q1\n 41: 100 mpt3sas0-msix0\n", encoding="utf-8")
+              (aroot / "proc/irq/40/smp_affinity_list").write_text("30\n", encoding="utf-8")
+              (aroot / "proc/irq/41/smp_affinity_list").write_text("31\n", encoding="utf-8")
+              (aroot / "sys/block/sda/queue/scheduler").write_text("[none] mq-deadline\n", encoding="utf-8")
+              (aroot / "proc/swaps").write_text("Filename\n/dev/zram0 partition\n/dev/zram1 partition\n", encoding="utf-8")
+              for i in range(6):
+                  zb = aroot / f"sys/block/zram{i}"
+                  (zb / "queue").mkdir(parents=True, exist_ok=True)
+                  (zb / "comp_algorithm").write_text("[lz4] zstd\n", encoding="utf-8")
+                  (zb / "recomp_algorithm").write_text("algo=zstd priority=1\n", encoding="utf-8")
+                  (zb / "disksize").write_text("17179869184\n" if i <= 1 else "10737418240\n", encoding="utf-8")
+                  (zb / "backing_dev").write_text(f"/dev/nvme{i}n1p4\n" if i <= 1 else "none\n", encoding="utf-8")
+                  (zb / "queue/read_ahead_kb").write_text("0\n", encoding="utf-8")
+              mk_shim(abin, "uname", 'echo "${FAKE_KREL:-6.12.0-cachyos-zfs}"')
+              mk_shim(abin, "rdmsr", 'if [[ "$*" == *"0x620"* ]]; then echo "${FAKE_0620:-1e1e}"; elif [[ "$*" == *"-p 14"* || "$*" == *"-p 15"* || "$*" == *"-p 30"* || "$*" == *"-p 31"* ]]; then echo "${FAKE_IO_1A4:-2}"; else echo 0; fi')
+              mk_shim(abin, "lspci", 'echo "DevCtl: MaxReadReq 1024 bytes"')
+              mk_shim(abin, "zpool", 'if [[ "$1" == "status" ]]; then echo "${FAKE_ZPOOL:-all pools are healthy}"; elif [[ "$*" == *"-v"* ]]; then echo special; elif [[ "$*" == *"nitro"* ]]; then echo "${FAKE_NCAP:-40}%"; else echo 50%; fi')
+              mk_shim(abin, "zfs", 'case "$*" in *"sync "*) echo disabled;; *"logbias "*) echo throughput;; *"casesensitivity "*) echo insensitive;; *"normalization "*) echo formD;; *"primarycache "*) echo metadata;; esac')
+              mk_shim(abin, "lsblk", 'echo "/dev/sda 1 900185481216"')
+              mk_shim(abin, "sdparm", 'case "$*" in *WCE*) echo "WCE 1";; *RCD*) echo "RCD 0";; esac')
+              mk_shim(abin, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then echo "${FAKE_CPUS:-8-13,24-29}"; fi')
+              mk_shim(abin, "pgrep", 'if [[ "$*" == *"virtiofsd"* ]]; then echo "${FAKE_VFS:-6}"; else exit 0; fi')
+              mk_shim(abin, "upsc", 'if [[ "$1" == "-l" ]]; then echo mge600; else echo "${FAKE_UPS:-OL}"; fi')
+              aenv = os.environ.copy(); aenv["PATH"] = f"{abin}:{aenv['PATH']}"; aenv["SYMBIONT_AUDIT_ROOT"] = str(aroot); aenv["SYMBIONT_RUN_DIR"] = str(arun)
+              r_aok = subprocess.run(["bash", "scripts/symbiont-postinstall-audit.sh"], env=aenv, capture_output=True, text=True)
+              assert r_aok.returncode == 0, r_aok.stdout + r_aok.stderr
+              (aroot / "sys/module/nvidia/version").write_text("580.10\n", encoding="utf-8")
+              afail = aenv.copy(); afail.update({"FAKE_0620": "0c0c", "FAKE_IO_1A4": "0", "FAKE_ZPOOL": "DEGRADED", "FAKE_UPS": "OB LB", "FAKE_VFS": "4"})
+              r_afail = subprocess.run(["bash", "scripts/symbiont-postinstall-audit.sh"], env=afail, capture_output=True, text=True)
+              assert r_afail.returncode == 1, r_afail.stdout + r_afail.stderr
+              for needle in ("580.10", "MSR 0x620", "MSR 0x1a4", "DEGRADED", "OB LB", "4/6"):
+                  assert needle in r_afail.stderr, f"postinstall-audit FAIL hiányzó üzenet: {needle}\n{r_afail.stderr}"
+              print("OK [RT-11] scripts/symbiont-postinstall-audit.sh runtime teszt (PASS + FAIL) zöld!")
           finally:
               subprocess.run(["sudo", "rm", "-rf", str(tdir)], check=False)
           PY

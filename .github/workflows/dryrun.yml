@@ -31,7 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
             zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
             qemu-system-x86 ovmf virtiofsd \
-            weston desktop-file-utils shared-mime-info duperemove
+            weston desktop-file-utils shared-mime-info duperemove busybox-static cpio
           rustup component add clippy
           command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
@@ -1276,6 +1276,27 @@ jobs:
                           await asyncio.sleep(0.1)
                           assert daemon.guest_free_bytes == 888 * 1024**2 and daemon.mem_event.is_set()
                           print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria zöld!")
+                          _proxyd = next((x for x in ("/usr/lib/systemd/systemd-socket-proxyd", "/lib/systemd/systemd-socket-proxyd") if os.path.exists(x)), None)
+                          if _proxyd:
+                              _vs_srv = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM)
+                              _vs_srv.bind((_sk.VMADDR_CID_ANY, 18188)); _vs_srv.listen(4)
+                              os.dup2(_vs_srv.fileno(), 3); os.set_inheritable(3, True)
+                              _px_p = subprocess.Popen([_proxyd, f"127.0.0.1:{port}"], pass_fds=(3,), env={**os.environ, "LISTEN_FDS": "1", "LISTEN_PID": "0"}, preexec_fn=lambda: os.environ.__setitem__("LISTEN_PID", str(os.getpid())))
+                              try:
+                                  await asyncio.sleep(0.15)
+                                  _vc = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _vc.settimeout(2.0)
+                                  _vc.connect((1, 18188))
+                                  _vc.sendall(b"GET /queue HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                                  _resp = _vc.recv(4096); _vc.close()
+                                  assert b"200 OK" in _resp and b"queue_running" in _resp, f"AF_VSOCK ComfyUI proxy hiba: {_resp!r}"
+                                  print("OK [7C] Élő AF_VSOCK (18188) -> systemd-socket-proxyd -> ComfyUI /queue zöld!")
+                              finally:
+                                  _px_p.terminate()
+                                  try: _px_p.wait(timeout=2)
+                                  except subprocess.TimeoutExpired: _px_p.kill(); _px_p.wait()
+                                  _vs_srv.close()
+                                  try: os.close(3)
+                                  except OSError: pass
                       except OSError as _ve:
                           print(f"Info [7C] vsock_loopback nem elérhető a runner kernelben ({_ve}), direkt StreamReader teszt PASS.")
                       finally:
@@ -2337,6 +2358,104 @@ jobs:
                       ql.qmp_exec(s, buf, {"execute": "quit"})
                   qp.wait(timeout=5)
                   print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")
+
+                  # 4. Valódi Linux micro-guest boot QEMU TCG-ben mind a 6 virtiofsd csatolásával (read + write + UID/GID)
+                  _krel = os.uname().release
+                  _vmlinuz = pathlib.Path(f"/boot/vmlinuz-{_krel}")
+                  _mod_ok = False
+                  if _vmlinuz.is_file():
+                      _bi_path = pathlib.Path(f"/lib/modules/{_krel}/modules.builtin")
+                      _bi_txt = _bi_path.read_text(encoding="utf-8", errors="ignore") if _bi_path.is_file() else ""
+                      _dep = subprocess.run(["modprobe", "--show-depends", "-S", _krel, "virtiofs"], capture_output=True, text=True)
+                      _mod_ok = ("virtiofs" in _bi_txt) or (_dep.returncode == 0)
+                  if _vmlinuz.is_file() and _mod_ok and shutil.which("busybox"):
+                      mg_dir = tdir / "microguest"; mg_dir.mkdir()
+                      kcopy = mg_dir / "vmlinuz"
+                      subprocess.run(["sudo", "cp", str(_vmlinuz), str(kcopy)], check=True)
+                      subprocess.run(["sudo", "chmod", "0644", str(kcopy)], check=True)
+                      iroo = mg_dir / "initroot"
+                      for _d in ("bin", "sbin", "proc", "sys", "dev", "mnt", "mods"):
+                          (iroo / _d).mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(shutil.which("busybox"), iroo / "bin/busybox")
+                      (iroo / "bin/busybox").chmod(0o755)
+                      _insmod_lines = []
+                      for _mname in ("virtio_pci", "fuse", "virtiofs"):
+                          _dr = subprocess.run(["modprobe", "--show-depends", "-S", _krel, _mname], capture_output=True, text=True)
+                          for _ln in _dr.stdout.splitlines():
+                              if _ln.startswith("insmod "):
+                                  _mp = pathlib.Path(_ln.split()[1])
+                                  _dst_ko = iroo / "mods" / (_mp.stem if _mp.suffix in (".zst", ".gz", ".xz") else _mp.name)
+                                  if not _dst_ko.exists():
+                                      if _mp.suffix == ".zst":
+                                          with open(_dst_ko, "wb") as _ko_f: subprocess.run(["zstd", "-dc", str(_mp)], stdout=_ko_f, check=True)
+                                      elif _mp.suffix == ".gz":
+                                          with open(_dst_ko, "wb") as _ko_f: subprocess.run(["gzip", "-dc", str(_mp)], stdout=_ko_f, check=True)
+                                      elif _mp.suffix == ".xz":
+                                          with open(_dst_ko, "wb") as _ko_f: subprocess.run(["xz", "-dc", str(_mp)], stdout=_ko_f, check=True)
+                                      else:
+                                          shutil.copy2(_mp, _dst_ko)
+                                  _cmd_ins = f"/bin/busybox insmod /mods/{_dst_ko.name} 2>/dev/null || true"
+                                  if _cmd_ins not in _insmod_lines:
+                                      _insmod_lines.append(_cmd_ins)
+                      _tags = [x[2] for x in _real_mounts]
+                      _init_sh = [
+                          "#!/bin/busybox sh",
+                          "set -e",
+                          "/bin/busybox mount -t proc proc /proc",
+                          "/bin/busybox mount -t sysfs sysfs /sys",
+                          "/bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null || true",
+                          *_insmod_lines,
+                          "for t in " + " ".join(_tags) + "; do",
+                          "  /bin/busybox mkdir -p /mnt/$t",
+                          "  /bin/busybox mount -t virtiofs $t /mnt/$t",
+                          "  VAL=$(/bin/busybox cat /mnt/$t/host_probe.txt)",
+                          '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
+                          '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',
+                          "done",
+                          "echo SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK",
+                          "/bin/busybox poweroff -f",
+                      ]
+                      _init_f = iroo / "init"
+                      _init_f.write_text("\n".join(_init_sh) + "\n", encoding="utf-8")
+                      _init_f.chmod(0o755)
+                      initrd_gz = mg_dir / "initrd.cpio.gz"
+                      _cpio = subprocess.run("find . | cpio -H newc -o --quiet | gzip -1", shell=True, cwd=str(iroo), capture_output=True, check=True)
+                      initrd_gz.write_bytes(_cpio.stdout)
+                      mg_procs, mg_vfs_args = [], []
+                      try:
+                          for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
+                              sdir = mg_dir / f"share-{fs_tag}"; sdir.mkdir()
+                              (sdir / "host_probe.txt").write_text(f"HOST_{fs_tag}\n", encoding="utf-8")
+                              sock = mg_dir / f"virtiofs-{sock_tag}.sock"
+                              ql.RUN_DIR = mg_dir
+                              pv = ql.spawn_virtiofsd(0, sock_tag, str(sdir), ex, threads=2)
+                              mg_procs.append(pv)
+                              for _ in range(40):
+                                  if sock.exists(): break
+                                  time.sleep(0.05)
+                              assert sock.exists() and pv.poll() is None, f"micro-guest virtiofsd fail: {fs_tag}"
+                              mg_vfs_args.extend(["-chardev", f"socket,id=mg-{sock_tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=mg-{sock_tag},tag={fs_tag},queue-size=1024"])
+                          mg_cmd = [
+                              "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-smp", "2",
+                              "-m", "512M", "-object", "memory-backend-memfd,id=mgmem,size=512M,share=on", "-numa", "node,memdev=mgmem",
+                              "-kernel", str(kcopy), "-initrd", str(initrd_gz),
+                              "-append", "console=ttyS0 panic=1 quiet rdinit=/init",
+                              "-serial", "stdio", "-display", "none", "-no-reboot", *mg_vfs_args,
+                          ]
+                          mg_res = subprocess.run(mg_cmd, capture_output=True, text=True, timeout=60)
+                          assert "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK" in mg_res.stdout, f"Micro-guest 6x virtiofsd boot hiba (rc={mg_res.returncode}):\n{mg_res.stdout[-2000:]}\n{mg_res.stderr[-1000:]}"
+                          for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
+                              gw = mg_dir / f"share-{fs_tag}" / "guest_write.txt"
+                              assert gw.is_file() and gw.read_text(encoding="utf-8").strip() == f"GUEST_{fs_tag}", f"Micro-guest írás hiányzik: {fs_tag}"
+                              st_gw = gw.stat()
+                              assert st_gw.st_uid == os.getuid() and st_gw.st_gid == os.getgid(), f"UID/GID mapping eltérés ({fs_tag}): {st_gw.st_uid}:{st_gw.st_gid}"
+                          print("OK Valódi Linux micro-guest boot QEMU TCG-ben (6x virtiofsd mount + R/W + UID/GID mapping) zöld!")
+                      finally:
+                          ql.RUN_DIR = tdir
+                          for pr in mg_procs:
+                              if pr.poll() is None: pr.kill(); pr.wait()
+                  else:
+                      print(f"Info: QEMU micro-guest kihagyva (vmlinuz={_vmlinuz.is_file()}, virtiofs_mod={_mod_ok})")
               finally:
                   for pr in procs:
                       if pr.poll() is None: pr.kill(); pr.wait()

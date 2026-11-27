@@ -2792,7 +2792,7 @@ jobs:
           function Set-ItemProperty { param(`$Path, `$Name, `$Value, `$PropertyType, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
           function New-ItemProperty { param(`$Path, `$Name, `$Value, `$PropertyType, `$Type, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
           function New-Item { param(`$Path, `$ItemType, [switch]`$Force, [Parameter(ValueFromRemainingArguments=`$true)]`$Rest) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType `$(if(`$ItemType){`$ItemType}else{"Directory"}) -Force:`$Force -ErrorAction SilentlyContinue } }
-          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Register-ScheduledTask","Unregister-ScheduledTask","Set-ScheduledTask","Get-Disk","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
+          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Get-Disk","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
           `$Error.Clear(); & "$sbPs1"
@@ -2833,7 +2833,10 @@ jobs:
           $bootInit = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-boot-init.ps1" -ErrorAction SilentlyContinue; Get-Item "C:\Windows\System32\symbiont-boot-init.ps1","C:\Symbiont\symbiont-boot-init.ps1" -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $bootInit) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-boot-init.ps1 fájlt!" }
           powershell.exe -NoProfile -Command "`$e=`$null; [System.Management.Automation.Language.Parser]::ParseFile('$($bootInit.FullName)',[ref]`$null,[ref]`$e)|Out-Null; if(`$e.Count -gt 0){`$e|ForEach-Object{Write-Error `$_};exit 1}"
-          if ($ctxt -notmatch "Register-ScheduledTask.*SymbiontVirtioFsMount") { throw "SymbiontVirtioFsMount scheduled task regisztráció hiányzik!" }
+          $task = Get-ScheduledTask -TaskName "SymbiontVirtioFsMount" -ErrorAction Stop
+          if ($task.Principal.UserId -ne "SYSTEM" -or $task.Principal.RunLevel -ne "Highest") { throw "SymbiontVirtioFsMount Principal hibás: $($task.Principal.UserId)/$($task.Principal.RunLevel)" }
+          if ($task.Actions[0].Execute -ne "cmd.exe" -or $task.Actions[0].Arguments -notmatch "symbiont-mount-virtiofs\.cmd") { throw "SymbiontVirtioFsMount Action hibás: $($task.Actions[0].Execute) $($task.Actions[0].Arguments)" }
+          Unregister-ScheduledTask -TaskName "SymbiontVirtioFsMount" -Confirm:$false
           $biTxt = Get-Content -Raw $bootInit.FullName
           if ([string]::IsNullOrWhiteSpace($biTxt) -or $biTxt.Length -lt 100) { throw "symbiont-boot-init.ps1 üres vagy csonka!" }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

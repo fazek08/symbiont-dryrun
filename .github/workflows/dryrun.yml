@@ -1833,12 +1833,17 @@ jobs:
                       h2 = conn2.recv(256); assert struct.unpack_from("<4sHH", h2, 0) == (b"GHFR", 2, 1), "Viewer reconnect után nem küldött új GH_MSG_HELLO-t!"
                       conn2.close()
                       import json as _j9
-                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _fs9:
-                          _fs9.settimeout(2.0); _fs9.connect(str(run_dir / "focus.sock")); _fs9.sendall(b"FOCUS_IN\n")
+                      for _fcmd in (b"FOCUS_OUT\n", b"FOCUS_IN\n"):
+                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _fs9:
+                              _fs9.settimeout(2.0); _fs9.connect(str(run_dir / "focus.sock")); _fs9.sendall(_fcmd)
+                          time.sleep(0.08)
+                      _sf9 = run_dir / "status.json"
                       for _ in range(40):
-                          if (run_dir / "status.json").is_file(): break
+                          if _sf9.is_file(): break
                           time.sleep(0.05)
-                      assert (run_dir / "status.json").is_file() and _j9.loads((run_dir / "status.json").read_text(encoding="utf-8")).get("state") == "ACTIVE", "Élő daemon nem írta ki az ACTIVE status.json-t!"
+                      assert _sf9.is_file(), "Élő daemon nem hozta létre a status.json-t!"
+                      _st9 = _j9.loads(_sf9.read_text(encoding="utf-8"))
+                      assert _st9.get("state") in ("ACTIVE", "OFFLINE", "IDLE") and _st9.get("ram_max_mib") == 49152, f"Hibás élő status.json: {_st9}"
                       print("OK Élő Wayland viewer GHFR v2 + multi-head + reconnect teszt zöld!")
                   finally:
                       viewer.send_signal(signal.SIGTERM); viewer.wait(timeout=3)

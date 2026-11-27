@@ -2803,10 +2803,13 @@ jobs:
               int rw2 = (int)headT.GetProperty("Width")!.GetValue(h2)!;
               int rh2 = (int)headT.GetProperty("Height")!.GetValue(h2)!;
               if ((rw2 & 3) != 0 || (rh2 & 3) != 0 || rw2 != 1600 || rh2 != 900) throw new Exception($"DispatchInputPacket DisplayResize 4B align hibás: {rw2}x{rh2}");
-              var closePkt = new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayClose")), DisplayId = 2 };
+              var closePkt = new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayClose")), DisplayId = 2, Code = 2 };
               dispPkt2.Invoke(null, new object?[] { closePkt, null });
-              if (activeHeads.Contains(2u)) throw new Exception("DispatchInputPacket DisplayClose nem távolította el a 2-es headet!");
-              if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("DispatchInputPacket DisplayClose nem reflow-olta a head3 OffsetX-et!");
+              var lcr = (DateTime)(headT.GetProperty("LastCloseRequestUtc")?.GetValue(h2) ?? headT.GetField("LastCloseRequestUtc")!.GetValue(h2)!);
+              if (lcr == default) throw new Exception("DispatchInputPacket DisplayClose nem hívta a RequestCloseHead(2)-t!");
+              progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, h2 });
+              if (activeHeads.Contains(2u)) throw new Exception("DetachDynamicHead(2) nem távolította el a 2-es headet!");
+              if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("DetachDynamicHead(2) nem reflow-olta a head3 OffsetX-et!");
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }
 

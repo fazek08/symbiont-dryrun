@@ -1224,6 +1224,22 @@ jobs:
                   assert comfy_state["free_calls"] == 1, f"Elvárt 1 /free hívás, kapott: {comfy_state['free_calls']}"
                   assert comfy_state["last_body"] == {"unload_models": True, "free_memory": True}
 
+                  # 3b. ComfyUI unreachable (connection refused) must not block FOCUS_IN / C6 / slice pinning
+                  import socket as _sk3
+                  with _sk3.socket(_sk3.AF_INET, _sk3.SOCK_STREAM) as _ts:
+                      _ts.bind(("127.0.0.1", 0)); _closed_port = _ts.getsockname()[1]
+                  _orig_comfy = mod.COMFY_API_URL
+                  mod.COMFY_API_URL = f"http://127.0.0.1:{_closed_port}"
+                  try:
+                      await daemon.on_focus_out()
+                      await asyncio.sleep(0.35)
+                      c6_calls.clear(); cpu_calls.clear()
+                      await daemon.on_focus_in()
+                      await asyncio.sleep(0.15)
+                      assert daemon.focused is True and c6_calls and c6_calls[-1] is True and cpu_calls and "8-13" in cpu_calls[-1], "ComfyUI hiba blokkolta a FOCUS_IN láncot!"
+                  finally:
+                      mod.COMFY_API_URL = _orig_comfy
+
                   # 4. S3 sleep -> FOCUS_IN system_wakeup + status.json
                   await daemon.on_focus_out()
                   daemon.stage3_done = True
@@ -1352,6 +1368,15 @@ jobs:
                   daemon.mem_event.set()
                   await asyncio.sleep(0.15)
                   assert daemon.target_ram_bytes < expanded, "15s hiszterézis után sem zsugorította a balloont!"
+                  _orig_zp_fn = daemon._compute_zram_pressure
+                  daemon._compute_zram_pressure = lambda: True
+                  try:
+                      daemon.guest_free_bytes = 512 * 1024**2
+                      daemon.mem_event.set()
+                      await asyncio.sleep(0.15)
+                      assert not scaler_task.done() and mod.BASE_RAM_BYTES <= daemon.target_ram_bytes <= mod.MAX_RAM_BYTES, "scaler_loop() hiba ZRAM pressure alatt!"
+                  finally:
+                      daemon._compute_zram_pressure = _orig_zp_fn
 
                   scaler_task.cancel()
                   try:
@@ -1705,6 +1730,29 @@ jobs:
                           assert (_sb / "disksize").read_text(encoding="utf-8") == "10737418240"
                           assert (_zdir / f"dummy_zram{_idx}.bin").read_bytes() == _pay, f"ensure_zram_disks() nem állította vissza: zram{_idx}"
                           assert not (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").exists(), "ensure_zram_disks() nem törölte a mentést!"
+                      # Mid-S4 partial snapshot recovery (only first zram snapshot present + stale .tmp)
+                      _zkeys = sorted(ql.ZRAM_LABELS.keys())
+                      ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
+                      (ql.ZRAM_SNAP_DIR / f"zram{_zkeys[0]}.img.zst").write_bytes(b"PARTIAL_ORPHAN")
+                      (ql.ZRAM_SNAP_DIR / f"zram{_zkeys[-1]}.img.zst.tmp").write_bytes(b"HALF_WRITTEN")
+                      for _idx in _zkeys:
+                          (_zdir / f"dummy_zram{_idx}.bin").write_bytes(b"\x00" * 16)
+                          (_zdir / f"sys/block/zram{_idx}/disksize").write_text("0", encoding="utf-8")
+                      _mkfs_calls = []
+                      _orig_ql_run = ql.subprocess.run
+                      def _mock_ql_run(cmd, *a, **kw):
+                          if isinstance(cmd, (list, tuple)) and cmd and "mkfs.ntfs" in str(cmd[0]):
+                              _mkfs_calls.append(list(cmd))
+                              return subprocess.CompletedProcess(cmd, 0, "", "")
+                          return _orig_ql_run(cmd, *a, **kw)
+                      ql.subprocess.run = _mock_ql_run
+                      try:
+                          ql.ensure_zram_disks()
+                      finally:
+                          ql.subprocess.run = _orig_ql_run
+                      assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Részleges S4 snapshot nem törlődött!"
+                      assert (_zdir / f"dummy_zram{_zkeys[-1]}.bin").read_bytes() == b"\x00" * 16, "Hiányzó S4 snapshotnál nem történhet restore!"
+                      assert len(_mkfs_calls) >= 1, f"Részleges S4 fallback nem hívott mkfs.ntfs-t: {_mkfs_calls}"
                   finally:
                       _bi.open, ql.ZRAM_SNAP_DIR, ql.Path, os.path.exists = _orig_open, _orig_dir, _orig_path, _orig_exists
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
@@ -2449,6 +2497,7 @@ jobs:
                           "for t in " + " ".join(_tags) + "; do",
                           "  /bin/busybox mkdir -p /mnt/$t",
                           "  /bin/busybox mount -t virtiofs $t /mnt/$t",
+                          '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; fi',
                           "  VAL=$(/bin/busybox cat /mnt/$t/host_probe.txt)",
                           '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
                           '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',
@@ -2462,10 +2511,18 @@ jobs:
                       initrd_gz = mg_dir / "initrd.cpio.gz"
                       _cpio = subprocess.run("find . | cpio -H newc -o --quiet | gzip -1", shell=True, cwd=str(iroo), capture_output=True, check=True)
                       initrd_gz.write_bytes(_cpio.stdout)
-                      mg_procs, mg_vfs_args = [], []
+                      mg_procs, mg_vfs_args, _mg_lo = [], [], None
                       try:
+                          _mg_zimg = mg_dir / "mgzfs.img"
+                          _mg_zimg.write_bytes(b""); os.truncate(_mg_zimg, 128 * 1024 * 1024)
+                          _mg_lo = subprocess.check_output(["sudo", "losetup", "--find", "--show", str(_mg_zimg)], text=True).strip()
+                          _mg_cp = mg_dir / "share-creative_projects"; _mg_cp.mkdir()
+                          subprocess.run(["sudo", "zpool", "create", "-f", "-o", "ashift=12", "-m", "none", "mgzfs", _mg_lo], check=True)
+                          subprocess.run(["sudo", "zfs", "create", "-o", "casesensitivity=insensitive", "-o", "normalization=formD", "-o", f"mountpoint={_mg_cp}", "mgzfs/cp"], check=True)
+                          subprocess.run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(_mg_cp)], check=True)
+                          (_mg_cp / "CaseCheck.PSD").write_text("HOST_CASE_OK\n", encoding="utf-8")
                           for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
-                              sdir = mg_dir / f"share-{fs_tag}"; sdir.mkdir()
+                              sdir = mg_dir / f"share-{fs_tag}"; sdir.mkdir(exist_ok=True)
                               (sdir / "host_probe.txt").write_text(f"HOST_{fs_tag}\n", encoding="utf-8")
                               sock = mg_dir / f"virtiofs-{sock_tag}.sock"
                               ql.RUN_DIR = mg_dir
@@ -2495,6 +2552,8 @@ jobs:
                           ql.RUN_DIR = tdir
                           for pr in mg_procs:
                               if pr.poll() is None: pr.kill(); pr.wait()
+                          subprocess.run(["sudo", "zpool", "destroy", "-f", "mgzfs"], check=False)
+                          if _mg_lo: subprocess.run(["sudo", "losetup", "-d", _mg_lo], check=False)
                   else:
                       raise AssertionError(f"QEMU micro-guest nem indítható (vmlinuz={_vmlinuz.is_file()}, virtiofs_mod={_mod_ok})")
               finally:
@@ -2685,6 +2744,15 @@ jobs:
                   if (rpx < 3519 || rpx > 3521 || rpy < 1079 || rpy > 1080)
                       throw new Exception($"Valódi InjectPenFrame PT_PEN koordináta hibás: ({rpx}, {rpy})");
               } finally { penDevF.SetValue(null, IntPtr.Zero); }
+              var evtEnumT = typeof(InputPacket).Assembly.GetTypes().First(t => t.IsEnum && t.Name == "InputEventType");
+              var dispPkt2 = progT.GetMethod("DispatchInputPacket", sbf)!;
+              var resizePkt = new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayResize")), DisplayId = 2, Code = 1603, Value = 901, X = 1603.0, Y = 901.0 };
+              dispPkt2.Invoke(null, new object?[] { resizePkt, null });
+              int rw2 = (int)headT.GetProperty("Width")!.GetValue(h2)!;
+              int rh2 = (int)headT.GetProperty("Height")!.GetValue(h2)!;
+              if ((rw2 & 3) != 0 || (rh2 & 3) != 0 || rw2 != 1600 || rh2 != 900) throw new Exception($"DispatchInputPacket DisplayResize 4B align hibás: {rw2}x{rh2}");
+              var closePkt = new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayClose")), DisplayId = 2 };
+              dispPkt2.Invoke(null, new object?[] { closePkt, null });
               activeHeads.Remove(2u); recalcFn.Invoke(null, null);
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }
@@ -2793,7 +2861,8 @@ jobs:
           function New-ItemProperty { [CmdletBinding()] param([Parameter(Mandatory=`$true)]`$Path, [Parameter(Mandatory=`$true)]`$Name, `$Value, [ValidateSet("String","ExpandString","Binary","DWord","MultiString","QWord","Unknown")]`$PropertyType, [ValidateSet("String","ExpandString","Binary","DWord","MultiString","QWord","Unknown")]`$Type, [switch]`$Force) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
           function New-Item { [CmdletBinding()] param([Parameter(Mandatory=`$true)]`$Path, `$Name, `$ItemType, [switch]`$Force, `$Value) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType `$(if(`$ItemType){`$ItemType}else{"Directory"}) -Force:`$Force -ErrorAction SilentlyContinue } }
           function Get-Disk { [CmdletBinding()] param(`$Number) Add-Content -Path `$cmdLog -Value "Get-Disk `$Number"; @([pscustomobject]@{ Number = 1; PartitionStyle = "RAW"; Size = 10737418240; FriendlyName = "Red Hat VirtIO"; BusType = "SCSI"; IsOffline = `$false; IsReadOnly = `$false }, [pscustomobject]@{ Number = 2; PartitionStyle = "RAW"; Size = 10737418240; FriendlyName = "Red Hat VirtIO"; BusType = "SCSI"; IsOffline = `$false; IsReadOnly = `$false }) }
-          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","New-Partition","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
+          function New-Partition { param([Parameter(ValueFromRemainingArguments=`$true)]`$a) Add-Content -Path `$cmdLog -Value ("New-Partition " + (`$a -join " ")); [pscustomobject]@{ DriveLetter = "P"; PartitionNumber = 1 } }
+          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
           `$Error.Clear(); & "$sbPs1"
@@ -2840,4 +2909,12 @@ jobs:
           Unregister-ScheduledTask -TaskName "SymbiontVirtioFsMount" -Confirm:$false
           $biTxt = Get-Content -Raw $bootInit.FullName
           if ([string]::IsNullOrWhiteSpace($biTxt) -or $biTxt.Length -lt 100) { throw "symbiont-boot-init.ps1 üres vagy csonka!" }
+          $biHarness = $harness -replace [regex]::Escape("& `"$sbPs1`""), "& `"$($bootInit.FullName)`""
+          $biHFile = Join-Path $sb "run_boot_init.ps1"
+          Set-Content -Path $biHFile -Value $biHarness -Encoding utf8BOM
+          Remove-Item $errLog -Force -ErrorAction SilentlyContinue
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $biHFile | Out-Null
+          if (Test-Path $errLog) { $ebi = Get-Content -Raw $errLog; if ($ebi -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException|ArgumentException|IOException|UnauthorizedAccessException|MetadataException") { throw "symbiont-boot-init.ps1 sandbox hiba: $ebi" } }
+          $ctxtAll = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
+          foreach ($dcmd in @("Initialize-Disk", "New-Partition", "Format-Volume")) { if ($ctxtAll -notmatch $dcmd) { throw "ZRAM RAW lemez inicializálás nem futott le ($dcmd hiányzik a cmd.log-ból)!" } }
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 

@@ -1287,7 +1287,12 @@ jobs:
                                   _vc = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _vc.settimeout(2.0)
                                   _vc.connect((1, 18188))
                                   _vc.sendall(b"GET /queue HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                                  _resp = _vc.recv(4096); _vc.close()
+                                  _resp = b"";
+                                  while True:
+                                      _ch = _vc.recv(4096)
+                                      if not _ch: break
+                                      _resp += _ch
+                                  _vc.close()
                                   assert b"200 OK" in _resp and b"queue_running" in _resp, f"AF_VSOCK ComfyUI proxy hiba: {_resp!r}"
                                   print("OK [7C] Élő AF_VSOCK (18188) -> systemd-socket-proxyd -> ComfyUI /queue zöld!")
                               finally:

@@ -1,0 +1,199 @@
+=== DAEMON ===
+RUN_DIR = Path(os.environ.get("SYMBIONT_RUN_DIR", "/run/symbiont"))
+FOCUS_SOCK = RUN_DIR / "focus.sock"
+GUEST_CTRL_SOCK = RUN_DIR / "guest-ctrl.sock"
+VIEWER_SOCK = RUN_DIR / "viewer.sock"
+QMP_SOCK = RUN_DIR / "qmp.sock"
+STATUS_FILE = RUN_DIR / "status.json"
+GUEST_CID = 3
+VSOCK_PORT_CTRL = 5002
+VSOCK_PORT_MEM = 5003
+COMFY_API_URL = "http://127.0.0.1:8188"
+COMFY_FREE_COOLDOWN_SEC = 10.0
+BASE_RAM_BYTES = 8 * 1024**3          # 8.00 GiB
+MAX_RAM_BYTES = 48 * 1024**3          # 48.00 GiB
+STEP_BYTES = 128 * 1024**2            # 128 MiB (64x 2 MiB THP)
+LOW_FREE_TRIGGER = 1536 * 1024**2     # 1.50 GiB
+TARGET_CUSHION = 2048 * 1024**2       # 2.00 GiB biztonsági puffer
+SHRINK_TRIGGER = 2560 * 1024**2       # 2.50 GiB zsugorítási küszöb
+SHRINK_HYSTERESIS_SEC = 15.0
+EXPAND_COOLDOWN_SEC = 0.20
+RING0_CPUS = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
+    def __init__(self) -> None:
+    def _ctrl_connected(self) -> bool:
+    def _current_state_label(self) -> str:
+    def _write_status(self) -> None:
+    def _recompress_idle_zram() -> None:
+    def _flush_host_zram_writeback(force_idle: bool = False) -> None:
+    def _comfy_free_vram_sync() -> None:
+    async def _release_comfy_vram_if_idle(self) -> None:
+    def sync_windows_apps() -> None:
+    async def open_vsock_stream(self, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    async def forward_to_viewer(self, cmd: str) -> None:
+    async def _vsock_ctrl_reader(self, reader: asyncio.StreamReader) -> None:
+    async def ensure_vsock_ctrl(self) -> asyncio.StreamWriter | None:
+    async def _qmp_raw_exec(self, payload: dict) -> dict:
+    async def connect_qmp(self) -> bool:
+    async def qmp_cmd(self, payload: dict) -> dict:
+    async def set_balloon_bytes(self, new_bytes: int, wait_ack: bool = False) -> None:
+    async def _background_shrink_step(self, new_bytes: int) -> None:
+    def set_ring0_c6_disable(disable: bool) -> None:
+    def set_compute_slices_cpus(cpus: str) -> None:
+    def _compute_zram_pressure(self) -> bool:
+    async def update_zram_writeback_gate(self) -> None:
+    async def _wake_active_state(self, wakeup_delay: float = 0.0) -> None:
+    async def on_focus_in(self) -> None:
+    async def on_focus_out(self) -> None:
+    async def lifecycle_tick(self) -> None:
+    async def graceful_shutdown(self) -> None:
+    async def lifecycle_loop(self) -> None:
+    async def scaler_loop(self) -> None:
+    async def handle_focus_client(self, reader: asyncio.StreamReader, _: asyncio.StreamWriter) -> None:
+    async def handle_ctrl_client(self, reader: asyncio.StreamReader, _: asyncio.StreamWriter) -> None:
+    async def send_guest_ctrl(self, cmd: str) -> None:
+    async def handle_vsock_mem_client(self, reader: asyncio.StreamReader, _: asyncio.StreamWriter) -> None:
+    async def start_vsock_mem_server(self) -> None:
+    async def vsock_ctrl_keeper(self) -> None:
+    async def run(self) -> None:
+=== QEMU ===
+RUN_DIR = Path("/run/symbiont")
+GH_RUN_DIR = RUN_DIR / "run"
+VM_DIR = Path("/nitro/vm_os")
+ZRAM_SNAP_DIR = VM_DIR / "zram_s4_state"
+FLAGS_JSON = Path("/etc/symbiont/gpupv-flags.json")
+VIRTIOFSD_BIN = "/usr/lib/virtiofsd"
+SYMB_UID = int(os.environ.get("SUDO_UID", "1000"))
+GUESTHOUSE_STORE = os.environ.get("GUESTHOUSE_STORE", f"{SYMB_HOME}/.local/share/guesthouse")
+GH_DAEMON_BIN = os.environ.get("GH_DAEMON_BIN", "/usr/local/bin/guesthouse-daemon")
+QEMU_BIN = os.environ.get("QEMU_BIN") or shutil.which("qemu-system-x86_64") or "/usr/local/bin/qemu-system-x86_64"
+QEMU_BIOS_DIR = str(Path(QEMU_BIN).resolve().parent.parent / "share/qemu")
+RING1_COMPUTE = {8, 9, 10, 11, 12, 13, 24, 25, 26, 27, 28, 29}
+IOTHREAD_CORES = {"iothread-sas": {31}, "iothread-scratch": {15}, "iothread-nvme": {30}}
+ZRAM_LABELS = {2: "PAGEFILE", 3: "SCRATCH"}
+def stop_proc(proc: subprocess.Popen | None, timeout: float = 5.0) -> None:
+def clear_zram_s4_state() -> None:
+def save_zram_s4_state() -> None:
+def ensure_zram_disks() -> None:
+def spawn_virtiofsd(core: int, tag: str, shared_dir: str, extra_args: list[str], threads: int = 4) -> subprocess.Popen:
+def qmp_recv(sock: socket.socket, buf: bytearray) -> dict | None:
+def qmp_exec(sock: socket.socket, buf: bytearray, cmd: dict, events: list[dict] | None = None) -> dict:
+def detect_window_base() -> int:
+def load_gpupv_flags() -> list[str]:
+def build_qemu_cmd(
+    for _, sock_tag, fs_tag, _, _, _ in mounts:
+def run_lifecycle_loop(
+def main() -> int:
+=== QEMU S4/VFS ===
+def clear_zram_s4_state() -> None:
+    if not ZRAM_SNAP_DIR.is_dir():
+        return
+    for p in ZRAM_SNAP_DIR.glob("zram*.img.zst*"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+
+def save_zram_s4_state() -> None:
+    ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
+
+    def _save_one(idx: int) -> None:
+        dev = f"/dev/zram{idx}"
+        tmp = ZRAM_SNAP_DIR / f"zram{idx}.img.zst.tmp"
+        dst = ZRAM_SNAP_DIR / f"zram{idx}.img.zst"
+        with open(dev, "rb") as in_dev:
+            subprocess.run(["zstd", "-1", "-T2", "-q", "-f", "-o", str(tmp)], stdin=in_dev, check=True)
+        os.replace(tmp, dst)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(_save_one, ZRAM_LABELS.keys()))
+
+
+
+def build_qemu_cmd(
+    *,
+    ovmf_code: str,
+    ovmf_vars: str | Path,
+    raw_disk: str | Path,
+    mounts: list[tuple[int, str, str, str, list[str], int]],
+    gpupv_flags: list[str],
+    run_dir: Path = RUN_DIR,
+    vm_dir: Path = VM_DIR,
+    qemu_bin: str = QEMU_BIN,
+    bios_dir: str = QEMU_BIOS_DIR,
+    accel: str = "kvm",
+    kernel_irqchip: str = "on",
+    cpu: str = "host,migratable=no,+invtsc,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-time,hv-synic,hv-stimer,hv-stimer-direct,hv-frequencies,hv-reset,hv-ipi,hv-tlbflush,hv-tlbflush-ext,hv-reenlightenment,hv-emsr-bitmap,hv-xmm-input,kvm=off",
+    smp: str = "16,sockets=1,dies=1,cores=8,threads=2",
+    mem: str = "48G",
+    aio: str = "io_uring",
+    zram2: str = "/dev/zram2",
+    zram3: str = "/dev/zram3",
+    audiodev: str = "pipewire,id=sound",
+    include_vsock: bool = True,
+    extra_args: list[str] | N
+=== CSHARP ===
+public struct InputPacket
+public byte DisplayId;
+public sealed class VSockEndPoint : EndPoint
+internal static class NativeMethods
+public struct WSAPROTOCOLCHAIN
+public struct WSAPROTOCOL_INFOW
+public struct LUID { public uint LowPart; public int HighPart; }
+public struct TOKEN_PRIVILEGES
+public struct MEMORY_PRIORITY_INFORMATION { public uint MemoryPriority; }
+public struct DISPLAY_DEVICEW
+public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+public struct POINT { public int X; public int Y; }
+public struct POINTER_INFO
+public struct POINTER_PEN_INFO
+public struct POINTER_TYPE_INFO
+public struct MEMORYSTATUSEX
+public struct DEVMODEW
+public uint dmDisplayOrientation;
+public uint dmDisplayFixedOutput;
+public uint dmDisplayFlags;
+public uint dmDisplayFrequency;
+public struct DROPFILES
+public struct INPUT
+public struct InputUnion
+public struct MOUSEINPUT
+public struct KEYBDINPUT
+public static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+public static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICEW lpDisplayDevice, uint dwFlags);
+public static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DEVMODEW lpDevMode);
+public struct DISPLAYCONFIG_DEVICE_INFO_HEADER { public int type; public int size; public LUID adapterId; public uint id; }
+public struct DISPLAYCONFIG_SOURCE_DPI_SCALE_GET { public DISPLAYCONFIG_DEVICE_INFO_HEADER header; public int minScaleRel; public int curScaleRel; public int maxScaleRel; }
+public struct DISPLAYCONFIG_SOURCE_DPI_SCALE_SET { public DISPLAYCONFIG_DEVICE_INFO_HEADER header; public int scaleRel; }
+public struct DISPLAYCONFIG_PATH_SOURCE_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+public struct DISPLAYCONFIG_PATH_TARGET_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public int outputTechnology; public int rotation; public int scaling; public uint refreshRateNum; public uint refreshRateDen; public int scanLineOrdering; public int targetAvailable; public uint statusFlags; }
+public struct DISPLAYCONFIG_PATH_INFO { public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo; public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo; public uint flags; }
+public struct DISPLAYCONFIG_MODE_INFO { public int infoType; public uint id; public LUID adapterId; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 48)] public byte[] data; }
+public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+public static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
+public static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_SET requestPacket);
+public static extern int ChangeDisplaySettingsExW(string lpszDeviceName, ref DEVMODEW lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+public class ShellLink { }
+public static class Program
+private sealed class HeadSession
+public uint DisplayId { get; set; }
+private static readonly List<string> StagedModes = new()
+private static readonly ConcurrentDictionary<uint, HeadSession> ActiveHeads = new();
+private static HeadSession? _fallbackHead;
+private static bool _prevPenInRange;
+private static bool _prevPenTipDown;
+private static readonly NativeMethods.POINTER_TYPE_INFO[] SinglePenBuf = new NativeMethods.POINTER_TYPE_INFO[1];
+private sealed class ClipboardMessageWindow : NativeWindow, IDisposable
+private static IntPtr OpenGuesthouseDisplayControl()
+private static int _desiredScalePercent;
+private static bool TryGetPrimaryDisplayPath(out NativeMethods.DISPLAYCONFIG_PATH_INFO path) { path = default; if (NativeMethods.GetDisplayConfigBufferSizes(2, out uint np, out uint nm) != 0 || np == 0) return false; var paths = new NativeMethods.DISPLAYCONFIG_PATH_INFO[np]; var modes = new NativeMethods.DISPLAYCONFIG_MODE_INFO[nm]; if (NativeMethods.QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero) != 0 || np == 0) return false; path = paths[0]; return true; }
+private static int GetCurrentScalePercent() { IntPtr mon = NativeMethods.MonitorFromWindow(IntPtr.Zero, 1); if (mon != IntPtr.Zero && NativeMethods.GetDpiForMonitor(mon, 0, out uint dpiX, out _) == 0 && dpiX > 0) return (int)Math.Round(dpiX * 100.0 / 96.0); return 100; }
+private static bool SetLiveDpiScale(int percent) { int targetIdx = Array.IndexOf(DpiSteps, percent); if (targetIdx < 0 || !TryGetPrimaryDisplayPath(out var path)) return false; int curIdx = Array.IndexOf(DpiSteps, GetCurrentScalePercent()); if (curIdx < 0) return false; if (DpiSteps[curIdx] == percent) { _desiredScalePercent = percent; return true; } var get = new NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_GET { header = new NativeMethods.DISPLAYCONFIG_DEVICE_INFO_HEADER { type = -3, size = Marshal.SizeOf<NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_GET>(), adapterId = path.sourceInfo.adapterId, id = path.sourceInfo.id } }; if (NativeMethods.DisplayConfigGetDeviceInfo(ref get) != 0) return false; int recIdx = curIdx - get.curScaleRel; int rel = targetIdx - recIdx; if (rel < get.minScaleRel || rel > get.maxScaleRel) return false; var set = new NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_SET { header = new NativeMethods.DISPLAYCONFIG_DEVICE_INFO_HEADER { type = -4, size = Marshal.SizeOf<NativeMethods.DISPLAYCONFIG_SOURCE_DPI_SCALE_SET>(), adapterId = path.sourceInfo.adapterId, id = path.sourceInfo.id }, scaleRel = rel }; if (NativeMethods.DisplayConfigSetDeviceInfo(ref set) == 0) { _desiredScalePercent = percent; return true; } return false; }
+private static string? FindPrimaryGuesthouseDisplay() { string? fallback = null; int ddSize = Marshal.SizeOf<NativeMethods.DISPLAY_DEVICEW>(); var dd = new NativeMethods.DISPLAY_DEVICEW { cb = ddSize }; for (uint i = 0; NativeMethods.EnumDisplayDevicesW(null, i, ref dd, 0); i++) { if ((dd.StateFlags & 0x1) != 0) { var mon = new NativeMethods.DISPLAY_DEVICEW { cb = ddSize }; for (uint j = 0; NativeMethods.EnumDisplayDevicesW(dd.DeviceName, j, ref mon, 0); j++) { if (!string.IsNullOrEmpty(mon.DeviceID) && mon.DeviceID.StartsWith(@"MONITOR\GHS0001\", StringComparison.OrdinalIgnoreCase)) return dd.DeviceName; mon.cb = ddSize; } if (fallback == null && (dd.DeviceString.Contains("Guesthouse", StringComparison.OrdinalIgnoreCase) || dd.DeviceString.Contains("RDPUDD", StringComparison.OrdinalIgnoreCase))) fallback = dd.DeviceName; } dd.cb = ddSize; } return fallback; }
+private static async Task SpawnDynamicHeadAsync(uint displayId, int width, int height, string exePath)
+private static void RequestCloseHead(uint displayId)
+private static void DetachDynamicHead(uint displayId, HeadSession? expectedSession = null)
+private static void InjectPenFrame(HeadSession head, bool isEraser)
+private static int AllocateStableDisplayId(string slug, HashSet<int> usedIds)

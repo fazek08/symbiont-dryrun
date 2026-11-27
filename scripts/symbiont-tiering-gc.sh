@@ -110,7 +110,7 @@ while IFS= read -r -d '' proj_dir; do
     has_open_files "$proj_dir" && continue
     pre_mtime="$(max_tree_mtime "$proj_dir")"
 
-    if (cd "$PROJECTS_DIR" && zpaqfranz a "$VAULT_ARCHIVE" "$proj_name" -m1 -b1024 -t12); then
+    if (cd "$PROJECTS_DIR" && zpaqfranz a "$VAULT_ARCHIVE" "$proj_name" -m1 -t12); then
         if has_open_files "$proj_dir"; then
             continue
         fi
@@ -155,7 +155,7 @@ for pool_pair in "nitro:/nitro/creative_projects" "pool:/pool/creative_assets"; 
         duperemove -r -d \
             -b 1048576 \
             --dedupe-options=same,partial \
-            --lookup-extents=no \
+            \
             --hashfile="$hash_db" \
             "${dedup_targets[@]}" >/dev/null 2>&1 || true
     fi

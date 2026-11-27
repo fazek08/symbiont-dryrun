@@ -496,7 +496,13 @@ jobs:
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           test -f "/nitro/creative_projects/Miléna Projekt 01.archived"
           DESK_CMD=$(python3 -c "import configparser;c=configparser.ConfigParser(interpolation=None,strict=False);c.read('configs/symbiont-restore.desktop');a=c.get('Desktop Entry','Actions').strip(';').split(';')[0];e=c.get(f'Desktop Action {a}','Exec');print(e.split('bash -c '+'\x27',1)[1].rsplit('\x27 _ ',1)[0])")
-          sudo bash -c "$DESK_CMD" _ "/nitro/creative_projects/Miléna Projekt 01.archived"
+          mkdir -p "${TMP_ZFS}/bin"
+          printf '#!/usr/bin/env bash\n[[ "$*" == *--progressbar* ]] && echo "org.kde.kdialog-1 /ProgressDialog"\nexit 0\n' > "${TMP_ZFS}/bin/kdialog"
+          printf '#!/usr/bin/env bash\nwhile [[ "${1:-}" == -* ]]; do [[ "$1" == "--user" ]] && shift; shift; done\nexec "$@"\n' > "${TMP_ZFS}/bin/pkexec"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP_ZFS}/bin/qdbus"
+          cp "${TMP_ZFS}/bin/qdbus" "${TMP_ZFS}/bin/qdbus6"
+          chmod +x "${TMP_ZFS}/bin"/*
+          sudo env PATH="${TMP_ZFS}/bin:${PATH}" bash -c "$DESK_CMD" _ "/nitro/creative_projects/Miléna Projekt 01.archived"
           test "$(sudo cat "/nitro/creative_projects/Miléna Projekt 01/fájl.psd")" = "ACCENT_OK"
           sudo rm -rf "/nitro/creative_projects/Miléna Projekt 01"
           VFS_Z=$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1); sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true; "$VFS_Z" --socket-path="${TMP_ZFS}/zfs-vfs.sock" --shared-dir=/nitro/creative_projects --cache=auto --inode-file-handles=prefer --announce-submounts --sandbox=namespace --uid-map=":0:$(id -u):1:" --gid-map=":0:$(id -g):1:" >/dev/null 2>&1 & VFSP=$!; for _ in $(seq 1 40); do [ -S "${TMP_ZFS}/zfs-vfs.sock" ] && break; sleep 0.05; done; test -S "${TMP_ZFS}/zfs-vfs.sock" && kill -0 "$VFSP"; kill "$VFSP" 2>/dev/null || true; wait "$VFSP" 2>/dev/null || true

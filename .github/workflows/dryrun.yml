@@ -1407,16 +1407,28 @@ jobs:
                   daemon.mem_event.set()
                   await asyncio.sleep(0.15)
                   assert daemon.target_ram_bytes < expanded, "15s hiszterézis után sem zsugorította a balloont!"
-                  _pre_zp_ram = daemon.target_ram_bytes
-                  _orig_zp_fn = daemon._compute_zram_pressure
-                  daemon._compute_zram_pressure = lambda: True
+                  _wb_dir = tmp / "fake_zram_wb"
+                  for _zi in (0, 1):
+                      _zb = _wb_dir / f"sys/block/zram{_zi}"
+                      _zb.mkdir(parents=True, exist_ok=True)
+                      for _zf in ("writeback_limit_enable", "writeback_limit", "recompress", "writeback"):
+                          (_zb / _zf).write_text("", encoding="utf-8")
+                  _orig_zp_fn, _orig_wb_path = daemon._compute_zram_pressure, mod.Path
+                  mod.Path = lambda arg: (_wb_dir / str(arg).lstrip("/")) if str(arg).startswith("/sys/block/zram") else _orig_wb_path(arg)
                   try:
-                      daemon.guest_free_bytes = 512 * 1024**2
-                      daemon.mem_event.set()
-                      await asyncio.sleep(0.15)
-                      assert not scaler_task.done() and daemon.target_ram_bytes <= _pre_zp_ram, f"ZRAM pressure mellett bővített a scaler ({_pre_zp_ram} -> {daemon.target_ram_bytes})!"
+                      daemon._compute_zram_pressure = lambda: True
+                      daemon._last_idle_wb_ts = 0.0
+                      await daemon.update_zram_writeback_gate()
+                      assert daemon._last_allow_wb is True
+                      assert (_wb_dir / "sys/block/zram0/writeback_limit").read_text() == "65536"
+                      assert (_wb_dir / "sys/block/zram0/writeback").read_text() == "idle"
+                      daemon._compute_zram_pressure = lambda: False
+                      await daemon.update_zram_writeback_gate()
+                      assert daemon._last_allow_wb is False
+                      assert (_wb_dir / "sys/block/zram0/writeback_limit").read_text() == "0"
+                      assert (_wb_dir / "sys/block/zram0/writeback_limit_enable").read_text() == "1"
                   finally:
-                      daemon._compute_zram_pressure = _orig_zp_fn
+                      daemon._compute_zram_pressure, mod.Path = _orig_zp_fn, _orig_wb_path
 
                   scaler_task.cancel()
                   try:

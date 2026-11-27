@@ -2354,3 +2354,28 @@ mod symbiont_abi_fixture_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod symbiont_extra_tests {
+    use super::*;
+
+    #[test]
+    fn test_translate_host_to_guest_paths() {
+        assert_eq!(translate_host_to_guest_path("file:///nitro/creative_projects/Mil%C3%A9na%2001/a.psd").as_deref(), Some(r"Z:\Miléna 01\a.psd"));
+        assert_eq!(translate_host_to_guest_path("file:///nitro/render_cache/export_queue/x.mov").as_deref(), Some(r"Y:\export_queue\x.mov"));
+        assert_eq!(translate_host_to_guest_path("file:///nitro/adobe_scratch/tmp.raw").as_deref(), Some(r"X:\tmp.raw"));
+        assert_eq!(translate_host_to_guest_path("file:///nitro/win_apps/Adobe/ps.exe").as_deref(), Some(r"W:\Adobe\ps.exe"));
+        assert_eq!(translate_host_to_guest_path("file:///pool/creative_assets/font.otf").as_deref(), Some(r"V:\font.otf"));
+        assert_eq!(translate_host_to_guest_path("file:///nitro/win_appdata_static/lut.cube").as_deref(), Some(r"U:\lut.cube"));
+        assert!(translate_host_to_guest_path("file:///etc/passwd").is_none());
+        assert!(translate_host_to_guest_path("https://example.com/a.psd").is_none());
+    }
+
+    #[test]
+    fn test_outbound_resize_and_dnd_packets() {
+        let resize = InputPacket { event_type: InputEventType::DisplayResize as u8, display_id: 2, x: f64::from(2563u32 & !3), y: f64::from(1441u32 & !3), ..Default::default() };
+        assert_eq!(resize.as_bytes().len(), 64);
+        let dnd = InputPacket { event_type: InputEventType::DragDropPath as u8, display_id: 1, x: 120.0, y: 80.0, ..Default::default() };
+        assert_eq!(dnd.as_bytes().len(), 64);
+    }
+}

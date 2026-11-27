@@ -266,6 +266,8 @@ jobs:
                   errors.append(f"{zcfg}: üres vagy érvénytelen INI konfig")
 
           # Rust InputPacket 64B compile-time assert jelenlét
+          if "WriteUInt64LittleEndian" not in cs_txt or "unpack(\"<Q\"" not in dm_txt:
+              errors.append("5003 mem ABI eltérés: C# WriteUInt64LittleEndian <-> Python struct.unpack(<Q) kötelező!")
           if "size_of::<InputPacket>()" not in rs_txt:
               errors.append("viewer/src/main.rs: hiányzik a size_of::<InputPacket>() == 64 ellenőrzés")
 
@@ -1213,19 +1215,38 @@ jobs:
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
 
                   # 6. 64 Hz scaler expansion (<1.5 GiB -> 2.0 GiB cushion) + 15s shrink hiszterézis (>2.5 GiB)
-                  import inspect as _in5, struct as _st
-                  m_fn = next((getattr(daemon, n) for n in dir(daemon) if not n.startswith("__") and callable(getattr(daemon, n)) and _in5.iscoroutinefunction(getattr(daemon, n)) and "guest_free_bytes" in _in5.getsource(getattr(daemon, n)) and len(_in5.signature(getattr(daemon, n)).parameters) == 2), None)
-                  assert m_fn is not None, "Hiányzik az 5003 mem handler!"
-                  if m_fn:
-                      ms = _in5.getsource(m_fn); rdr = asyncio.StreamReader()
-                      class _DW:
-                          def close(self): pass
-                          async def wait_closed(self): pass
-                      pay = _st.pack("<QQ", 777 * 1024**2, 8192 * 1024**2) if "QQ" in ms else (_st.pack("<Q", 777 * 1024**2) if "unpack" in ms else f"{777 * 1024**2}\n".encode())
-                      rdr.feed_data(pay); rdr.feed_eof(); daemon.mem_event.clear()
-                      try: await asyncio.wait_for(m_fn(rdr, _DW()), timeout=2.0)
-                      except asyncio.IncompleteReadError: pass
-                      assert daemon.guest_free_bytes == 777 * 1024**2 and daemon.mem_event.is_set()
+                  import socket as _sk, struct as _st
+                  rdr = asyncio.StreamReader()
+                  class _DW:
+                      def close(self): pass
+                      async def wait_closed(self): pass
+                  rdr.feed_data(_st.pack("<Q", 777 * 1024**2) + _st.pack("<Q", 1536 * 1024**2)); rdr.feed_eof(); daemon.mem_event.clear()
+                  await asyncio.wait_for(daemon.handle_vsock_mem_client(rdr, _DW()), timeout=2.0)
+                  assert daemon.guest_free_bytes == 1536 * 1024**2 and daemon.mem_event.is_set(), f"5003 <Q stream hiba: {daemon.guest_free_bytes}"
+                  subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
+                  _orig_mp = mod.VSOCK_PORT_MEM; mod.VSOCK_PORT_MEM = 15003
+                  _vs_task = None
+                  try:
+                      _vs_task = asyncio.create_task(daemon.start_vsock_mem_server())
+                      await asyncio.sleep(0.15)
+                      _cli = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _cli.settimeout(1.5)
+                      try:
+                          _cli.connect((1, 15003))
+                          daemon.mem_event.clear()
+                          _cli.sendall(_st.pack("<Q", 888 * 1024**2))
+                          await asyncio.sleep(0.1)
+                          assert daemon.guest_free_bytes == 888 * 1024**2 and daemon.mem_event.is_set()
+                          print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria zöld!")
+                      except OSError as _ve:
+                          print(f"Info [7C] vsock_loopback nem elérhető a runner kernelben ({_ve}), direkt StreamReader teszt PASS.")
+                      finally:
+                          _cli.close()
+                  finally:
+                      mod.VSOCK_PORT_MEM = _orig_mp
+                      if _vs_task:
+                          _vs_task.cancel()
+                          try: await _vs_task
+                          except (asyncio.CancelledError, OSError): pass
                   daemon.mem_connected = True
                   daemon.guest_free_bytes = 512 * 1024**2
                   scaler_task = asyncio.create_task(daemon.scaler_loop())
@@ -2383,6 +2404,35 @@ jobs:
               int ox3 = (int)headT.GetProperty("OffsetX")!.GetValue(h3)!;
               if (ox1 != 0 || ox2 != 2560 || ox3 != 4480)
                   throw new Exception($"Valódi RecalculateVirtualLayout() hibás: {ox1}/{ox2}/{ox3}");
+              var sbf = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+              var penDevF = progT.GetField("_penDevice", sbf)!;
+              var injectPen = progT.GetMethod("InjectPenFrame", sbf)!;
+              var penBuf = (Array)progT.GetField("SinglePenBuf", sbf)!.GetValue(null)!;
+              penDevF.SetValue(null, new IntPtr(1));
+              try {
+                  progT.GetField("_penInRange", sbf)!.SetValue(null, true);
+                  progT.GetField("_penTipDown", sbf)!.SetValue(null, true);
+                  progT.GetField("_penBarrelDown", sbf)!.SetValue(null, true);
+                  progT.GetField("_penPressure", sbf)!.SetValue(null, 896u);
+                  progT.GetField("_penTiltX", sbf)!.SetValue(null, -15);
+                  progT.GetField("_penTiltY", sbf)!.SetValue(null, 22);
+                  progT.GetField("_penNormX", sbf)!.SetValue(null, 0.5);
+                  progT.GetField("_penNormY", sbf)!.SetValue(null, 1.0);
+                  injectPen.Invoke(null, new object[] { h2, true });
+                  var pti = penBuf.GetValue(0)!;
+                  var ptiT = pti.GetType();
+                  if ((uint)ptiT.GetField("type")!.GetValue(pti)! != 3u) throw new Exception("InjectPenFrame type != PT_PEN");
+                  var pi = ptiT.GetField("penInfo")!.GetValue(pti)!;
+                  var piT = pi.GetType();
+                  if ((uint)piT.GetField("pressure")!.GetValue(pi)! != 896u || (int)piT.GetField("tiltX")!.GetValue(pi)! != -15 || (int)piT.GetField("tiltY")!.GetValue(pi)! != 22 || (uint)piT.GetField("penFlags")!.GetValue(pi)! == 0u)
+                      throw new Exception("InjectPenFrame penInfo mezők hibásak!");
+                  var pinfo = piT.GetField("pointerInfo")!.GetValue(pi)!;
+                  var pt = pinfo.GetType().GetField("ptPixelLocation")!.GetValue(pinfo)!;
+                  int rpx = (int)pt.GetType().GetField("X")!.GetValue(pt)!;
+                  int rpy = (int)pt.GetType().GetField("Y")!.GetValue(pt)!;
+                  if (rpx < 3519 || rpx > 3521 || rpy < 1079 || rpy > 1080)
+                      throw new Exception($"Valódi InjectPenFrame PT_PEN koordináta hibás: ({rpx}, {rpy})");
+              } finally { penDevF.SetValue(null, IntPtr.Zero); }
               activeHeads.Remove(2u); recalcFn.Invoke(null, null);
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }

@@ -452,7 +452,19 @@ jobs:
           sudo cp --reflink=always /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
           cmp -s /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
           sudo zpool sync nitro; BCL0=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0); test "$BCL0" -gt 0
-          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_a.bin bs=1M count=4 status=none && sudo cp --reflink=never /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo zpool sync nitro && BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0) && sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo zpool sync nitro && BCL_POST=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0) && echo "Info [3B] bcloneused pre=${BCL_PRE} post=${BCL_POST}" && test "$BCL_POST" -gt "$BCL_PRE" && test -s "${TMP_ZFS}/brt.hash" && cmp -s /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin && sudo rm -f /nitro/creative_projects/dup_a.bin /nitro/creative_projects/dup_b.bin
+          sudo mkdir -p /nitro/creative_projects/dup_test
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_test/dup_a.bin bs=1M count=4 status=none
+          sudo cp --reflink=never /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
+          sudo zpool sync nitro
+          BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
+          sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_test
+          sudo zpool sync nitro
+          BCL_POST=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
+          echo "Info [3B] bcloneused pre=${BCL_PRE} post=${BCL_POST}"
+          test "$BCL_POST" -gt "$BCL_PRE"
+          test -s "${TMP_ZFS}/brt.hash"
+          cmp -s /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
+          sudo rm -rf /nitro/creative_projects/dup_test
           sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
 
           sudo mkdir -p /nitro/creative_projects/ProjOld /nitro/creative_projects/ProjOpen
@@ -473,7 +485,16 @@ jobs:
           test -f /nitro/creative_projects/ProjOld/scene.blend
           test "$(sudo cat /nitro/creative_projects/ProjOld/scene.blend)" = "ARCHIVE_ME"
           test -n "$(sudo find /nitro/creative_projects/ProjOld -maxdepth 0 -mmin -5)"
-          sudo mkdir -p "/nitro/creative_projects/Miléna Projekt 01" && echo "ACCENT_OK" | sudo tee "/nitro/creative_projects/Miléna Projekt 01/fájl.psd" >/dev/null && sudo find "/nitro/creative_projects/Miléna Projekt 01" -exec touch -d "40 days ago" {} + && sudo /usr/local/bin/symbiont-tiering-gc.sh && test -f "/nitro/creative_projects/Miléna Projekt 01.archived" && DESK_CMD=$(python3 -c "import configparser;c=configparser.ConfigParser(interpolation=None,strict=False);c.read('configs/symbiont-restore.desktop');a=c.get('Desktop Entry','Actions').strip(';').split(';')[0];e=c.get(f'Desktop Action {a}','Exec');print(e.split('bash -c '+'\x27',1)[1].rsplit('\x27 _ ',1)[0])") && sudo bash -c "$DESK_CMD" _ "/nitro/creative_projects/Miléna Projekt 01.archived" && test "$(sudo cat "/nitro/creative_projects/Miléna Projekt 01/fájl.psd")" = "ACCENT_OK" && sudo rm -rf "/nitro/creative_projects/Miléna Projekt 01"
+          sudo rm -rf /nitro/creative_projects/ProjOpen
+          sudo mkdir -p "/nitro/creative_projects/Miléna Projekt 01"
+          echo "ACCENT_OK" | sudo tee "/nitro/creative_projects/Miléna Projekt 01/fájl.psd" >/dev/null
+          sudo find "/nitro/creative_projects/Miléna Projekt 01" -exec touch -d "40 days ago" {} +
+          sudo /usr/local/bin/symbiont-tiering-gc.sh
+          test -f "/nitro/creative_projects/Miléna Projekt 01.archived"
+          DESK_CMD=$(python3 -c "import configparser;c=configparser.ConfigParser(interpolation=None,strict=False);c.read('configs/symbiont-restore.desktop');a=c.get('Desktop Entry','Actions').strip(';').split(';')[0];e=c.get(f'Desktop Action {a}','Exec');print(e.split('bash -c '+'\x27',1)[1].rsplit('\x27 _ ',1)[0])")
+          sudo bash -c "$DESK_CMD" _ "/nitro/creative_projects/Miléna Projekt 01.archived"
+          test "$(sudo cat "/nitro/creative_projects/Miléna Projekt 01/fájl.psd")" = "ACCENT_OK"
+          sudo rm -rf "/nitro/creative_projects/Miléna Projekt 01"
           VFS_Z=$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1); sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true; "$VFS_Z" --socket-path="${TMP_ZFS}/zfs-vfs.sock" --shared-dir=/nitro/creative_projects --cache=auto --inode-file-handles=prefer --announce-submounts --sandbox=namespace --uid-map=":0:$(id -u):1:" --gid-map=":0:$(id -g):1:" >/dev/null 2>&1 & VFSP=$!; for _ in $(seq 1 40); do [ -S "${TMP_ZFS}/zfs-vfs.sock" ] && break; sleep 0.05; done; test -S "${TMP_ZFS}/zfs-vfs.sock" && kill -0 "$VFSP"; kill "$VFSP" 2>/dev/null || true; wait "$VFSP" 2>/dev/null || true
           test ! -f /nitro/creative_projects/ProjOld.archived
           sudo /usr/local/bin/symbiont-tiering-gc.sh
@@ -481,11 +502,18 @@ jobs:
           sudo mkdir -p /nitro/creative_projects/ProjBusy
           echo "BUSY_SKIP" | sudo tee /nitro/creative_projects/ProjBusy/render.psd >/dev/null
           sudo find /nitro/creative_projects/ProjBusy -exec touch -d "40 days ago" {} +
-          printf '#!/usr/bin/env bash\nsleep 30\n' > "${TMP_ZFS}/ffmpeg" && chmod +x "${TMP_ZFS}/ffmpeg"
-          "${TMP_ZFS}/ffmpeg" & FF_PID=$!; sleep 0.2; kill -0 "$FF_PID"
-          GC_OUT="$(sudo /usr/local/bin/symbiont-tiering-gc.sh 2>&1)"; echo "$GC_OUT"; ! grep -q "Unknown option ignored" <<<"$GC_OUT"
-          kill "$FF_PID" 2>/dev/null || true; wait "$FF_PID" 2>/dev/null || true
-          test -d /nitro/creative_projects/ProjBusy && sudo rm -rf /nitro/creative_projects/ProjBusy
+          python3 -c 'import ctypes, time; ctypes.CDLL("libc.so.6").prctl(15, b"ffmpeg\0", 0, 0, 0); time.sleep(30)' &
+          FF_PID=$!
+          sleep 0.2
+          pgrep -x ffmpeg >/dev/null
+          GC_OUT="$(sudo /usr/local/bin/symbiont-tiering-gc.sh 2>&1)"
+          echo "$GC_OUT"
+          ! grep -q "Unknown option ignored" <<<"$GC_OUT"
+          kill "$FF_PID" 2>/dev/null || true
+          wait "$FF_PID" 2>/dev/null || true
+          test -d /nitro/creative_projects/ProjBusy
+          test ! -f /nitro/creative_projects/ProjBusy.archived
+          sudo rm -rf /nitro/creative_projects/ProjBusy
 
           # 80% nitro watermark teszt (downloads -> pool/cold_downloads, >7d render_cache purge, export_queue védelem)
           sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 nitro/render_cache

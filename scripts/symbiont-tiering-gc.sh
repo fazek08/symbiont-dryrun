@@ -152,7 +152,7 @@ for pool_pair in "nitro:/nitro/creative_projects" "pool:/pool/creative_assets"; 
         dedup_targets+=("$target_dir")
     done
     if [ "${#dedup_targets[@]}" -ne 0 ]; then
-        duperemove -r -d \
+        duperemove -r -dd \
             -b 1048576 \
             --dedupe-options=same,partial \
             \

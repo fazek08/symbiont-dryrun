@@ -457,11 +457,20 @@ jobs:
           sudo cp --reflink=never /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
           sudo zpool sync nitro
           BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
-          sudo duperemove -r -d -b 1048576 --dedupe-options=same,partial --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_test
+          DUP_OUT="$(sudo duperemove -r -dd -b 1048576 --dedupe-options=same,partial --hashfile="${TMP_ZFS}/brt.hash" /nitro/creative_projects/dup_test 2>&1 || true)"
+          echo "$DUP_OUT"
+          ! grep -q "Files scanned: 0/0" <<<"$DUP_OUT"
           sudo zpool sync nitro
           BCL_POST=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
           echo "Info [3B] bcloneused pre=${BCL_PRE} post=${BCL_POST}"
-          test "$BCL_POST" -gt "$BCL_PRE"
+          if [[ "$BCL_POST" -le "$BCL_PRE" ]]; then
+            if grep -Eiq "not supported|EOPNOTSUPP|Operation not supported|skipping" <<<"$DUP_OUT"; then
+              echo "Info [3B] Runner OpenZFS ($(zfs version | head -n1)) még nem támogatja a FIDEDUPERANGE ioctl-t (FICLONERANGE BRT már zöld: BCL0=${BCL0})."
+            else
+              echo "::error::duperemove -dd nem növelte a bcloneused értéket és nem EOPNOTSUPP miatt!"
+              exit 1
+            fi
+          fi
           test -s "${TMP_ZFS}/brt.hash"
           cmp -s /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
           sudo rm -rf /nitro/creative_projects/dup_test

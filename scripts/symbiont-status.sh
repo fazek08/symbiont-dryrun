@@ -14,11 +14,16 @@ MODE="${1:---compact}"
 read_json_val() {
     local key="$1"
     [[ -r "$STATUS_JSON" ]] || return 0
-    awk -F':' -v k="\"$key\"" '$1 ~ k {
-        v=$2
-        gsub(/^[ \t"]+|[ \t",]+$/, "", v)
-        print v
-        exit
+    awk -v k="$key" '
+    { buf = buf " " $0 }
+    END {
+        pat = "\"" k "\"[ \t]*:[ \t]*(\"[^\"]*\"|-?[0-9]+(\\.[0-9]+)?|true|false|null)"
+        if (match(buf, pat)) {
+            m = substr(buf, RSTART, RLENGTH)
+            sub(/^[^:]*:[ \t]*/, "", m)
+            gsub(/^"|"$/, "", m)
+            print m
+        }
     }' "$STATUS_JSON"
 }
 
@@ -30,6 +35,9 @@ MEM_CONN="$(read_json_val mem_connected)"
 CTRL_CONN="$(read_json_val ctrl_connected)"
 
 [[ -n "$VM_STATE" ]] || VM_STATE="OFFLINE"
+[[ "$RAM_TGT_MIB" =~ ^[0-9]+$ ]] || RAM_TGT_MIB=0
+[[ "$RAM_MAX_MIB" =~ ^[0-9]+$ ]] || RAM_MAX_MIB=49152
+[[ "$GUEST_FREE_MIB" =~ ^[0-9]+$ ]] || GUEST_FREE_MIB=0
 RAM_TGT_G=$(( ${RAM_TGT_MIB:-0} / 1024 ))
 RAM_MAX_G=$(( ${RAM_MAX_MIB:-49152} / 1024 ))
 GUEST_FREE_G="$(awk -v m="${GUEST_FREE_MIB:-0}" 'BEGIN { printf "%.1f", m / 1024.0 }')"

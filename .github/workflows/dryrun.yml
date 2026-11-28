@@ -3054,7 +3054,7 @@ jobs:
           function Set-Disk { [CmdletBinding()] param([Parameter(ValueFromPipeline=`$true)]`$InputObject, `$IsOffline) process { Add-Content -Path `$cmdLog -Value "Set-Disk `$(`$InputObject.Number) -IsOffline `$IsOffline" } }
           function Get-CimInstance { [CmdletBinding()] param(`$ClassName, `$Namespace, `$Filter, `$Query) if (`$ClassName -eq "Win32_Volume") { @([pscustomobject]@{ Label = "PAGEFILE"; DriveLetter = `$null }, [pscustomobject]@{ Label = "SCRATCH"; DriveLetter = "E:" }) } }
           function Set-CimInstance { [CmdletBinding()] param(`$InputObject, [hashtable]`$Property) Add-Content -Path `$cmdLog -Value "Set-CimInstance `$(`$InputObject.Label) `$(`$Property.DriveLetter)" }
-          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask")) {
+          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask","Get-Service","Disable-MMAgent","Remove-CimInstance")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
           `$Error.Clear(); & "$sbPs1"

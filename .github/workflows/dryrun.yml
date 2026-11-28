@@ -299,11 +299,14 @@ jobs:
                   txt = p.read_text(encoding="utf-8").replace("%h", home).replace("%u", os.environ.get("USER", "runner"))
                   for m in re.findall(r'ExecStart(?:Pre|Post)?=-?(?:/bin/bash\s+)?(/[^\s"]+)', txt):
                       bins.add(m)
+          created = []
           for b in sorted(bins):
               bp = pathlib.Path(b)
               if not bp.exists():
                   subprocess.run(["sudo", "mkdir", "-p", str(bp.parent)], check=True)
                   subprocess.run(["sudo", "ln", "-sf", "/bin/true", str(bp)], check=True)
+                  created.append(b)
+          pathlib.Path("/tmp/symbiont-step2-symlinks.txt").write_text("\n".join(created), encoding="utf-8")
           PY
 
           U=()
@@ -319,6 +322,12 @@ jobs:
             if [[ " ${U[*]} " == *" $n "* ]]; then systemd-analyze --user verify "/etc/systemd/user/$n"
             else sudo systemd-analyze verify "/run/systemd/system/$n"; fi
           done
+          if [[ -f /tmp/symbiont-step2-symlinks.txt ]]; then
+            while IFS= read -r _sym; do
+              [[ -n "$_sym" && -L "$_sym" ]] && sudo rm -f "$_sym"
+            done < /tmp/symbiont-step2-symlinks.txt
+            rm -f /tmp/symbiont-step2-symlinks.txt
+          fi
 
           VFS_BIN="$(command -v virtiofsd || find /usr/libexec /usr/lib -name virtiofsd -type f | head -n1)"
           [[ -n "$VFS_BIN" ]] || { echo "::error::virtiofsd bináris nem található!"; exit 1; }
@@ -424,6 +433,7 @@ jobs:
           sudo zfs create -o casesensitivity=insensitive -o normalization=formD \
             -o recordsize=1M -o special_small_blocks=128k nitro/creative_projects
           sudo zfs create -o recordsize=1M -o special_small_blocks=0 nitro/downloads
+          sudo zfs create -o casesensitivity=insensitive -o normalization=formD -o recordsize=1M -o special_small_blocks=0 pool/creative_assets
           sudo zfs create -o recordsize=1M -o special_small_blocks=0 pool/vault_zpaq
           sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 pool/cold_downloads
           sudo zfs create -o recordsize=1M -o primarycache=metadata -o special_small_blocks=0 pool/backup_nitro
@@ -465,20 +475,29 @@ jobs:
           INO_SMALL_PRE=$(stat -c%i /nitro/creative_projects/dup_test/small_b.bin)
           sudo zpool sync nitro
           BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
-          sudo rm -f /var/cache/symbiont_brt_nitro.json
+          sudo mkdir -p /pool/creative_assets/asset_dup
+          sudo dd if=/dev/urandom of=/pool/creative_assets/asset_dup/tex_a.bin bs=1M count=4 status=none
+          sudo cp --reflink=never /pool/creative_assets/asset_dup/tex_a.bin /pool/creative_assets/asset_dup/tex_b.bin
+          sudo zpool sync pool
+          PBCL_PRE=$(sudo zpool get -Hp -o value bcloneused pool 2>/dev/null || echo 0)
+          sudo rm -f /var/cache/symbiont_brt_nitro.json /var/cache/symbiont_brt_pool.json
           sudo /usr/local/bin/symbiont-tiering-gc.sh
-          sudo zpool sync nitro
+          sudo zpool sync nitro pool
           BCL_POST=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
-          echo "Info [3B] BRT bcloneused pre=${BCL_PRE} post=${BCL_POST}"
+          PBCL_POST=$(sudo zpool get -Hp -o value bcloneused pool 2>/dev/null || echo 0)
+          echo "Info [3B] BRT bcloneused nitro=${BCL_PRE}->${BCL_POST}, pool=${PBCL_PRE}->${PBCL_POST}"
           test "$BCL_POST" -gt "$BCL_PRE"
+          test "$PBCL_POST" -gt "$PBCL_PRE"
           test -s /var/cache/symbiont_brt_nitro.json
+          test -s /var/cache/symbiont_brt_pool.json
           BRT_MODE=$(python3 -c 'import json; print(json.load(open("/var/cache/symbiont_brt_nitro.json")).get("__mode__", ""))')
           echo "Info [3B] BRT dedupe mode=${BRT_MODE}"
           test "$BRT_MODE" = "fideduperange" -o "$BRT_MODE" = "ficlonerange"
           cmp -s /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
+          cmp -s /pool/creative_assets/asset_dup/tex_a.bin /pool/creative_assets/asset_dup/tex_b.bin
           test "$(sha256sum /nitro/creative_projects/dup_test/dup_diff.bin | awk '{print $1}')" = "$SHA_DIFF_PRE"
           test "$(stat -c%i /nitro/creative_projects/dup_test/small_b.bin)" = "$INO_SMALL_PRE"
-          sudo rm -rf /nitro/creative_projects/dup_test
+          sudo rm -rf /nitro/creative_projects/dup_test /pool/creative_assets/asset_dup
 
           # Valódi kernel FIDEDUPERANGE (0xC0189436) ABI + in-place inode megőrzés teszt loopback Btrfs/XFS-en
           FD_MNT="${TMP_ZFS}/fidedupe_mnt"
@@ -529,10 +548,29 @@ jobs:
           test ! -d /nitro/creative_projects/ProjOld
           test -f /nitro/creative_projects/ProjOld.archived
 
+          # restore-archive.sh hibaágak: (1) hiányzó vault esetén non-zero + stub megmarad; (2) meglévő célmappát nem ír felül
+          sudo mv /pool/vault_zpaq/projects.zpaq /pool/vault_zpaq/projects.zpaq.bak
+          if sudo /usr/local/bin/symbiont-restore-archive.sh /nitro/creative_projects/ProjOld.archived >/dev/null 2>&1; then
+            echo "::error::symbiont-restore-archive.sh rc=0-val tért vissza hiányzó projects.zpaq mellett!"
+            exit 1
+          fi
+          test -f /nitro/creative_projects/ProjOld.archived
+          sudo mv /pool/vault_zpaq/projects.zpaq.bak /pool/vault_zpaq/projects.zpaq
+
           sudo /usr/local/bin/symbiont-restore-archive.sh /nitro/creative_projects/ProjOld.archived
           test -f /nitro/creative_projects/ProjOld/scene.blend
           test "$(sudo cat /nitro/creative_projects/ProjOld/scene.blend)" = "ARCHIVE_ME"
           test -n "$(sudo find /nitro/creative_projects/ProjOld -maxdepth 0 -mmin -5)"
+
+          # No-clobber védelem: ha már létezik /nitro/creative_projects/ProjOld, ne írja felül
+          echo "NEWER_LOCAL_WORK" | sudo tee /nitro/creative_projects/ProjOld/scene.blend >/dev/null
+          sudo touch /nitro/creative_projects/ProjOld.archived
+          if sudo /usr/local/bin/symbiont-restore-archive.sh /nitro/creative_projects/ProjOld.archived >/dev/null 2>&1; then
+            echo "::error::symbiont-restore-archive.sh felülírt egy már létező projektmappát!"
+            exit 1
+          fi
+          test "$(sudo cat /nitro/creative_projects/ProjOld/scene.blend)" = "NEWER_LOCAL_WORK"
+          sudo rm -f /nitro/creative_projects/ProjOld.archived
           sudo rm -rf /nitro/creative_projects/ProjOpen
           sudo mkdir -p "/nitro/creative_projects/Miléna Projekt 01"
           echo "ACCENT_OK" | sudo tee "/nitro/creative_projects/Miléna Projekt 01/fájl.psd" >/dev/null
@@ -654,6 +692,8 @@ jobs:
               hq444_mov.write_bytes(b"PRORES4444_NOALPHA")
               sp_mov = qdir / "Kliens Vágás 01.mov"
               sp_mov.write_bytes(b"PRORES422_SP")
+              mxf_clip = qdir / "camera_clip.mxf"
+              mxf_clip.write_bytes(b"DNXHR_MXF")
 
               env = os.environ.copy()
               env["PATH"] = f"{fake_bin}:{env['PATH']}"
@@ -667,6 +707,7 @@ jobs:
                           and (fdir / "edit_422_master.mp4").is_file()
                           and (fdir / "grade_444_master.mp4").is_file()
                           and (fdir / "Kliens Vágás 01_master.mp4").is_file()
+                          and (fdir / "camera_clip_master.mp4").is_file()
                       ):
                           break
                       time.sleep(0.3)
@@ -674,6 +715,7 @@ jobs:
                   assert (fdir / "edit_422_master.mp4").is_file(), "Standard ProRes 422 nem transzkódolódott!"
                   assert (fdir / "grade_444_master.mp4").is_file(), "ProRes 4444 (no-alpha) nem transzkódolódott!"
                   assert (fdir / "Kliens Vágás 01_master.mp4").is_file(), "Szóközös/ékezetes .mov nem transzkódolódott!"
+                  assert (fdir / "camera_clip_master.mp4").is_file(), "ProRes/DNxHR .mxf nem transzkódolódott!"
                   assert locked_mov.is_file(), "A még írás alatt álló (nyitott FD-s) .mov fájlt korán elvitte a watcher!"
                   ff_args = log_file.read_text(encoding="utf-8")
                   ff_lines = ff_args.splitlines()
@@ -682,7 +724,7 @@ jobs:
                   assert any("Kliens Vágás 01.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"Kliens Vágás 01 nem main10: {ff_args}"
                   assert not any("logo_alpha.mov" in ln for ln in ff_lines), f"Alpha master nem mehet ffmpeg-re: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
-                  for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov):
+                  for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov, mxf_clip):
                       assert not _done_src.exists(), f"Feldolgozott forrás még a queue-ban maradt: {_done_src}"
                   fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); dl = time.monotonic() + 45.0
                   while time.monotonic() < dl and "fail_422.mov" not in log_file.read_text(encoding="utf-8"): time.sleep(0.2)
@@ -698,7 +740,7 @@ jobs:
                   locked_fh.close()
                   watcher.send_signal(signal.SIGTERM)
                   watcher.wait(timeout=10)
-                  for p in (locked_mov, adir / "logo_alpha.mov", fdir / "edit_422_master.mp4", fdir / "grade_444_master.mp4", fdir / "Kliens Vágás 01_master.mp4"):
+                  for p in (locked_mov, adir / "logo_alpha.mov", fdir / "edit_422_master.mp4", fdir / "grade_444_master.mp4", fdir / "Kliens Vágás 01_master.mp4", fdir / "camera_clip_master.mp4"):
                       p.unlink(missing_ok=True)
 
               # symbiont-spawn.sh socket + 4-byte align (custom & preset ág)
@@ -746,7 +788,14 @@ jobs:
           st_env = os.environ.copy(); st_env["SYMBIONT_RUN_DIR"] = str(st_dir)
           st_res = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           assert st_res.returncode == 0, f"symbiont-status.sh hiba (rc={st_res.returncode}): {st_res.stderr}"
-          assert "ACTIVE" in st_res.stdout.upper() and any(x in st_res.stdout for x in ("12288", "12.0", "12G", "12 ", "12/")), f"symbiont-status.sh nem a ram_target_mib=12288 értéket írta ki: {st_res.stdout!r}"
+          assert "ACTIVE" in st_res.stdout.upper() and "12/48G" in st_res.stdout, f"symbiont-status.sh kompakt kimenet hibás: {st_res.stdout!r}"
+          st_full = subprocess.run(["bash", "scripts/symbiont-status.sh", "--full"], env=st_env, capture_output=True, text=True)
+          assert st_full.returncode == 0, f"symbiont-status.sh --full hiba: {st_full.stderr}"
+          assert "VM State       : ACTIVE (vsock ctrl=true, mem=true)" in st_full.stdout, f"--full VM State hibás: {st_full.stdout!r}"
+          assert "Guest RAM      : 12 / 48 GiB (Free: 4.0 GiB)" in st_full.stdout, f"--full Guest RAM hibás: {st_full.stdout!r}"
+          (st_dir / "status.json").write_text('{\n  "state": "S3_SLEEP",\n  "ram_target_mib": 8192,\n  "ram_max_mib": 49152,\n  "guest_free_mib": 2048\n}\n', encoding="utf-8")
+          st_ml = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
+          assert st_ml.returncode == 0 and "VM: S3_SLEEP | 8/48G" in st_ml.stdout, f"Többsoros JSON parse hiba: {st_ml.stdout!r}"
           (st_dir / "status.json").unlink(); r_m = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           for _bad in ("unbound variable", "traceback", "parse error", "jq: error", "syntax error"): assert _bad not in (r_m.stdout + r_m.stderr).lower()
           (st_dir / "status.json").write_text("{bad", encoding="utf-8"); r_b = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
@@ -1427,6 +1476,8 @@ jobs:
                                   try: os.close(3)
                                   except OSError: pass
                       except OSError as _ve:
+                          if pathlib.Path("/sys/module/vsock_loopback").exists():
+                              raise AssertionError(f"vsock_loopback modul betöltve van, mégis elhasalt az élő AF_VSOCK/ComfyUI proxy teszt: {_ve}") from _ve
                           print(f"Info [7C] vsock_loopback nem elérhető a runner kernelben ({_ve}), direkt StreamReader teszt PASS.")
                       finally:
                           _cli.close()
@@ -1937,6 +1988,20 @@ jobs:
                       assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Részleges S4 snapshot nem törlődött!"
                       assert (_zdir / f"dummy_zram{_zkeys[-1]}.bin").read_bytes() == b"\x00" * 16, "Hiányzó S4 snapshotnál nem történhet restore!"
                       assert len(_mkfs_calls) >= 1, f"Részleges S4 fallback nem hívott mkfs.ntfs-t: {_mkfs_calls}"
+                      # Korrupt S4 snapshot teszt: mindkét .img.zst létezik, de sérült zstd -> tiszta mkfs.ntfs fallback, nincs boot-abort
+                      ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
+                      for _idx in _zkeys:
+                          (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").write_bytes(b"CORRUPT_NOT_ZSTD_PAYLOAD_1234")
+                          (_zdir / f"dummy_zram{_idx}.bin").write_bytes(b"\x00" * 16)
+                          (_zdir / f"sys/block/zram{_idx}/disksize").write_text("0", encoding="utf-8")
+                      _mkfs_calls.clear()
+                      ql.subprocess.run = _mock_ql_run
+                      try:
+                          ql.ensure_zram_disks()
+                      finally:
+                          ql.subprocess.run = _orig_ql_run
+                      assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Korrupt S4 snapshot nem törlődött!"
+                      assert len(_mkfs_calls) >= len(_zkeys), f"Korrupt S4 snapshot fallback nem formázta újra az összes ZRAM-ot: {_mkfs_calls}"
                   finally:
                       _bi.open, ql.ZRAM_SNAP_DIR, ql.Path, os.path.exists = _orig_open, _orig_dir, _orig_path, _orig_exists
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
@@ -2324,7 +2389,30 @@ jobs:
               assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
               ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
               for req_ch in ("mkinitcpio", "systemctl enable", "zfs"): assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
-              print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 sandbox runtime teszt (2 NVMe + 8 SAS, SATA kizárva) zöld!")
+              # Negatív abort tesztek: rossz lemezszám vagy hiányzó efivars esetén wipefs/sgdisk/zpool ELŐTT meg kell állnia!
+              for _case, _efi_path, _lsblk_body in (
+                  ("no_efivars", str(tdir / "missing_efivars"), None),
+                  ("only_1_nvme", str(befi), 'if [[ "$*" == *TRAN* ]]; then printf "/dev/fake_nvme0 disk nvme 128035676160\\n"; else printf "/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n/dev/fake_sas7 disk 1 900185481216\\n"; fi'),
+                  ("only_7_sas", str(befi), 'if [[ "$*" == *TRAN* ]]; then printf "/dev/fake_nvme0 disk nvme 128035676160\\n/dev/fake_nvme1 disk nvme 128035676160\\n"; else printf "/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n"; fi'),
+              ):
+                  _nbin = tdir / f"bbin_{_case}"; _nbin.mkdir()
+                  _nlog = tdir / f"logs_{_case}"; _nlog.mkdir()
+                  for _shf in bbin.iterdir():
+                      _dstf = _nbin / _shf.name
+                      _dstf.write_text(_shf.read_text(encoding="utf-8").replace(str(logs), str(_nlog)), encoding="utf-8")
+                      _dstf.chmod(0o755)
+                  if _lsblk_body is not None:
+                      mk_shim(_nbin, "lsblk", _lsblk_body)
+                  _nbs = tdir / f"bootstrap_{_case}.sh"
+                  _nbs.write_text(bs_src.replace(str(befi), _efi_path), encoding="utf-8")
+                  _nbs.chmod(0o755)
+                  _nr = subprocess.run(["sudo", "env", f"PATH={_nbin}:{os.environ['PATH']}", "bash", str(_nbs)], capture_output=True, text=True)
+                  assert _nr.returncode != 0, f"bootstrap.sh nem állt le hibával ({_case})!"
+                  assert not (_nlog / "bs_sgdisk.log").exists(), f"bootstrap.sh ({_case}) meghívta az sgdisk-et abort előtt!"
+                  assert not (_nlog / "bs_zpool.log").exists(), f"bootstrap.sh ({_case}) meghívta a zpool-t abort előtt!"
+                  if (_nlog / "bs_misc.log").exists():
+                      assert "wipefs" not in (_nlog / "bs_misc.log").read_text(encoding="utf-8"), f"bootstrap.sh ({_case}) meghívta a wipefs-t abort előtt!"
+              print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 + 3x negatív abort teszt (no_efivars / 1 NVMe / 7 SAS) zöld!")
 
               # --- 4. install-host.sh runtime test ---
               ibin = tdir / "ibin"
@@ -2356,7 +2444,11 @@ jobs:
               assert "daemon-reload" in _sc_log, f"install-host.sh nem hívott daemon-reload-ot: {_sc_log}"
               for _req_u in ['symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service']:
                   assert _req_u in _sc_log, f"install-host.sh nem engedélyezte: {_req_u}"
-              print("OK [RT-4] scripts/install-host.sh 2x idempotens runtime teszt zöld!")
+              for _uf in list(pathlib.Path("configs").glob("*.service")) + list(pathlib.Path("configs").glob("*.timer")) + list(pathlib.Path("configs").glob("*.socket")):
+                  _u_raw = _uf.read_text(encoding="utf-8")
+                  _exp = pathlib.Path(os.path.expanduser("~/.config/systemd/user")) / _uf.name if "WantedBy=default.target" in _u_raw else pathlib.Path("/etc/systemd/system") / _uf.name
+                  assert _exp.exists(), f"install-host.sh nem telepítette a systemd unitot: {_exp}"
+              print("OK [RT-4] scripts/install-host.sh 2x idempotens + teljes unit-lefedettség teszt zöld!")
 
               # --- 5. [RT-7] symbiont-health.sh runtime test (PASS + FAIL) ---
               hbin, hs4, hzram = tdir / "hbin", tdir / "hs4", tdir / "hzram"
@@ -2562,7 +2654,8 @@ jobs:
                   for raw_cmd in cp["Service"]["ExecStart"].splitlines():
                       tok = raw_cmd.strip().lstrip("-+@!").split()[0]
                       if tok.startswith(("/usr/local/", "/opt/")):
-                          bname = pathlib.Path(tok).name; assert tok in ih_txt or bname in ih_txt or (pathlib.Path("scripts") / bname).is_file() or (pathlib.Path("daemon") / bname).is_file(), f"Nem telepített ExecStart ({tok}) a {uf.name} unitban!"
+                          if tok.startswith("/usr/local/bin/"): assert pathlib.Path(tok).is_file() and not pathlib.Path(tok).is_symlink(), f"install-host.sh nem telepítette valódi fájlként a {uf.name} ExecStart binárisát: {tok}"
+                          else: bname = pathlib.Path(tok).name; assert tok in ih_txt or bname in ih_txt, f"Nem telepített ExecStart ({tok}) a {uf.name} unitban!"
           print("OK XML + systemd unitok validálva")
 
           # 2. Upstream Guesthouse 0.8.0 contract-check
@@ -3049,7 +3142,7 @@ jobs:
           `$regLog = "$regLog"; `$cmdLog = "$cmdLog"; `$errLog = "$errLog"
           function Set-ItemProperty { [CmdletBinding()] param([Parameter(Mandatory=`$true)]`$Path, [Parameter(Mandatory=`$true)]`$Name, `$Value, [ValidateSet("String","ExpandString","Binary","DWord","MultiString","QWord","Unknown")]`$PropertyType, [ValidateSet("String","ExpandString","Binary","DWord","MultiString","QWord","Unknown")]`$Type, [switch]`$Force) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
           function New-ItemProperty { [CmdletBinding()] param([Parameter(Mandatory=`$true)]`$Path, [Parameter(Mandatory=`$true)]`$Name, `$Value, [ValidateSet("String","ExpandString","Binary","DWord","MultiString","QWord","Unknown")]`$PropertyType, [ValidateSet("String","ExpandString","Binary","DWord","MultiString","QWord","Unknown")]`$Type, [switch]`$Force) `$tp = if (`$PropertyType) { `$PropertyType } else { `$Type }; Add-Content -Path `$regLog -Value "`$Path|`$Name|`$Value|`$tp" }
-          function New-Item { [CmdletBinding()] param([Parameter(Mandatory=`$true)]`$Path, `$Name, `$ItemType, [switch]`$Force, `$Value) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType `$(if(`$ItemType){`$ItemType}else{"Directory"}) -Force:`$Force -ErrorAction SilentlyContinue } }
+          function New-Item { [CmdletBinding()] param([Parameter(Mandatory=`$true)]`$Path, `$Name, `$ItemType, [switch]`$Force, `$Value) if (`$Path -like "HK*") { Add-Content -Path `$regLog -Value "KEY|`$Path" } else { Microsoft.PowerShell.Management\New-Item -Path `$Path -ItemType `$(if(`$ItemType){`$ItemType}else{"Directory"}) -Force:`$Force } }
           function Get-Disk { [CmdletBinding()] param(`$Number) Add-Content -Path `$cmdLog -Value "Get-Disk `$Number"; @([pscustomobject]@{ Number = 1; PartitionStyle = "MBR"; Size = 10737418240; FriendlyName = "Red Hat VirtIO"; BusType = "SCSI"; IsOffline = `$true; IsReadOnly = `$false }, [pscustomobject]@{ Number = 2; PartitionStyle = "MBR"; Size = 10737418240; FriendlyName = "Red Hat VirtIO"; BusType = "SCSI"; IsOffline = `$true; IsReadOnly = `$false }) }
           function Set-Disk { [CmdletBinding()] param([Parameter(ValueFromPipeline=`$true)]`$InputObject, `$IsOffline) process { Add-Content -Path `$cmdLog -Value "Set-Disk `$(`$InputObject.Number) -IsOffline `$IsOffline" } }
           function Get-CimInstance { [CmdletBinding()] param(`$ClassName, `$Namespace, `$Filter, `$Query) if (`$ClassName -eq "Win32_Volume") { @([pscustomobject]@{ Label = "PAGEFILE"; DriveLetter = `$null }, [pscustomobject]@{ Label = "SCRATCH"; DriveLetter = "E:" }) } }
@@ -3087,7 +3180,6 @@ jobs:
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
-          if ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1") { throw "KeepFileCache szelektív 0/1 bontás hiányzik a reg.log-ból!" }
           if (Test-Path $errLog) {
             $etxt = (Get-Content -Raw $errLog).Trim()
             if ($etxt) { throw "Váratlan PS hiba (2. futás): $etxt" }

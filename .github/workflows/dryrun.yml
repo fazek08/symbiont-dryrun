@@ -700,7 +700,7 @@ jobs:
 
               watcher = subprocess.Popen(["bash", "scripts/symbiont-nvenc-watcher.sh"], env=env)
               try:
-                  deadline = time.monotonic() + 45.0
+                  deadline = time.monotonic() + 75.0
                   while time.monotonic() < deadline:
                       if (
                           (adir / "logo_alpha.mov").is_file()

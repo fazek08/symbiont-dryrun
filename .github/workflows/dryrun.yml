@@ -1576,12 +1576,10 @@ jobs:
                       _cr, _cw = await asyncio.open_unix_connection(str(mod.GUEST_CTRL_SOCK))
                       _cw.write(b"SPAWN_HEAD 1 2560 1440 W:\\Adobe\\Photoshop.exe\n")
                       await _cw.drain()
-                      await asyncio.sleep(0.1)
-                      assert daemon.stage2_done is False and any("SPAWN_HEAD 1 2560 1440" in c for c in guest_ctrls), f"handle_ctrl_client SPAWN_HEAD wake hiba: s2={daemon.stage2_done}, ctrls={guest_ctrls}"
+                      await _w(lambda: (not daemon.stage2_done) and any("SPAWN_HEAD 1 2560 1440" in c for c in guest_ctrls), lim=3.0)
                       _cw.write(b"PREPARE_S4\n")
                       await _cw.drain()
-                      await asyncio.sleep(0.05)
-                      assert daemon.stage3_done is True and "PREPARE_S4" in guest_ctrls, f"handle_ctrl_client PREPARE_S4 hiba: s3={daemon.stage3_done}, ctrls={guest_ctrls}"
+                      await _w(lambda: daemon.stage3_done and ("PREPARE_S4" in guest_ctrls), lim=3.0)
                       _cw.close(); await _cw.wait_closed()
                   finally:
                       ctrl_srv.close()

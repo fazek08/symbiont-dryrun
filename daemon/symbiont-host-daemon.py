@@ -59,13 +59,16 @@ RING0_CPUS = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
 
 
 def _escape_xdg_exec_arg(value: str) -> str:
-    return (
-        value.replace("\\", "\\\\")
+    exec_escaped = (
+        value.replace("\r", "")
+        .replace("\n", "")
+        .replace("\\", "\\\\")
         .replace('"', '\\"')
         .replace("$", "\\$")
         .replace("`", "\\`")
         .replace("%", "%%")
     )
+    return exec_escaped.replace("\\", "\\\\")
 
 
 class SymbiontHostDaemon:

@@ -1158,7 +1158,7 @@ jobs:
           df = tmp / "test-photoshop.desktop"
           df.write_text(
               "[Desktop Entry]\nType=Application\nName=Adobe Photoshop\n"
-              f"Exec=/usr/local/bin/symbiont-spawn.sh photoshop {esc}\nCategories=Graphics;\n",
+              f'Exec=/usr/local/bin/symbiont-spawn.sh photoshop "{esc}"\nCategories=Graphics;\n',
               encoding="utf-8",
           )
           subprocess.run(["desktop-file-validate", str(df)], check=True)

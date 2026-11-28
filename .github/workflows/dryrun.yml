@@ -31,7 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
             zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
             qemu-system-x86 ovmf virtiofsd \
-            weston desktop-file-utils shared-mime-info duperemove busybox-static cpio
+            weston desktop-file-utils shared-mime-info btrfs-progs xfsprogs busybox-static cpio
           rustup component add clippy
           command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
@@ -378,6 +378,7 @@ jobs:
 
           TMP_ZFS="$(mktemp -d /tmp/symbiont-zfs-XXXXXX)"
           cleanup_zfs() {
+            sudo umount -lf "${TMP_ZFS}/fidedupe_mnt" 2>/dev/null || true
             sudo zpool destroy -f nitro 2>/dev/null || true
             sudo zpool destroy -f pool 2>/dev/null || true
             for f in "$TMP_ZFS"/*.img; do
@@ -455,6 +456,13 @@ jobs:
           sudo mkdir -p /nitro/creative_projects/dup_test
           sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_test/dup_a.bin bs=1M count=4 status=none
           sudo cp --reflink=never /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
+          # Negatív esetek: azonos 64 KiB prefix + eltérő farok (4 MiB), valamint < 1 MiB fájlpár
+          sudo dd if=/nitro/creative_projects/dup_test/dup_a.bin of=/nitro/creative_projects/dup_test/dup_diff.bin bs=1M count=1 status=none
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_test/dup_diff.bin bs=1M count=3 seek=1 conv=notrunc status=none
+          sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_test/small_a.bin bs=512K count=1 status=none
+          sudo cp --reflink=never /nitro/creative_projects/dup_test/small_a.bin /nitro/creative_projects/dup_test/small_b.bin
+          SHA_DIFF_PRE=$(sha256sum /nitro/creative_projects/dup_test/dup_diff.bin | awk '{print $1}')
+          INO_SMALL_PRE=$(stat -c%i /nitro/creative_projects/dup_test/small_b.bin)
           sudo zpool sync nitro
           BCL_PRE=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
           sudo rm -f /var/cache/symbiont_brt_nitro.json
@@ -468,7 +476,43 @@ jobs:
           echo "Info [3B] BRT dedupe mode=${BRT_MODE}"
           test "$BRT_MODE" = "fideduperange" -o "$BRT_MODE" = "ficlonerange"
           cmp -s /nitro/creative_projects/dup_test/dup_a.bin /nitro/creative_projects/dup_test/dup_b.bin
+          test "$(sha256sum /nitro/creative_projects/dup_test/dup_diff.bin | awk '{print $1}')" = "$SHA_DIFF_PRE"
+          test "$(stat -c%i /nitro/creative_projects/dup_test/small_b.bin)" = "$INO_SMALL_PRE"
           sudo rm -rf /nitro/creative_projects/dup_test
+
+          # Valódi kernel FIDEDUPERANGE (0xC0189436) ABI + in-place inode megőrzés teszt loopback Btrfs/XFS-en
+          FD_MNT="${TMP_ZFS}/fidedupe_mnt"
+          FD_IMG="${TMP_ZFS}/fidedupe.img"
+          sudo mkdir -p "$FD_MNT"
+          truncate -s 320M "$FD_IMG"
+          LO_FD=$(sudo losetup --find --show "$FD_IMG")
+          FD_FS=""
+          if sudo mkfs.btrfs -f -q "$LO_FD" && sudo mount -t btrfs "$LO_FD" "$FD_MNT" 2>/dev/null; then
+            FD_FS="btrfs"
+          elif sudo mkfs.xfs -f -q -m reflink=1 "$LO_FD" && sudo mount -t xfs "$LO_FD" "$FD_MNT" 2>/dev/null; then
+            FD_FS="xfs"
+          else
+            sudo losetup -d "$LO_FD" || true
+            echo "::error::Sem Btrfs, sem XFS reflink nem csatolható a FIDEDUPERANGE ABI teszthez!"
+            exit 1
+          fi
+          sudo mkdir -p "${FD_MNT}/proj"
+          sudo dd if=/dev/urandom of="${FD_MNT}/proj/a.bin" bs=1M count=4 status=none
+          sudo cp --reflink=never "${FD_MNT}/proj/a.bin" "${FD_MNT}/proj/b.bin"
+          sudo dd if="${FD_MNT}/proj/a.bin" of="${FD_MNT}/proj/diff.bin" bs=1M count=1 status=none
+          sudo dd if=/dev/urandom of="${FD_MNT}/proj/diff.bin" bs=1M count=3 seek=1 conv=notrunc status=none
+          FD_INO_PRE=$(stat -c%i "${FD_MNT}/proj/b.bin")
+          FD_DIFF_SHA=$(sha256sum "${FD_MNT}/proj/diff.bin" | awk '{print $1}')
+          python3 -c 'import pathlib, re, sys; t = pathlib.Path("/usr/local/bin/symbiont-tiering-gc.sh").read_text(encoding="utf-8"); m = re.search(r"python3 - \"\$hash_db\" \"\$\{dedup_targets\[@\]\}\" << \x27PY\x27 \|\| true\n(.*?)\nPY", t, re.S); assert m; pathlib.Path(sys.argv[1]).write_text(m.group(1), encoding="utf-8")' "${TMP_ZFS}/brt_embed.py"
+          sudo python3 "${TMP_ZFS}/brt_embed.py" "${TMP_ZFS}/fd_cache.json" "${FD_MNT}/proj"
+          FD_MODE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("__mode__", ""))' "${TMP_ZFS}/fd_cache.json")
+          echo "Info [3B] Kernel FIDEDUPERANGE teszt (${FD_FS}): mode=${FD_MODE}"
+          test "$FD_MODE" = "fideduperange"
+          test "$(stat -c%i "${FD_MNT}/proj/b.bin")" = "$FD_INO_PRE"
+          cmp -s "${FD_MNT}/proj/a.bin" "${FD_MNT}/proj/b.bin"
+          test "$(sha256sum "${FD_MNT}/proj/diff.bin" | awk '{print $1}')" = "$FD_DIFF_SHA"
+          sudo umount "$FD_MNT"
+          sudo losetup -d "$LO_FD"
           sudo rm -f /nitro/creative_projects/brt_src.bin /nitro/creative_projects/brt_clone.bin
 
           sudo mkdir -p /nitro/creative_projects/ProjOld /nitro/creative_projects/ProjOpen
@@ -698,11 +742,11 @@ jobs:
                   s_view.close()
 
           st_dir = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-status-"))
-          (st_dir / "status.json").write_text('{"state":"ACTIVE","ram_mib":8192,"ram_max_mib":49152}', encoding="utf-8")
+          (st_dir / "status.json").write_text('{"state":"ACTIVE","focused":true,"ram_target_mib":12288,"ram_max_mib":49152,"guest_free_mib":4096,"mem_connected":true,"ctrl_connected":true,"updated_at":1795700000}', encoding="utf-8")
           st_env = os.environ.copy(); st_env["SYMBIONT_RUN_DIR"] = str(st_dir)
           st_res = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           assert st_res.returncode == 0, f"symbiont-status.sh hiba (rc={st_res.returncode}): {st_res.stderr}"
-          assert "ACTIVE" in st_res.stdout.upper() and any(x in st_res.stdout for x in ("8192","8.0","8G","8 "))
+          assert "ACTIVE" in st_res.stdout.upper() and any(x in st_res.stdout for x in ("12288", "12.0", "12G", "12 ", "12/")), f"symbiont-status.sh nem a ram_target_mib=12288 értéket írta ki: {st_res.stdout!r}"
           (st_dir / "status.json").unlink(); r_m = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           for _bad in ("unbound variable", "traceback", "parse error", "jq: error", "syntax error"): assert _bad not in (r_m.stdout + r_m.stderr).lower()
           (st_dir / "status.json").write_text("{bad", encoding="utf-8"); r_b = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
@@ -1309,11 +1353,13 @@ jobs:
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
                   # 5b. _vsock_ctrl_reader (5002 guest -> host) & _compute_zram_pressure (/proc/meminfo + arcstats)
                   _crdr = asyncio.StreamReader()
-                  _crdr.feed_data(b"OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop\n")
+                  _crdr.feed_data(b"OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop\nCLOSE_HEAD 2\nCLIPBOARD_HOST aGVsbG8=\n")
                   _crdr.feed_eof()
                   await asyncio.wait_for(daemon._vsock_ctrl_reader(_crdr), timeout=2.0)
                   await asyncio.sleep(0.05)
                   assert any("OPEN_HEAD 1 1920 1080" in _vc for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította az OPEN_HEAD-et: {viewer_cmds}"
+                  assert any(_vc == "CLOSE_HEAD 2" for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította a CLOSE_HEAD-et: {viewer_cmds}"
+                  assert any(_vc == "CLIPBOARD_SET aGVsbG8=" for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította a CLIPBOARD_HOST-ot: {viewer_cmds}"
                   import builtins as _bi7
                   _zp_dir = tmp / "fake_proc"
                   (_zp_dir / "proc/spl/kstat/zfs").mkdir(parents=True, exist_ok=True)
@@ -1483,6 +1529,94 @@ jobs:
                   await asyncio.sleep(0.05)
                   assert "WAKE_ACTIVE" in guest_ctrls and c6_calls[-1] is True and cpu_calls[-1] == "8-13,24-29", "FOCUS_IN mellékhatás hibás!"
                   assert daemon.target_ram_bytes >= 16 * 1024**3, "Stage 2 után a FOCUS_IN nem állította vissza a pre_hollow_ram_bytes értéket!"
+                  # 7b. Stage 3 export_queue blokkolás + _focus_epoch abort race (Stage 2 sleep közbeni FOCUS_IN)
+                  _eq_root = tmp / "fake_eq"
+                  _eq_dir = _eq_root / "nitro/render_cache/export_queue"
+                  _eq_dir.mkdir(parents=True, exist_ok=True)
+                  (_eq_dir / "active.mov").write_bytes(b"MOV")
+                  _orig_p_eq = mod.Path
+                  mod.Path = lambda arg: (_eq_root / str(arg).lstrip("/")) if str(arg).startswith("/nitro/render_cache") else _orig_p_eq(arg)
+                  try:
+                      daemon.focused = False
+                      daemon.stage1_done = True
+                      daemon.stage2_done = True
+                      daemon.stage3_done = False
+                      daemon.unfocused_since = time.monotonic() - 950.0
+                      guest_ctrls.clear()
+                      await daemon.lifecycle_tick()
+                      assert daemon.stage3_done is False and "SLEEP_S3" not in guest_ctrls, "Nem üres export_queue mellett lefutott a Stage 3 S3!"
+                      (_eq_dir / "active.mov").unlink()
+                      await daemon.lifecycle_tick()
+                      assert daemon.stage3_done is True and "SLEEP_S3" in guest_ctrls, "Üres export_queue mellett sem futott le a Stage 3 S3!"
+                  finally:
+                      mod.Path = _orig_p_eq
+
+                  daemon.focused = False
+                  daemon.stage1_done = True
+                  daemon.stage2_done = False
+                  daemon.stage3_done = False
+                  daemon.mem_connected = True
+                  daemon.target_ram_bytes = 16 * 1024**3
+                  daemon.pre_hollow_ram_bytes = 16 * 1024**3
+                  daemon.guest_free_bytes = 10 * 1024**3
+                  daemon.unfocused_since = time.monotonic() - 65.0
+                  _race_task = asyncio.create_task(daemon.lifecycle_tick())
+                  await asyncio.sleep(0.05)
+                  await daemon.on_focus_in()
+                  await _race_task
+                  assert daemon.focused is True and daemon.stage2_done is False and daemon.target_ram_bytes == 16 * 1024**3, f"Stage 2 _focus_epoch race: focused={daemon.focused}, s2={daemon.stage2_done}, ram={daemon.target_ram_bytes}"
+
+                  # 7c. handle_ctrl_client (SPAWN_HEAD wake Stage 2/3-ból + PREPARE_S4 -> stage3_done)
+                  ctrl_srv = await asyncio.start_unix_server(daemon.handle_ctrl_client, path=str(mod.GUEST_CTRL_SOCK))
+                  try:
+                      daemon.focused = False
+                      daemon.stage2_done = True
+                      daemon.stage3_done = False
+                      guest_ctrls.clear()
+                      _cr, _cw = await asyncio.open_unix_connection(str(mod.GUEST_CTRL_SOCK))
+                      _cw.write(b"SPAWN_HEAD 1 2560 1440 W:\\Adobe\\Photoshop.exe\n")
+                      await _cw.drain()
+                      await asyncio.sleep(0.1)
+                      assert daemon.stage2_done is False and any("SPAWN_HEAD 1 2560 1440" in c for c in guest_ctrls), f"handle_ctrl_client SPAWN_HEAD wake hiba: s2={daemon.stage2_done}, ctrls={guest_ctrls}"
+                      _cw.write(b"PREPARE_S4\n")
+                      await _cw.drain()
+                      await asyncio.sleep(0.05)
+                      assert daemon.stage3_done is True and "PREPARE_S4" in guest_ctrls, f"handle_ctrl_client PREPARE_S4 hiba: s3={daemon.stage3_done}, ctrls={guest_ctrls}"
+                      _cw.close(); await _cw.wait_closed()
+                  finally:
+                      ctrl_srv.close()
+
+                  # 7d. sync_windows_apps() (.desktop generálás + ikon + elavult elemek törlése)
+                  _sa_root = tmp / "fake_sync_apps"
+                  _sa_stage = _sa_root / "nitro/win_appdata_static/SymbiontIcons"
+                  _sa_home = _sa_root / "home/dev"
+                  _sa_apps = _sa_home / ".local/share/applications"
+                  _sa_icons = _sa_home / ".local/share/icons/hicolor/256x256/apps"
+                  for _d in (_sa_stage, _sa_apps, _sa_icons):
+                      _d.mkdir(parents=True, exist_ok=True)
+                  (_sa_stage / "ps.png").write_bytes(b"\x89PNG\r\n\x1a\nMOCK")
+                  (_sa_stage / "apps.json").write_text(json.dumps([
+                      {"slug": "ps", "name": 'Photoshop "Pro" $100%', "displayId": 10, "exec": r"C:\Program Files\Adobe\PS.exe"}
+                  ]), encoding="utf-8")
+                  (_sa_apps / "symbiont-win-stale.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
+                  (_sa_icons / "symbiont-win-stale.png").write_bytes(b"OLD")
+                  _orig_p_sa, _orig_pw_sa, _orig_sp_sa = mod.Path, mod.pwd.getpwuid, mod.subprocess.run
+                  class _FakePw:
+                      pw_dir = str(_sa_home)
+                      pw_gid = os.getgid()
+                  mod.Path = lambda arg: (_sa_root / str(arg).lstrip("/")) if str(arg).startswith("/nitro/win_appdata_static") else _orig_p_sa(arg)
+                  mod.pwd.getpwuid = lambda _uid: _FakePw()
+                  mod.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a[0], 0)
+                  mod.SymbiontHostDaemon._last_manifest_mtime = 0.0
+                  try:
+                      mod.SymbiontHostDaemon.sync_windows_apps()
+                  finally:
+                      mod.Path, mod.pwd.getpwuid, mod.subprocess.run = _orig_p_sa, _orig_pw_sa, _orig_sp_sa
+                  _gen_df = _sa_apps / "symbiont-win-ps.desktop"
+                  assert _gen_df.is_file() and (_sa_icons / "symbiont-win-ps.png").is_file(), "sync_windows_apps() nem generálta a .desktop/.png fájlokat!"
+                  assert not (_sa_apps / "symbiont-win-stale.desktop").exists() and not (_sa_icons / "symbiont-win-stale.png").exists(), "sync_windows_apps() nem törölte a stale elemeket!"
+                  subprocess.run(["desktop-file-validate", str(_gen_df)], check=True)
+
                   ql_s4_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
                   for req_s4 in ("PREPARE_S4", "HIBERNATE_NOW", "system_powerdown"):
                       assert req_s4 in ql_s4_src, f"Hiányzó S4 shutdown elem a qemu-launch.py-ból: {req_s4}"
@@ -2649,6 +2783,7 @@ jobs:
               <OutputType>Exe</OutputType>
               <TargetFramework>net8.0-windows</TargetFramework>
               <PlatformTarget>x64</PlatformTarget>
+              <Nullable>enable</Nullable>
             </PropertyGroup>
             <ItemGroup>
               <Reference Include="..\out\win-check\SymbiontGuestCore.dll" />
@@ -2810,7 +2945,6 @@ jobs:
               progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, h2 });
               if (activeHeads.Contains(2u)) throw new Exception("DetachDynamicHead(2) nem távolította el a 2-es headet!");
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("DetachDynamicHead(2) nem reflow-olta a head3 OffsetX-et!");
-              if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("Head remove reflow hiba!");
           } finally { activeHeads.Clear(); }
 
           var asmTypes = typeof(InputPacket).Assembly.GetTypes();
@@ -2929,7 +3063,7 @@ jobs:
           $harnessFile = Join-Path $sb "run_harness.ps1"
           Set-Content -Path $harnessFile -Value $harness -Encoding utf8BOM
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
-          if (Test-Path $errLog) { $e1 = Get-Content -Raw $errLog; if ($e1 -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException|ArgumentException|IOException|UnauthorizedAccessException|MetadataException") { throw "PS hiba (1. futas): $e1" }; Remove-Item $errLog -Force }
+          if (Test-Path $errLog) { $e1 = (Get-Content -Raw $errLog).Trim(); if ($e1) { throw "Váratlan PS hiba (1. futás): $e1" }; Remove-Item $errLog -Force }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
 
           $rtxt = Get-Content -Raw $regLog
@@ -2955,8 +3089,8 @@ jobs:
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
           if ($rtxt -notmatch "KeepFileCache\|0" -or $rtxt -notmatch "KeepFileCache\|1") { throw "KeepFileCache szelektív 0/1 bontás hiányzik a reg.log-ból!" }
           if (Test-Path $errLog) {
-            $etxt = Get-Content -Raw $errLog
-            if ($etxt -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException|ArgumentException|IOException|UnauthorizedAccessException|MetadataException") { throw "Váratlan PS hiba a sandboxban: $etxt" }
+            $etxt = (Get-Content -Raw $errLog).Trim()
+            if ($etxt) { throw "Váratlan PS hiba (2. futás): $etxt" }
           }
           $bootInit = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-boot-init.ps1" -ErrorAction SilentlyContinue; Get-Item "C:\Windows\System32\symbiont-boot-init.ps1","C:\Symbiont\symbiont-boot-init.ps1" -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $bootInit) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-boot-init.ps1 fájlt!" }
@@ -2972,7 +3106,7 @@ jobs:
           Set-Content -Path $biHFile -Value $biHarness -Encoding utf8BOM
           Remove-Item $errLog -Force -ErrorAction SilentlyContinue
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $biHFile | Out-Null
-          if (Test-Path $errLog) { $ebi = Get-Content -Raw $errLog; if ($ebi -match "ParseException|CommandNotFoundException|ParameterBindingException|NullReferenceException|InvalidOperationException|MethodInvocationException|RuntimeException|ArgumentException|IOException|UnauthorizedAccessException|MetadataException") { throw "symbiont-boot-init.ps1 sandbox hiba: $ebi" } }
+          if (Test-Path $errLog) { $ebi = (Get-Content -Raw $errLog).Trim(); if ($ebi) { throw "symbiont-boot-init.ps1 váratlan sandbox hiba: $ebi" } }
           $ctxtAll = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           foreach ($dcmd in @("Set-Disk 1 -IsOffline False", "Set-Disk 2 -IsOffline False", "Set-CimInstance PAGEFILE P:", "Set-CimInstance SCRATCH Q:")) {
             if ($ctxtAll -notmatch [regex]::Escape($dcmd)) { throw "symbiont-boot-init.ps1 ZRAM csatolás hiányzik ($dcmd)!" }

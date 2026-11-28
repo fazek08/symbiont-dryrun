@@ -107,6 +107,7 @@ def ensure_zram_disks() -> None:
             Path(f"/sys/block/zram{idx}/comp_algorithm").write_text("lz4")
             size_path.write_text("10737418240")
 
+    restore_failed = False
     has_full_s4_snap = all((ZRAM_SNAP_DIR / f"zram{idx}.img.zst").is_file() for idx in ZRAM_LABELS)
     if has_full_s4_snap:
         def _restore_one(idx: int) -> None:
@@ -114,16 +115,24 @@ def ensure_zram_disks() -> None:
             with open(f"/dev/zram{idx}", "wb") as out_dev:
                 subprocess.run(["zstd", "-dc", str(snap)], stdout=out_dev, check=True)
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(_restore_one, ZRAM_LABELS.keys()))
-        clear_zram_s4_state()
-        return
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                list(pool.map(_restore_one, ZRAM_LABELS.keys()))
+        except (subprocess.CalledProcessError, OSError) as exc:
+            print(f"[!] Sérült S4 ZRAM snapshot, tiszta NTFS fallback ({exc})", flush=True)
+            restore_failed = True
+        else:
+            clear_zram_s4_state()
+            return
 
     clear_zram_s4_state()
     for idx, label in ZRAM_LABELS.items():
         dev = f"/dev/zram{idx}"
-        probe = subprocess.run(["blkid", "-o", "value", "-s", "TYPE", dev], capture_output=True, text=True)
-        if probe.stdout.strip() != "ntfs":
+        probe_type = ""
+        if not restore_failed:
+            probe = subprocess.run(["blkid", "-o", "value", "-s", "TYPE", dev], capture_output=True, text=True)
+            probe_type = probe.stdout.strip()
+        if restore_failed or probe_type != "ntfs":
             subprocess.run(["mkfs.ntfs", "-F", "-q", "-L", label, dev], check=True)
 
 

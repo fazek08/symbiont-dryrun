@@ -886,6 +886,7 @@ jobs:
                   ef = json.loads((groot / "etc/gpupv-flags.json").read_text(encoding="utf-8"))
                   assert any("mem-path=/proc/self/fd/12" in x for x in ef) and any("/run/symbiont/run/vgpu.sock" in x for x in ef), ef
                   print("OK guesthouse-import.sh teljes bash wrapper (580 FAIL + --iso FAIL + E2E pgrep/ISO/symlink) zöld!")
+                  subprocess.run(["sudo", "rm", "-rf", str(groot)], check=False)
 
 
           assert pathlib.Path("scripts/symbiont-preflight.sh").is_file(), "Hiányzó scripts/symbiont-preflight.sh!"

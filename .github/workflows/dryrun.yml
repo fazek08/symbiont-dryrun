@@ -451,7 +451,7 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
-          sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; if grep -Eiq "cannot receive|cannot send|dataset is busy|already exists|traceback|syntax error" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"; then exit 1; fi
+          grep -q "flock" /usr/local/bin/symbiont-zfs-sync.sh; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; test "$R1" -le 1 -a "$R2" -le 1; if grep -Eiq "cannot receive|cannot send|dataset is busy|already exists|traceback|syntax error" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"; then exit 1; fi
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
           sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
           for i in 1 2 3 4 5; do sudo zfs snapshot "nitro/creative_projects@auto-20260101T00000${i}Z"; done
@@ -740,6 +740,25 @@ jobs:
                   vram_f.write_text("4096", encoding="utf-8"); dl2 = time.monotonic() + 20.0
                   while time.monotonic() < dl2 and not (fdir / "lowvram_422_master.mp4").is_file(): time.sleep(0.2)
                   assert (fdir / "lowvram_422_master.mp4").is_file(), "VRAM felszabadulas utan nem indult el a lowvram_422!"
+                  import fcntl as _fl4
+                  with open("/run/symbiont-nvenc.lock", "r+b") as _lf4:
+                      try:
+                          _fl4.flock(_lf4.fileno(), _fl4.LOCK_EX | _fl4.LOCK_NB)
+                          raise AssertionError("symbiont-nvenc-watcher.sh nem tartja az exkluzív flock-ot a /run/symbiont-nvenc.lock fájlon!")
+                      except BlockingIOError:
+                          pass
+                  _w2 = subprocess.Popen(["bash", "scripts/symbiont-nvenc-watcher.sh"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                  try:
+                      if "-n" in pathlib.Path("scripts/symbiont-nvenc-watcher.sh").read_text(encoding="utf-8"):
+                          assert _w2.wait(timeout=5) is not None, "2. nvenc-watcher példány nem lépett ki azonnal flock -n mellett!"
+                      else:
+                          time.sleep(0.5)
+                          assert _w2.poll() is None
+                  finally:
+                      if _w2.poll() is None:
+                          _w2.send_signal(signal.SIGTERM)
+                          try: _w2.wait(timeout=3)
+                          except subprocess.TimeoutExpired: _w2.kill(); _w2.wait()
                   for p in (fm, lm, qdir / "failed" / "fail_422.mov", fdir / "lowvram_422_master.mp4"): p.unlink(missing_ok=True)
               finally:
                   locked_fh.close()
@@ -1132,7 +1151,7 @@ jobs:
                   if not re.search(rf'\b{br}\b', nv_txt):
                       errors.append(f"Guesthouse backend-nvidia már nem hivatkozik a {br} branch-re (frissítsd a Symbiont driver gate-eket!)")
               if not re.search(r'(?i)turing|tu104|0x160', nv_txt):
-                  warnings.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
+                  errors.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
               print("OK [6A.3] backend-nvidia branch gate ellenőrzve")
 
           vm_args_txt = "\n".join(v for k, v in gh_rs.items() if "vm_args" in k)
@@ -2108,7 +2127,7 @@ jobs:
                       finally:
                           ql.subprocess.run = _orig_ql_run
                       assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Korrupt S4 snapshot nem törlődött!"
-                      assert len(_mkfs_calls) >= len(_zkeys), f"Korrupt S4 snapshot fallback nem formázta újra az összes ZRAM-ot: {_mkfs_calls}"
+                      assert len(_mkfs_calls) == len(_zkeys), f"Korrupt S4 snapshot fallback nem pontosan {len(_zkeys)} ZRAM-ot formázott újra: {_mkfs_calls}"
                   finally:
                       _bi.open, ql.ZRAM_SNAP_DIR, ql.Path, os.path.exists = _orig_open, _orig_dir, _orig_path, _orig_exists
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
@@ -2552,7 +2571,33 @@ jobs:
                   assert not (_nlog / "bs_zpool.log").exists(), f"bootstrap.sh ({_case}) meghívta a zpool-t abort előtt!"
                   if (_nlog / "bs_misc.log").exists():
                       assert "wipefs" not in (_nlog / "bs_misc.log").read_text(encoding="utf-8"), f"bootstrap.sh ({_case}) meghívta a wipefs-t abort előtt!"
-              print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 + 3x negatív abort teszt (no_efivars / 1 NVMe / 7 SAS) zöld!")
+              import re as _re3
+              _m_rbi = _re3.search(r"resolve_by_id\(\)\s*\{.*?\n\}", pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8"), _re3.S)
+              assert _m_rbi, "bootstrap.sh: hiányzik a resolve_by_id() függvény!"
+              _rdev, _rbyid = tdir / "rbi_dev", tdir / "rbi_byid"
+              _rdev.mkdir(); _rbyid.mkdir()
+              for _dn in ("nvme0n1", "nvme1n1", "sda", "sdb", "orphan"):
+                  (_rdev / _dn).write_text("", encoding="utf-8")
+              (_rbyid / "nvme-KingSpec_0-part1").symlink_to(_rdev / "nvme0n1")
+              (_rbyid / "nvme-KingSpec_0").symlink_to(_rdev / "nvme0n1")
+              (_rbyid / "eui.0011223344556677").symlink_to(_rdev / "nvme1n1")
+              (_rbyid / "wwn-0x5000cca000000001-part2").symlink_to(_rdev / "sda")
+              (_rbyid / "wwn-0x5000cca000000001").symlink_to(_rdev / "sda")
+              (_rbyid / "scsi-35000cca000000002").symlink_to(_rdev / "sdb")
+              _rbi_fn = _m_rbi.group(0).replace("/dev/disk/by-id", str(_rbyid))
+              _rbi_sh = "\n".join([
+                  "#!/usr/bin/env bash", "set -euo pipefail", _rbi_fn,
+                  f'[[ "$(resolve_by_id "{_rdev}/nvme0n1" "nvme")" == "{_rbyid}/nvme-KingSpec_0" ]]',
+                  f'! resolve_by_id "{_rdev}/nvme1n1" "nvme" >/dev/null',
+                  f'[[ "$(resolve_by_id "{_rdev}/nvme1n1" "eui")" == "{_rbyid}/eui.0011223344556677" ]]',
+                  f'[[ "$(resolve_by_id "{_rdev}/sda" "wwn")" == "{_rbyid}/wwn-0x5000cca000000001" ]]',
+                  f'! resolve_by_id "{_rdev}/sdb" "wwn" >/dev/null',
+                  f'[[ "$(resolve_by_id "{_rdev}/sdb" "scsi")" == "{_rbyid}/scsi-35000cca000000002" ]]',
+                  f'! resolve_by_id "{_rdev}/orphan" "nvme" >/dev/null',
+              ])
+              _r_rbi = subprocess.run(["bash", "-c", _rbi_sh], capture_output=True, text=True)
+              assert _r_rbi.returncode == 0, f"bootstrap.sh resolve_by_id() hiba: {_r_rbi.stdout}\n{_r_rbi.stderr}"
+              print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 + 3x negatív abort + resolve_by_id (-part szűrés) teszt zöld!")
 
               # --- 4. install-host.sh runtime test ---
               ibin = tdir / "ibin"
@@ -3231,7 +3276,7 @@ jobs:
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x114, Value = 0 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x999, Value = 1 },
               }) dispPkt2.Invoke(null, new object?[] { extraPkt, null });
-              progT.GetMethod("InjectDropFiles", sbf)!.Invoke(null, new object[] { @"Z:	est.psd", -99999, -99999 });
+              progT.GetMethod("InjectDropFiles", sbf)!.Invoke(null, new object[] { @"Z:\test.psd", -99999, -99999 });
               var staleH2 = MkHead(2u, 800, 600);
               progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, staleH2 });
               if (!activeHeads.Contains(2u)) throw new Exception("DetachDynamicHead eltérő expectedSession mellett is eltávolította a 2-es headet!");
@@ -3350,7 +3395,7 @@ jobs:
           function Get-CimInstance { [CmdletBinding()] param(`$ClassName, `$Namespace, `$Filter, `$Query) if (`$ClassName -eq "Win32_Volume") { @([pscustomobject]@{ Label = "PAGEFILE"; DriveLetter = `$null }, [pscustomobject]@{ Label = "SCRATCH"; DriveLetter = "E:" }) } }
           function Set-CimInstance { [CmdletBinding()] param(`$InputObject, [hashtable]`$Property) Add-Content -Path `$cmdLog -Value "Set-CimInstance `$(`$InputObject.Label) `$(`$Property.DriveLetter)" }
           function Get-Service { [CmdletBinding()] param(`$Name) Add-Content -Path `$cmdLog -Value "Get-Service `$Name"; if (`$Name -eq "VirtioFsSvc" -or `$Name -like "VirtioFs_*") { [pscustomobject]@{ Name = `$Name; Status = "Running" } } }
-          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask","Disable-MMAgent","Remove-CimInstance")) {
+          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","shutdown.exe","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask","Disable-MMAgent","Remove-CimInstance")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
           `$Error.Clear(); & "$sbPs1"
@@ -3417,4 +3462,13 @@ jobs:
           foreach ($dcmd in @("Set-Disk 1 -IsOffline False", "Set-Disk 2 -IsOffline False", "Set-CimInstance PAGEFILE P:", "Set-CimInstance SCRATCH Q:")) {
             if ($ctxtAll -notmatch [regex]::Escape($dcmd)) { throw "symbiont-boot-init.ps1 ZRAM csatolás hiányzik ($dcmd)!" }
           }
-          Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + symbiont-mount-virtiofs.cmd U..Z) zöld!" 
+          $sdHarness = $harness -replace [regex]::Escape("& `"$sbPs1`""), "& `"$sbPs1`" -AutoShutdown"
+          $sdHFile = Join-Path $sb "run_autoshutdown.ps1"
+          Set-Content -Path $sdHFile -Value $sdHarness -Encoding utf8BOM
+          Remove-Item $errLog, $cmdLog -Force -ErrorAction SilentlyContinue
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sdHFile | Out-Null
+          Unregister-ScheduledTask -TaskName "SymbiontVirtioFsMount" -Confirm:$false -ErrorAction SilentlyContinue
+          if (Test-Path $errLog) { $esd = (Get-Content -Raw $errLog).Trim(); if ($esd) { throw "guest-setup.ps1 -AutoShutdown váratlan PS hiba: $esd" } }
+          $sdCmds = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
+          if ($sdCmds -notmatch "shutdown|Stop-Computer") { throw "guest-setup.ps1 -AutoShutdown nem hívott shutdown / Stop-Computer parancsot!" }
+          Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + subst U..Z [4/7] + -AutoShutdown) zöld!" 

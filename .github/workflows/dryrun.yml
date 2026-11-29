@@ -11,7 +11,7 @@ on:
         default: "main"
 
 env:
-  GUESTHOUSE_REPO: https://github.com/ruxnhq/guesthouse.git
+  GUESTHOUSE_REPO: https://github.com/ruxnlabs/guesthouse.git
   GUESTHOUSE_BRANCH: main
   CARGO_TERM_COLOR: always
 

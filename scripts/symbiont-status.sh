@@ -60,7 +60,7 @@ svc_state() {
 
 VFS_COUNT="$(pgrep -cx virtiofsd 2>/dev/null || echo 0)"
 GH_RUNNING="stopped"
-pgrep -x guesthouse-daemon >/dev/null 2>&1 && GH_RUNNING="running"
+pgrep -f '(^|/)guesthouse-daemon( |$)' >/dev/null 2>&1 && GH_RUNNING="running"
 LAST_SYNC="$(systemctl show -p ExecMainExitTimestamp --value symbiont-zfs-sync.service 2>/dev/null || echo "n/a")"
 
 cat <<EOF

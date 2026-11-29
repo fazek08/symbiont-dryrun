@@ -51,7 +51,7 @@ if systemctl is-active --quiet symbiont-vm.service 2>/dev/null; then
     if (( VFS_COUNT < 6 )); then
         ERRORS+=("virtiofsd hiányos: ${VFS_COUNT}/6")
     fi
-    if ! pgrep -x guesthouse-daemon >/dev/null 2>&1; then
+    if ! pgrep -f '(^|/)guesthouse-daemon( |$)' >/dev/null 2>&1; then
         ERRORS+=("guesthouse-daemon nem fut aktív VM mellett")
     fi
 fi

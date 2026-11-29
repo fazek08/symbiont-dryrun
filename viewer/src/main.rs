@@ -356,7 +356,15 @@ fn connect_gh_frame_socket(sock_path: &str) -> std::io::Result<OwnedFd> {
 fn try_open_guest_vsock_input() -> Option<fs::File> {
     let fd = socket(AddressFamily::Vsock, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).ok()?;
     let _ = setsockopt(&fd, SendTimeout, &TimeVal::new(0, 50_000));
-    let addr = VsockAddr::new(3, 5001);
+    let cid = std::env::var("SYMBIONT_VSOCK_CID")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(3);
+    let port = std::env::var("SYMBIONT_VSOCK_INPUT_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(5001);
+    let addr = VsockAddr::new(cid, port);
     match connect(fd.as_raw_fd(), &addr) {
         Ok(_) => Some(fs::File::from(fd)),
         Err(_) => None,
@@ -2377,5 +2385,47 @@ mod symbiont_extra_tests {
         assert_eq!(resize.as_bytes().len(), 64);
         let dnd = InputPacket { event_type: InputEventType::DragDropPath as u8, display_id: 1, x: 120.0, y: 80.0, ..Default::default() };
         assert_eq!(dnd.as_bytes().len(), 64);
+    }
+}
+
+#[cfg(test)]
+mod symbiont_vsock_wire_tests {
+    use super::*;
+
+    #[test]
+    fn test_vsock_input_wire() {
+        if std::env::var("SYMBIONT_VSOCK_CID").is_err() {
+            return;
+        }
+        let mut f = try_open_guest_vsock_input()
+            .expect("try_open_guest_vsock_input() nem csatlakozott a loopback AF_VSOCK szerverhez");
+        let resize = InputPacket {
+            event_type: InputEventType::DisplayResize as u8,
+            display_id: 2,
+            code: 2,
+            x: 1920.0,
+            y: 1080.0,
+            ..Default::default()
+        };
+        let close = InputPacket {
+            event_type: InputEventType::DisplayClose as u8,
+            display_id: 2,
+            code: 2,
+            ..Default::default()
+        };
+        let path = translate_host_to_guest_path("file:///nitro/creative_projects/a.psd")
+            .expect("translate_host_to_guest_path hiba");
+        let dnd = InputPacket {
+            event_type: InputEventType::DragDropPath as u8,
+            display_id: 1,
+            value: path.len() as i32,
+            x: 0.5,
+            y: 0.25,
+            ..Default::default()
+        };
+        std::io::Write::write_all(&mut f, resize.as_bytes()).expect("resize írási hiba");
+        std::io::Write::write_all(&mut f, close.as_bytes()).expect("close írási hiba");
+        std::io::Write::write_all(&mut f, dnd.as_bytes()).expect("dnd header írási hiba");
+        std::io::Write::write_all(&mut f, path.as_bytes()).expect("dnd payload írási hiba");
     }
 }

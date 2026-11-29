@@ -178,8 +178,8 @@ jobs:
           ih_txt = read("scripts/install-host.sh")
           bs_txt = read("scripts/bootstrap.sh")
 
-          if "ruxnhq/guesthouse" not in ih_txt:
-              errors.append("scripts/install-host.sh nem a https://github.com/ruxnhq/guesthouse.git repóra mutat")
+          if "ruxnlabs/guesthouse" not in ih_txt:
+              errors.append("scripts/install-host.sh nem a https://github.com/ruxnlabs/guesthouse.git repóra mutat")
           if "-netdev" not in qm_txt or "virtio-net-pci" not in qm_txt:
               errors.append("scripts/qemu-launch.py: hiányzik a guest internet (-netdev user + virtio-net-pci)")
           if "wd_vault" in bs_txt.lower():
@@ -973,7 +973,7 @@ jobs:
 
       # 5. UPSTREAM GUESTHOUSE MAIN CLONE, BUILD & NATÍV TESZTEK
       # ========================================================================
-      - name: Checkout & test upstream Guesthouse (ruxnhq/guesthouse main)
+      - name: Checkout & test upstream Guesthouse (ruxnlabs/guesthouse main)
         run: |
           set -euo pipefail
           REF_TARGET="${{ inputs.guesthouse_ref }}"
@@ -1557,6 +1557,42 @@ jobs:
                           await asyncio.sleep(0.1)
                           assert daemon.guest_free_bytes == 888 * 1024**2 and daemon.mem_event.is_set()
                           print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria zöld!")
+                          _ctrl_rx = []
+                          async def _mock_guest_5002(_r5, _w5):
+                              try:
+                                  _ln5 = await asyncio.wait_for(_r5.readline(), timeout=2.0)
+                                  if _ln5:
+                                      _ctrl_rx.append(_ln5.decode().strip())
+                                      _w5.write(b"OPEN_HEAD 7 1280 720 test-app TestApp\nCLIPBOARD_HOST aGk=\n")
+                                      await _w5.drain()
+                              finally:
+                                  _w5.close()
+                                  try: await _w5.wait_closed()
+                                  except Exception: pass
+                          _s5002 = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM)
+                          _s5002.setsockopt(_sk.SOL_SOCKET, _sk.SO_REUSEADDR, 1)
+                          _s5002.bind((_sk.VMADDR_CID_ANY, 15002)); _s5002.listen(4); _s5002.setblocking(False)
+                          _srv5002 = await asyncio.start_server(_mock_guest_5002, sock=_s5002)
+                          _orig_gcid, _orig_cp = mod.GUEST_CID, mod.VSOCK_PORT_CTRL
+                          mod.GUEST_CID, mod.VSOCK_PORT_CTRL = 1, 15002
+                          try:
+                              await asyncio.wait_for(daemon.send_guest_ctrl("WAKE_ACTIVE"), timeout=3.0)
+                              await asyncio.sleep(0.15)
+                              assert "WAKE_ACTIVE" in _ctrl_rx, f"5002 AF_VSOCK send_guest_ctrl nem érkezett meg: {_ctrl_rx}"
+                              assert any("OPEN_HEAD 7 1280 720" in _vc for _vc in viewer_cmds), f"5002 AF_VSOCK reader OPEN_HEAD hiba: {viewer_cmds}"
+                              assert any(_vc == "CLIPBOARD_SET aGk=" for _vc in viewer_cmds), f"5002 AF_VSOCK reader CLIPBOARD_HOST hiba: {viewer_cmds}"
+                              print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15002) kétirányú send_guest_ctrl <-> _vsock_ctrl_reader zöld!")
+                          finally:
+                              mod.GUEST_CID, mod.VSOCK_PORT_CTRL = _orig_gcid, _orig_cp
+                              if getattr(daemon, "vsock_ctrl_reader_task", None) and not daemon.vsock_ctrl_reader_task.done():
+                                  daemon.vsock_ctrl_reader_task.cancel()
+                                  try: await daemon.vsock_ctrl_reader_task
+                                  except (asyncio.CancelledError, Exception): pass
+                              if getattr(daemon, "vsock_ctrl_writer", None):
+                                  daemon.vsock_ctrl_writer.close()
+                                  daemon.vsock_ctrl_writer = None
+                              _srv5002.close()
+                              await _srv5002.wait_closed()
                           _proxyd = next((x for x in ("/usr/lib/systemd/systemd-socket-proxyd", "/lib/systemd/systemd-socket-proxyd") if os.path.exists(x)), None)
                           assert _proxyd, "Hiányzó systemd-socket-proxyd!"
                           if True:
@@ -2307,6 +2343,41 @@ jobs:
                       except subprocess.TimeoutExpired: v_srgb.kill(); _sout, _ = v_srgb.communicate()
                       assert "panicked" not in _sout.lower(), f"--desktop --srgb panic:\n{_sout}"
                       srv_srgb.close()
+                  # 9c. Élő Rust viewer -> AF_VSOCK 5001 kimenő InputPacket drót-teszt (DisplayResize + DisplayClose + DragDropPath)
+                  subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
+                  if pathlib.Path("/sys/module/vsock_loopback").exists():
+                      import threading as _th9
+                      _v5001_rx = bytearray()
+                      _v5001_srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+                      _v5001_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                      _v5001_srv.bind((socket.VMADDR_CID_ANY, 15001)); _v5001_srv.listen(2); _v5001_srv.settimeout(10.0)
+                      def _acc_5001():
+                          try:
+                              _c5, _ = _v5001_srv.accept(); _c5.settimeout(3.0)
+                              with _c5:
+                                  while True:
+                                      _ch = _c5.recv(4096)
+                                      if not _ch: break
+                                      _v5001_rx.extend(_ch)
+                          except OSError:
+                              pass
+                      _t5001 = _th9.Thread(target=_acc_5001, daemon=True); _t5001.start()
+                      try:
+                          _e5001 = os.environ.copy()
+                          _e5001.update({"SYMBIONT_VSOCK_CID": "1", "SYMBIONT_VSOCK_INPUT_PORT": "15001"})
+                          _r5001 = subprocess.run(["cargo", "test", "--manifest-path", "viewer/Cargo.toml", "test_vsock_input_wire", "--", "--exact"], env=_e5001, capture_output=True, text=True, timeout=60)
+                          assert _r5001.returncode == 0, f"test_vsock_input_wire hiba:\n{_r5001.stdout}\n{_r5001.stderr}"
+                      finally:
+                          _t5001.join(timeout=5.0); _v5001_srv.close()
+                      _exp_dnd = rb"Z:\a.psd"
+                      assert len(_v5001_rx) == 64 * 3 + len(_exp_dnd), f"Hibás 5001 wire hossz: {len(_v5001_rx)}"
+                      _p1 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 0)
+                      _p2 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 64)
+                      _p3 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 128)
+                      assert _p1[0] == 12 and _p1[1] == 2 and _p1[8] == 1920.0 and _p1[9] == 1080.0, f"5001 DisplayResize hiba: {_p1}"
+                      assert _p2[0] == 15 and _p2[1] == 2 and _p2[4] == 2, f"5001 DisplayClose hiba: {_p2}"
+                      assert _p3[0] == 13 and _p3[1] == 1 and _p3[6] == len(_exp_dnd) and bytes(_v5001_rx[192:]) == _exp_dnd, f"5001 DragDropPath hiba: {_p3}"
+                      print("OK Élő Rust viewer -> AF_VSOCK (15001) kimenő InputPacket (Resize + Close + DragDropPath) drót-teszt zöld!")
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
           PY
@@ -2462,7 +2533,7 @@ jobs:
               mk_shim(fbin, "modprobe", "exit 0")
               mk_shim(fbin, "wrmsr", f"echo \"$*\" >> {logs}/wrmsr.log")
               mk_shim(fbin, "rdmsr", "echo 1e1e")
-              mk_shim(fbin, "lspci", "echo \"0000:01:00.0 VGA compatible controller\"")
+              mk_shim(fbin, "lspci", 'case "$*" in *10de::0300*) echo "0000:01:00.0 VGA compatible controller";; *1000:*) echo "0000:02:00.0 Serial Attached SCSI controller: LSI SAS3008";; *::0108*) echo "0000:03:00.0 Non-Volatile memory controller";; *::0604*) echo "0000:00:02.0 PCI bridge";; esac')
               mk_shim(fbin, "setpci", f"echo \"$*\" >> {logs}/setpci.log")
               mk_shim(fbin, "lsblk", "printf \"/dev/sda disk 1 900185481216\\n/dev/nvme0n1 disk 0 128035676160\\n\"")
               mk_shim(fbin, "sdparm", f"case \"$*\" in *--get=WCE*) echo \"WCE 0\";; *--get=RCD*) echo \"RCD 1\";; *) echo \"$*\" >> {logs}/sdparm.log;; esac")
@@ -2477,7 +2548,9 @@ jobs:
                   assert f"-p {c} 0x1a4 0x0" in msr_log, f"Compute CPU {c} hiányzik"
               for c in (14, 15, 30, 31):
                   assert f"-p {c} 0x1a4 0x2" in msr_log, f"IO CPU {c} hiányzik"
-              assert "CAP_EXP+0x8.w=0x3100:0x7100" in (logs / "setpci.log").read_text(encoding="utf-8")
+              _sp_log = (logs / "setpci.log").read_text(encoding="utf-8")
+              for _bdf in ("0000:01:00.0", "0000:02:00.0", "0000:03:00.0", "0000:00:02.0"):
+                  assert f"-s {_bdf} CAP_EXP+0x8.w=0x3100:0x7100" in _sp_log, f"msr-init.sh nem állította be MRRS=1024B-t ({_bdf}): {_sp_log}"
               _sd_log = (logs / "sdparm.log").read_text(encoding="utf-8")
               assert "--set=WCE --clear=RCD --save /dev/sda" in _sd_log and "/dev/nvme0n1" not in _sd_log, _sd_log
               print("OK [RT-1] scripts/msr-init.sh runtime teszt zöld!")
@@ -3234,6 +3307,9 @@ jobs:
               var h0 = MkHead(0u, 1920, 1080); activeHeads[0u] = h0;
               dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayClose")), DisplayId = 0, Code = 0 }, null });
               if (activeHeads.Contains(0u)) throw new Exception("DisplayClose(0) nem távolította el a 0-ás headet!");
+              var batchBuf = (Array)progT.GetField("BatchInputBuf", sbf)!.GetValue(null)!;
+              var batchCntF = progT.GetField("_batchInputCount", sbf)!;
+              batchCntF.SetValue(null, 0);
               foreach (var evPkt in new[] {
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveAbs")), DisplayId = 1, X = 0.5, Y = 0.5 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveRel")), DisplayId = 1, X = 10.0, Y = -5.0 },
@@ -3243,6 +3319,30 @@ jobs:
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "KeyboardKey")), DisplayId = 1, Code = 30, Value = 1 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "KeyboardKey")), DisplayId = 1, Code = 30, Value = 0 },
               }) dispPkt2.Invoke(null, new object?[] { evPkt, null });
+              int bCnt = (int)batchCntF.GetValue(null)!;
+              if (bCnt != 8) throw new Exception($"BatchInputBuf elemszám eltérés: elvárt 8, kapott {bCnt}");
+              object GetU(int idx, string member) { var it = batchBuf.GetValue(idx)!; var u = it.GetType().GetField("U")!.GetValue(it)!; return u.GetType().GetField(member)!.GetValue(u)!; }
+              uint GetInpType(int idx) { var it = batchBuf.GetValue(idx)!; return Convert.ToUInt32(it.GetType().GetField("type")!.GetValue(it)!); }
+              var mi0 = GetU(0, "mi"); var mi1 = GetU(1, "mi"); var mi2 = GetU(2, "mi"); var mi3 = GetU(3, "mi"); var mi4 = GetU(4, "mi"); var mi5 = GetU(5, "mi");
+              var ki6 = GetU(6, "ki"); var ki7 = GetU(7, "ki");
+              if (GetInpType(0) != 0u || Convert.ToUInt32(mi0.GetType().GetField("dwFlags")!.GetValue(mi0)!) != (0x0001u | 0x4000u | 0x8000u)) throw new Exception("BatchInputBuf[0] MouseMoveAbs hibás!");
+              if (Convert.ToInt32(mi1.GetType().GetField("dx")!.GetValue(mi1)!) != 10 || Convert.ToInt32(mi1.GetType().GetField("dy")!.GetValue(mi1)!) != -5) throw new Exception("BatchInputBuf[1] MouseMoveRel hibás!");
+              if (Convert.ToUInt32(mi2.GetType().GetField("dwFlags")!.GetValue(mi2)!) != 0x0002u || Convert.ToUInt32(mi3.GetType().GetField("dwFlags")!.GetValue(mi3)!) != 0x0004u) throw new Exception("BatchInputBuf[2..3] MouseButton hibás!");
+              if (Convert.ToUInt32(mi4.GetType().GetField("dwFlags")!.GetValue(mi4)!) != 0x0800u || Convert.ToUInt32(mi4.GetType().GetField("mouseData")!.GetValue(mi4)!) != 120u) throw new Exception("BatchInputBuf[4] MouseScroll Y hibás!");
+              if (Convert.ToUInt32(mi5.GetType().GetField("dwFlags")!.GetValue(mi5)!) != 0x01000u || Convert.ToUInt32(mi5.GetType().GetField("mouseData")!.GetValue(mi5)!) != 120u) throw new Exception("BatchInputBuf[5] MouseScroll X hibás!");
+              if (GetInpType(6) != 1u || Convert.ToUInt16(ki6.GetType().GetField("wScan")!.GetValue(ki6)!) != 0x1E || Convert.ToUInt32(ki6.GetType().GetField("dwFlags")!.GetValue(ki6)!) != 0x0008u) throw new Exception("BatchInputBuf[6] KeyboardKey down hibás!");
+              if (GetInpType(7) != 1u || Convert.ToUInt16(ki7.GetType().GetField("wScan")!.GetValue(ki7)!) != 0x1E || Convert.ToUInt32(ki7.GetType().GetField("dwFlags")!.GetValue(ki7)!) != 0x000Au) throw new Exception("BatchInputBuf[7] KeyboardKey up hibás!");
+              batchCntF.SetValue(null, 0);
+              dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x999, Value = 1 }, null });
+              if ((int)batchCntF.GetValue(null)! != 0) throw new Exception("Ismeretlen MouseButton (0x999) nem kerülhet a BatchInputBuf-ba!");
+              var clipBytes = System.Text.Encoding.UTF8.GetBytes("SymbiontClipOK");
+              dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "ClipboardSync")), DisplayId = 1, Value = clipBytes.Length }, clipBytes });
+              if ((string?)progT.GetField("_lastClipboardText", sbf)!.GetValue(null) != "SymbiontClipOK") throw new Exception("DispatchInputPacket ClipboardSync nem frissítette a _lastClipboardText mezőt!");
+              var dndBytes = System.Text.Encoding.UTF8.GetBytes(@"Z:\project\scene.psd");
+              dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DragDropPath")), DisplayId = 1, Value = dndBytes.Length, X = 0.5, Y = 0.5 }, dndBytes });
+              dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "TabletFrame")), DisplayId = 1, Flags = 0x05, X = 0.5, Y = 0.5, Pressure = 2.5, TiltX = -150.0, TiltY = 150.0 }, null });
+              if ((uint)progT.GetField("_penPressure", sbf)!.GetValue(null)! != 1024u || (int)progT.GetField("_penTiltX", sbf)!.GetValue(null)! != -90 || (int)progT.GetField("_penTiltY", sbf)!.GetValue(null)! != 90)
+                  throw new Exception("TabletFrame határérték-clamping hibás (elvárt: 1024, -90, 90)!");
               penDevF.SetValue(null, new IntPtr(1));
               try {
                   progT.GetField("_prevPenTipDown", sbf)!.SetValue(null, false);
@@ -3276,6 +3376,7 @@ jobs:
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x114, Value = 0 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x999, Value = 1 },
               }) dispPkt2.Invoke(null, new object?[] { extraPkt, null });
+              batchCntF.SetValue(null, 0);
               progT.GetMethod("InjectDropFiles", sbf)!.Invoke(null, new object[] { @"Z:\test.psd", -99999, -99999 });
               var staleH2 = MkHead(2u, 800, 600);
               progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, staleH2 });

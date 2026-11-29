@@ -15,9 +15,28 @@ HOSTNAME="symbiont-v6"
 TARGET="/mnt"
 SYSTEM_HOSTID="0x594d4236" # Determinisztikus hostid: "SYMB"
 
-echo "=== [1/7] Előfeltételek és Csatolások Tisztítása ==="
+echo "=== [1/7] Előfeltételek és Lemezszám Ellenőrzése ==="
 if [[ ! -d /sys/firmware/efi/efivars ]]; then
     echo "FATÁLIS HIBA: A rendszer nem UEFI módban indult el! Kapcsold ki a CSM-et a BIOS-ban."
+    exit 1
+fi
+
+# 2x 128 GB KingSpec NVMe szűrés (100G - 140G)
+mapfile -t RAW_NVMES < <(
+    lsblk -dpno NAME,TYPE,TRAN,SIZE -b | \
+    awk '$2=="disk" && $3=="nvme" && $4 >= 100*1024^3 && $4 <= 140*1024^3 {print $1}' | \
+    sort
+)
+
+# 8x 900 GB 10.5K SAS HDD szűrés (ROTA=1)
+mapfile -t RAW_SAS < <(
+    lsblk -dpno NAME,TYPE,ROTA,SIZE -b | \
+    awk '$2=="disk" && $3=="1" && $4 >= 800*1024^3 && $4 <= 950*1024^3 {print $1}' | \
+    sort
+)
+
+if [[ ${#RAW_NVMES[@]} -ne 2 ]] || [[ ${#RAW_SAS[@]} -ne 8 ]]; then
+    echo "HIBA: Nem megfelelő lemezszám! Talált NVMe: ${#RAW_NVMES[@]}/2, SAS: ${#RAW_SAS[@]}/8"
     exit 1
 fi
 
@@ -45,25 +64,6 @@ resolve_by_id() {
     done
     return 1
 }
-
-# 2x 128 GB KingSpec NVMe szűrés (100G - 140G)
-mapfile -t RAW_NVMES < <(
-    lsblk -dpno NAME,TYPE,TRAN,SIZE -b | \
-    awk '$2=="disk" && $3=="nvme" && $4 >= 100*1024^3 && $4 <= 140*1024^3 {print $1}' | \
-    sort
-)
-
-# 8x 900 GB 10.5K SAS HDD szűrés (ROTA=1)
-mapfile -t RAW_SAS < <(
-    lsblk -dpno NAME,TYPE,ROTA,SIZE -b | \
-    awk '$2=="disk" && $3=="1" && $4 >= 800*1024^3 && $4 <= 950*1024^3 {print $1}' | \
-    sort
-)
-
-if [[ ${#RAW_NVMES[@]} -ne 2 ]] || [[ ${#RAW_SAS[@]} -ne 8 ]]; then
-    echo "HIBA: Nem megfelelő lemezszám! Talált NVMe: ${#RAW_NVMES[@]}/2, SAS: ${#RAW_SAS[@]}/8"
-    exit 1
-fi
 
 NVME0_BY_ID=$(resolve_by_id "${RAW_NVMES[0]}" "nvme" || resolve_by_id "${RAW_NVMES[0]}" "eui" || echo "${RAW_NVMES[0]}")
 NVME1_BY_ID=$(resolve_by_id "${RAW_NVMES[1]}" "nvme" || resolve_by_id "${RAW_NVMES[1]}" "eui" || echo "${RAW_NVMES[1]}")

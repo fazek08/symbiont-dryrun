@@ -109,8 +109,9 @@ fi
 echo "Várakozás a Guesthouse által indított QEMU példányra..."
 QEMU_PID=""
 for _ in {1..120}; do
-    for candidate in $(pgrep -x qemu-system-x86_64 2>/dev/null || true); do
-        [[ "$candidate" == "$$" || "$candidate" == "${GH_WRAPPER_PID:-0}" ]] && continue
+    for candidate in $(pgrep -f 'qemu-system-x86_64' 2>/dev/null || true); do
+        [[ "$candidate" == "$$" ]] && continue
+        [[ "$(tr '\0' '\n' < "/proc/${candidate}/cmdline" 2>/dev/null | head -n1)" == *qemu-system-x86_64 ]] || continue
         if tr '\0' ' ' < "/proc/${candidate}/cmdline" 2>/dev/null | grep -Eiq 'dxgkrnl|vmbus|guesthouse|frames\.sock'; then
             QEMU_PID="$candidate"
             break

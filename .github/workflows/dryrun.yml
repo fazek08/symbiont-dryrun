@@ -273,6 +273,11 @@ jobs:
               errors.append("5003 mem ABI eltérés: C# WriteUInt64LittleEndian <-> Python struct.unpack(<Q) kötelező!")
           if "size_of::<InputPacket>()" not in rs_txt:
               errors.append("viewer/src/main.rs: hiányzik a size_of::<InputPacket>() == 64 ellenőrzés")
+          for sf in sorted(pathlib.Path("scripts").glob("*.sh")):
+              stxt = sf.read_text(encoding="utf-8", errors="ignore")
+              for m_pg in re.finditer(r'pgrep\b[^\n;|&]*-x\s+[\'"]?([A-Za-z0-9_.-]+)', stxt):
+                  if len(m_pg.group(1)) > 15:
+                      errors.append(f"{sf}: pgrep -x '{m_pg.group(1)}' > 15 karakter (Linux TASK_COMM_LEN levágja, 0 találat!)")
 
           if errors:
               for e in errors:
@@ -844,6 +849,44 @@ jobs:
                   assert ql.load_gpupv_flags() == flags
                   print("OK guesthouse-import.sh flag-kinyerő -> gpupv-flags.json -> qemu-launch.py zöld!")
 
+                  # Teljes guesthouse-import.sh bash wrapper runtime tesztek (580 FAIL, hiányzó --iso FAIL, teljes E2E PASS)
+                  import os as _os4, sys as _sys4
+                  gbin = tdir / "gh_bin"; gbin.mkdir()
+                  groot = tdir / "gh_root"
+                  for _d in ("vm_os", "stage", "etc", "repo/scripts", "repo/guest"):
+                      (groot / _d).mkdir(parents=True)
+                  for _gf in ("autounattend.xml", "guest-setup.ps1"):
+                      (groot / "repo/guest" / _gf).write_text((pathlib.Path("guest") / _gf).read_text(encoding="utf-8"), encoding="utf-8")
+                  ovmf_f = groot / "OVMF_VARS.4m.fd"; ovmf_f.write_bytes(b"OVMF")
+                  win_iso = groot / "win11.iso"; win_iso.write_bytes(b"ISO")
+                  gh_disk = groot / "gh_disk_link/disk.raw"
+                  gh_sb = imp.replace('VM_DIR="/nitro/vm_os"', f'VM_DIR="{groot}/vm_os"')
+                  gh_sb = gh_sb.replace('SETUP_STAGE="/nitro/win_apps/SymbiontSetup"', f'SETUP_STAGE="{groot}/stage"')
+                  gh_sb = gh_sb.replace('FLAGS_JSON="/etc/symbiont/gpupv-flags.json"', f'FLAGS_JSON="{groot}/etc/gpupv-flags.json"')
+                  gh_sb = gh_sb.replace('/usr/share/edk2/x64/OVMF_VARS.4m.fd', str(ovmf_f))
+                  gh_sb = gh_sb.replace('truncate -s 64G', 'truncate -s 1M')
+                  gh_file = groot / "repo/scripts/guesthouse-import.sh"
+                  gh_file.write_text(gh_sb, encoding="utf-8"); gh_file.chmod(0o755)
+                  def _mk_g(name, body):
+                      f = gbin / name; f.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8"); f.chmod(0o755)
+                  gpath = f"{gbin}:{_os4.environ['PATH']}"
+                  _mk_g("nvidia-smi", "echo 580.12")
+                  r_nv = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--iso", str(win_iso)], capture_output=True, text=True)
+                  assert r_nv.returncode != 0 and "580" in r_nv.stderr, f"guesthouse-import 580 gate hiba: {r_nv.stderr}"
+                  _mk_g("nvidia-smi", "echo 615.88")
+                  r_ni = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file)], capture_output=True, text=True)
+                  assert r_ni.returncode != 0 and "--iso" in r_ni.stderr, f"guesthouse-import --iso gate hiba: {r_ni.stderr}"
+                  _mk_g("mkisofs", 'out=""; while [[ $# -gt 0 ]]; do if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi; done; [[ -n "$out" ]] && echo ISO > "$out"')
+                  fq = gbin / "qemu-system-x86_64"; fq.symlink_to(_sys4.executable)
+                  gcmd = f'{fq} -c "import time; time.sleep(1.2)" -object memory-backend-file,id=gpio,size=64G,mem-path=/dev/shm/gpupv-iomem,share=on -chardev socket,id=gpg,fd=20 -chardev socket,id=gpv,fd=21 -device vmbus-bridge -device gpupv-global,chardev=gpg,iomem=gpio -device gpupv-render,chardev=gpv'
+                  r_ok = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--iso", str(win_iso), "--gh-disk", str(gh_disk), "--gh-cmd", gcmd], capture_output=True, text=True, timeout=15)
+                  assert r_ok.returncode == 0, f"guesthouse-import E2E hiba:\n{r_ok.stdout}\n{r_ok.stderr}"
+                  assert gh_disk.is_symlink() and gh_disk.resolve() == (groot / "vm_os/win11_ltsc.raw").resolve()
+                  assert (groot / "stage/autounattend.xml").is_file() and (groot / "stage/guest-setup.ps1").is_file() and (groot / "vm_os/symbiont-setup.iso").is_file()
+                  ef = json.loads((groot / "etc/gpupv-flags.json").read_text(encoding="utf-8"))
+                  assert any("mem-path=/proc/self/fd/12" in x for x in ef) and any("/run/symbiont/run/vgpu.sock" in x for x in ef), ef
+                  print("OK guesthouse-import.sh teljes bash wrapper (580 FAIL + --iso FAIL + E2E pgrep/ISO/symlink) zöld!")
+
 
           assert pathlib.Path("scripts/symbiont-preflight.sh").is_file(), "Hiányzó scripts/symbiont-preflight.sh!"
           pf = subprocess.run(["bash", "scripts/symbiont-preflight.sh"], capture_output=True, text=True)
@@ -853,6 +896,50 @@ jobs:
           assert pf.returncode != 0, f"symbiont-preflight.sh nem jelzett hibát csupasz runneren (rc=0)!\n{pf.stdout}{pf.stderr}"
           assert any(k in comb for k in ("fail", "hiba", "hiányz", "error", "nem ", "kritikus", "✗", "[!]")), f"symbiont-preflight.sh FAIL kimenete üres:\n{pf.stdout}{pf.stderr}"
           print(f"OK symbiont-preflight.sh FAIL-ág teszt zöld (rc={pf.returncode})!")
+          with tempfile.TemporaryDirectory(prefix="symbiont-pf-pass-") as _ptmp:
+              import os as _ospf
+              pdir = pathlib.Path(_ptmp) / "root"; pbin = pathlib.Path(_ptmp) / "bin"; pbin.mkdir(parents=True)
+              for _d in ("proc", "etc/symbiont", "nitro/vm_os", "dev", "sys/kernel/mm/ksm", "sys/kernel/mm/transparent_hugepage", "sys/module/zfs", "sys/module/kvm_intel/parameters", "sys/module/kvm/parameters", "sys/module/vhost_vsock", "sys/module/nvidia"):
+                  (pdir / _d).mkdir(parents=True, exist_ok=True)
+              (pdir / "proc/cmdline").write_text("pcie_aspm=off intel_iommu=on iommu=pt split_lock_detect=off tsc=reliable clocksource=tsc transparent_hugepage=madvise\n", encoding="utf-8")
+              (pdir / "sys/kernel/mm/ksm/run").write_text("0\n", encoding="utf-8")
+              (pdir / "sys/kernel/mm/transparent_hugepage/enabled").write_text("always [madvise] never\n", encoding="utf-8")
+              (pdir / "sys/module/kvm_intel/parameters/nested").write_text("N\n", encoding="utf-8")
+              (pdir / "sys/module/kvm_intel/parameters/enable_apicv").write_text("Y\n", encoding="utf-8")
+              (pdir / "sys/module/kvm_intel/parameters/ple_gap").write_text("0\n", encoding="utf-8")
+              (pdir / "sys/module/kvm_intel/parameters/ple_window").write_text("0\n", encoding="utf-8")
+              (pdir / "sys/module/kvm/parameters/ignore_msrs").write_text("Y\n", encoding="utf-8")
+              (pdir / "sys/module/nvidia/version").write_text("615.88\n", encoding="utf-8")
+              (pdir / "etc/pacman.conf").write_text("[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n", encoding="utf-8")
+              (pdir / "etc/symbiont/offsite-backup.conf").write_text('RCLONE_REMOTE="gdrive_crypt:symbiont-v6"\n', encoding="utf-8")
+              (pdir / "nitro/vm_os/win11_ltsc.raw").write_bytes(b"RAW")
+              for _i in range(6):
+                  (pdir / f"dev/zram{_i}").write_text("", encoding="utf-8")
+                  _zb = pdir / f"sys/block/zram{_i}"; _zb.mkdir(parents=True, exist_ok=True)
+                  (_zb / "comp_algorithm").write_text("[lz4] zstd\n", encoding="utf-8")
+                  (_zb / "recomp_algorithm").write_text("algo=zstd priority=1\n", encoding="utf-8")
+                  (_zb / "disksize").write_text("17179869184\n", encoding="utf-8")
+              def _mk_pf(name, body):
+                  f = pbin / name; f.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8"); f.chmod(0o755)
+              _mk_pf("uname", "echo 6.12.0-cachyos-zfs")
+              _mk_pf("nproc", "echo 32")
+              _mk_pf("rdmsr", 'if [[ "$*" == *"0x620"* ]]; then echo 1e1e; elif [[ "$*" == *"-p 14"* ]]; then echo 2; else echo 0; fi')
+              _mk_pf("lspci", 'if [[ "$1" == "-vv" ]]; then echo "DevCtl: MaxReadReq 1024 bytes"; else printf "01:00.0 VGA RTX 2080\\n02:00.0 SAS SAS3008\\n"; fi')
+              _mk_pf("modinfo", 'echo "Dual MIT/GPL"')
+              _mk_pf("zpool", 'if [[ "$*" == *health* ]]; then echo ONLINE; else echo 40%; fi')
+              _mk_pf("zfs", 'if [[ "$1" == "list" ]]; then exit 0; fi; case "$*" in *"sync "*) echo disabled;; *"logbias "*) echo throughput;; *"casesensitivity "*) echo insensitive;; *"normalization "*) echo formD;; *"special_small_blocks nitro/root/cachyos"*|*"special_small_blocks nitro/win_apps"*|*"special_small_blocks nitro/creative_projects"*) echo 128K;; *"special_small_blocks nitro/vm_os"*) echo 64K;; *"special_small_blocks"*) echo 0;; esac')
+              _mk_pf("systemctl", 'if [[ "$1" == "is-enabled" ]]; then echo enabled; else exit 0; fi')
+              for _b in ("qemu-system-x86_64", "virtiofsd", "guesthouse-daemon", "symbiont-wayland-viewer", "zpaqfranz", "rclone", "sdparm"):
+                  _mk_pf(_b, "exit 0")
+              pf_sb = pathlib.Path("scripts/symbiont-preflight.sh").read_text(encoding="utf-8")
+              pf_sb = pf_sb.replace("/proc/cmdline", str(pdir / "proc/cmdline")).replace("/sys/", str(pdir / "sys") + "/")
+              pf_sb = pf_sb.replace("/etc/pacman.conf", str(pdir / "etc/pacman.conf")).replace("/etc/symbiont/offsite-backup.conf", str(pdir / "etc/symbiont/offsite-backup.conf"))
+              pf_sb = pf_sb.replace("/nitro/vm_os/win11_ltsc.raw", str(pdir / "nitro/vm_os/win11_ltsc.raw"))
+              pf_sb = pf_sb.replace('dev="/dev/zram${idx}"', f'dev="{pdir}/dev/zram${{idx}}"').replace('[[ -b "$dev" ]]', '[[ -e "$dev" ]]')
+              pf_f = pathlib.Path(_ptmp) / "preflight_pass.sh"; pf_f.write_text(pf_sb, encoding="utf-8"); pf_f.chmod(0o755)
+              r_pfok = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
+              assert r_pfok.returncode == 0 and "WARN: 0 | FAIL: 0" in r_pfok.stdout and "100% TISZTA" in r_pfok.stdout, f"symbiont-preflight.sh PASS-ág hiba (rc={r_pfok.returncode}):\n{r_pfok.stdout}\n{r_pfok.stderr}"
+              print("OK symbiont-preflight.sh PASS-ág teszt (WARN: 0 | FAIL: 0, 100% TISZTA) zöld!")
 
           assert pathlib.Path("scripts/symbiont-update.sh").is_file(), "Hiányzó scripts/symbiont-update.sh!"
           if True:
@@ -1805,7 +1892,12 @@ jobs:
                   ql.qmp_exec(s, buf, {"execute": "quit"})
                   s.close()
                   proc.wait(timeout=5)
-                  print("OK Valós build_qemu_cmd() + QEMU CLI topológia + QMP handshake validálva!")
+                  vcpu_cores = [(i // 2) if (i % 2 == 0) else (16 + i // 2) for i in range(16)]
+                  assert set(vcpu_cores) == (set(range(0, 8)) | set(range(16, 24))) and len(vcpu_cores) == 16, f"Hibás Ring 0 vCPU pinning: {vcpu_cores}"
+                  assert not (set(vcpu_cores) & set(ql.RING1_COMPUTE)), f"Ring 0 / RING1_COMPUTE átfedés: {ql.RING1_COMPUTE}"
+                  for _iot_name, _iot_set in ql.IOTHREAD_CORES.items():
+                      assert not (set(vcpu_cores) & set(_iot_set)), f"IOThread {_iot_name} belenyúl Ring 0-ba: {_iot_set}"
+                  print("OK Valós build_qemu_cmd() + QEMU CLI topológia + QMP handshake + Ring 0/1/IOThread pinning validálva!")
 
               finally:
                   if proc.poll() is None:
@@ -2123,6 +2215,9 @@ jobs:
                               rel2 += 1
                               if rel2 >= 2: break
                       assert rel2 >= 2, f"Multi-head CLOSE_HEAD 1 után head 2 nem küldött RELEASE-t (rel2={rel2})!"
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _vs4:
+                          _vs4.settimeout(2.0); _vs4.connect(str(viewer_sock)); _vs4.sendall(b"CLIPBOARD_SET aGVsbG8=\nCLIPBOARD_SET !!!bad_b64!!!\n")
+                      time.sleep(0.05)
                       conn.send(b"GHFR\x02\x00"); conn.send(struct.pack("<4sHHI", b"GHFR", 2, 99, 0)); time.sleep(0.1)
                       assert viewer.poll() is None
                       conn.close()
@@ -2150,6 +2245,35 @@ jobs:
                       except subprocess.TimeoutExpired: daemon_proc.kill(); _dout, _ = daemon_proc.communicate()
                       assert "Traceback" not in _dout, f"symbiont-host-daemon.py hiba élő futásban:\n{_dout}"
                       if srv: srv.close()
+                  # 9b. Live --desktop --srgb CLI mód teszt headless Westonen (GHFR v2 HELLO + RING + SDR FRAME -> RELEASE)
+                  (gh_run / "frames.sock").unlink(missing_ok=True)
+                  srv_srgb = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                  srv_srgb.bind(str(gh_run / "frames.sock")); srv_srgb.listen(1); srv_srgb.settimeout(4.0)
+                  v_srgb = subprocess.Popen([str(viewer_bin), "--desktop", "--srgb"], env=venv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  try:
+                      c_sr, _ = srv_srgb.accept(); c_sr.settimeout(3.0)
+                      h_sr = c_sr.recv(256)
+                      assert struct.unpack_from("<4sHH", h_sr, 0) == (b"GHFR", 2, 1), "--desktop --srgb HELLO hiba!"
+                      c_sr.recv(64)
+                      mfd_sr = os.memfd_create("gh-srgb-slot", 0); os.ftruncate(mfd_sr, 64 * 64 * 4)
+                      try:
+                          c_sr.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", mfd_sr))])
+                          c_sr.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+                      finally: os.close(mfd_sr)
+                      got_rel = False
+                      for _ in range(10):
+                          rp = c_sr.recv(256)
+                          if len(rp) >= 8 and struct.unpack_from("<4sHH", rp, 0) == (b"GHFR", 2, 4):
+                              got_rel = True; break
+                      assert got_rel and v_srgb.poll() is None, "--desktop --srgb módban nem érkezett GH_MSG_RELEASE!"
+                      c_sr.close()
+                      print("OK Élő Wayland viewer --desktop --srgb + CLIPBOARD_SET teszt zöld!")
+                  finally:
+                      v_srgb.send_signal(signal.SIGTERM)
+                      try: _sout, _ = v_srgb.communicate(timeout=3)
+                      except subprocess.TimeoutExpired: v_srgb.kill(); _sout, _ = v_srgb.communicate()
+                      assert "panicked" not in _sout.lower(), f"--desktop --srgb panic:\n{_sout}"
+                      srv_srgb.close()
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
           PY
@@ -2443,7 +2567,7 @@ jobs:
               assert pathlib.Path("/etc/nut/upsmon.conf").read_text(encoding="utf-8").count("symbiont-ups-shutdown.sh") == 1
               _sc_log = (logs / "inst_systemctl.log").read_text(encoding="utf-8")
               assert "daemon-reload" in _sc_log, f"install-host.sh nem hívott daemon-reload-ot: {_sc_log}"
-              for _req_u in ['symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service']:
+              for _req_u in ['symbiont-msr.service', 'symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service', 'symbiont-health.timer', 'symbiont-zfs-maint.timer', 'symbiont-offsite-backup.timer', 'symbiont-comfy-vsock.socket', 'comfyui.service']:
                   assert _req_u in _sc_log, f"install-host.sh nem engedélyezte: {_req_u}"
               for _uf in list(pathlib.Path("configs").glob("*.service")) + list(pathlib.Path("configs").glob("*.timer")) + list(pathlib.Path("configs").glob("*.socket")):
                   _u_raw = _uf.read_text(encoding="utf-8")
@@ -2698,6 +2822,7 @@ jobs:
                           if sock.exists(): break
                           time.sleep(0.05)
                       assert sock.exists() and p_vfs.poll() is None, f"spawn_virtiofsd fail ({fs_tag}, rc={p_vfs.poll()})"
+                      assert os.sched_getaffinity(p_vfs.pid) == {0}, f"spawn_virtiofsd CPU affinitás hiba ({fs_tag}): {os.sched_getaffinity(p_vfs.pid)}"
                       live_mounts.append((_core, sock_tag, fs_tag, str(sdir), ex, 1024))
                   ovmf_c = "/usr/share/OVMF/OVMF_CODE_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_CODE_4M.fd") else "/usr/share/OVMF/OVMF_CODE.fd"
                   ovmf_v = tdir / "OVMF_VARS.fd"; ovmf_v.write_bytes(pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_VARS_4M.fd") else "/usr/share/OVMF/OVMF_VARS.fd").read_bytes())
@@ -3034,6 +3159,49 @@ jobs:
               dispPkt2.Invoke(null, new object?[] { closePkt, null });
               var lcr = (DateTime)(headT.GetProperty("LastCloseRequestUtc")?.GetValue(h2) ?? headT.GetField("LastCloseRequestUtc")!.GetValue(h2)!);
               if (lcr == default) throw new Exception("DispatchInputPacket DisplayClose nem hívta a RequestCloseHead(2)-t!");
+              var dummyProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ping.exe", "-n 30 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })!;
+              try {
+                  var apProp = headT.GetProperty("AppProcess");
+                  if (apProp != null) apProp.SetValue(h2, dummyProc);
+                  else headT.GetField("AppProcess")!.SetValue(h2, dummyProc);
+                  dispPkt2.Invoke(null, new object?[] { closePkt, null });
+                  if (!dummyProc.WaitForExit(3000)) throw new Exception("2. DisplayClose (<5s) nem lőtte le (Kill) az AppProcess-t!");
+                  if (apProp != null) apProp.SetValue(h2, null);
+                  else headT.GetField("AppProcess")!.SetValue(h2, null);
+              } finally { try { if (!dummyProc.HasExited) dummyProc.Kill(); } catch { } dummyProc.Dispose(); }
+              var h0 = MkHead(0u, 1920, 1080); activeHeads[0u] = h0;
+              dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "DisplayClose")), DisplayId = 0, Code = 0 }, null });
+              if (activeHeads.Contains(0u)) throw new Exception("DisplayClose(0) nem távolította el a 0-ás headet!");
+              foreach (var evPkt in new[] {
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveAbs")), DisplayId = 1, X = 0.5, Y = 0.5 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveRel")), DisplayId = 1, X = 10.0, Y = -5.0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x110, Value = 1 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x110, Value = 0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseScroll")), DisplayId = 1, X = 120.0, Y = -120.0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "KeyboardKey")), DisplayId = 1, Code = 30, Value = 1 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "KeyboardKey")), DisplayId = 1, Code = 30, Value = 0 },
+              }) dispPkt2.Invoke(null, new object?[] { evPkt, null });
+              penDevF.SetValue(null, new IntPtr(1));
+              try {
+                  progT.GetField("_prevPenTipDown", sbf)!.SetValue(null, false);
+                  progT.GetField("_prevPenInRange", sbf)!.SetValue(null, false);
+                  progT.GetField("_penInRange", sbf)!.SetValue(null, true);
+                  progT.GetField("_penTipDown", sbf)!.SetValue(null, true);
+                  uint GetPF() { var x = penBuf.GetValue(0)!; var pi0 = x.GetType().GetField("penInfo")!.GetValue(x)!; var po0 = pi0.GetType().GetField("pointerInfo")!.GetValue(pi0)!; return (uint)po0.GetType().GetField("pointerFlags")!.GetValue(po0)!; }
+                  injectPen.Invoke(null, new object[] { h2, false });
+                  if ((GetPF() & 0x00010000u) == 0u) throw new Exception("InjectPenFrame hiányzó POINTER_FLAG_DOWN!");
+                  injectPen.Invoke(null, new object[] { h2, false });
+                  if ((GetPF() & 0x00020000u) == 0u) throw new Exception("InjectPenFrame hiányzó POINTER_FLAG_UPDATE!");
+                  progT.GetField("_penTipDown", sbf)!.SetValue(null, false);
+                  injectPen.Invoke(null, new object[] { h2, false });
+                  if ((GetPF() & 0x00040000u) == 0u) throw new Exception("InjectPenFrame hiányzó POINTER_FLAG_UP!");
+                  progT.GetField("_penInRange", sbf)!.SetValue(null, false);
+                  injectPen.Invoke(null, new object[] { h2, false });
+                  penBuf.SetValue(Activator.CreateInstance(penBuf.GetType().GetElementType()!), 0);
+                  injectPen.Invoke(null, new object[] { h2, false });
+                  var oo = penBuf.GetValue(0)!;
+                  if ((uint)oo.GetType().GetField("type")!.GetValue(oo)! != 0u) throw new Exception("InjectPenFrame out-of-range nem tért vissza korán!");
+              } finally { penDevF.SetValue(null, IntPtr.Zero); }
               progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, h2 });
               if (activeHeads.Contains(2u)) throw new Exception("DetachDynamicHead(2) nem távolította el a 2-es headet!");
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("DetachDynamicHead(2) nem reflow-olta a head3 OffsetX-et!");
@@ -3148,7 +3316,8 @@ jobs:
           function Set-Disk { [CmdletBinding()] param([Parameter(ValueFromPipeline=`$true)]`$InputObject, `$IsOffline) process { Add-Content -Path `$cmdLog -Value "Set-Disk `$(`$InputObject.Number) -IsOffline `$IsOffline" } }
           function Get-CimInstance { [CmdletBinding()] param(`$ClassName, `$Namespace, `$Filter, `$Query) if (`$ClassName -eq "Win32_Volume") { @([pscustomobject]@{ Label = "PAGEFILE"; DriveLetter = `$null }, [pscustomobject]@{ Label = "SCRATCH"; DriveLetter = "E:" }) } }
           function Set-CimInstance { [CmdletBinding()] param(`$InputObject, [hashtable]`$Property) Add-Content -Path `$cmdLog -Value "Set-CimInstance `$(`$InputObject.Label) `$(`$Property.DriveLetter)" }
-          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask","Get-Service","Disable-MMAgent","Remove-CimInstance")) {
+          function Get-Service { [CmdletBinding()] param(`$Name, `$ErrorAction) Add-Content -Path `$cmdLog -Value "Get-Service `$Name"; if (`$Name -eq "VirtioFsSvc" -or `$Name -like "VirtioFs_*") { [pscustomobject]@{ Name = `$Name; Status = "Running" } } }
+          foreach (`$fn in @("powercfg","msiexec","pnputil","schtasks","shutdown","bcdedit","netsh","sc","sc.exe","cmd","cmd.exe","takeown","icacls","Stop-Service","Set-Service","Start-Service","Start-Process","Initialize-Disk","Format-Volume","Set-Partition","Restart-Computer","Stop-Computer","Disable-ScheduledTask","Disable-MMAgent","Remove-CimInstance")) {
             Set-Item -Path "function:`$fn" -Value { param([Parameter(ValueFromRemainingArguments=`$true)]`$a); Add-Content -Path `$cmdLog -Value (`$MyInvocation.MyCommand.Name + " " + (`$a -join " ")) }
           }
           `$Error.Clear(); & "$sbPs1"
@@ -3181,6 +3350,10 @@ jobs:
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
+          if ($ctxt -notmatch "Set-Service.*VirtioFsSvc.*Disabled") { throw "Régi VirtioFsSvc letiltása hiányzik a cmd.log-ból!" }
+          foreach ($vtag in @("win_static","creative_assets","win_apps","adobe_scratch","render_cache","creative_projects")) {
+            if ($ctxt -notmatch [regex]::Escape("sc.exe delete VirtioFs_$vtag")) { throw "Régi VirtioFs_$vtag service törlése hiányzik!" }
+          }
           if (Test-Path $errLog) {
             $etxt = (Get-Content -Raw $errLog).Trim()
             if ($etxt) { throw "Váratlan PS hiba (2. futás): $etxt" }

@@ -13,6 +13,10 @@
     Futtatás kizárólag emelt szintű (Rendszergazdai) PowerShell ablakból!
 #>
 
+param(
+    [switch]$AutoShutdown
+)
+
 $ErrorActionPreference = "Stop"
 
 Write-Host "==================================================================" -ForegroundColor Cyan
@@ -481,3 +485,8 @@ Write-Host " Hibrid telepítés esetén állítsd le a VM-et, futtasd a hoston a
 Write-Host " qemu-img convert (qcow2 -> raw) + vars.fd másolást, majd indítsd " -ForegroundColor Green
 Write-Host " a symbiont-vm.service szolgáltatást.                             " -ForegroundColor Green
 Write-Host "==================================================================" -ForegroundColor Green
+
+if ($AutoShutdown) {
+    Write-Host "Zero-touch mód (-AutoShutdown): a vendég VM 5 mp múlva leáll..." -ForegroundColor Yellow
+    shutdown.exe /s /t 5 /c "Symbiont V6 zero-touch setup complete"
+}

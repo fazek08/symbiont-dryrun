@@ -802,8 +802,10 @@ jobs:
           st_ml = subprocess.run(["bash", "scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
           assert st_ml.returncode == 0 and "VM: S3_SLEEP | 8/48G" in st_ml.stdout, f"Többsoros JSON parse hiba: {st_ml.stdout!r}"
           (st_dir / "status.json").unlink(); r_m = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
+          assert r_m.returncode == 0 and r_m.stdout.strip(), f"symbiont-status.sh hiányzó JSON fallback hiba (rc={r_m.returncode}): {r_m.stdout!r} {r_m.stderr!r}"
           for _bad in ("unbound variable", "traceback", "parse error", "jq: error", "syntax error"): assert _bad not in (r_m.stdout + r_m.stderr).lower()
           (st_dir / "status.json").write_text("{bad", encoding="utf-8"); r_b = subprocess.run(["bash","scripts/symbiont-status.sh"], env=st_env, capture_output=True, text=True)
+          assert r_b.returncode == 0 and r_b.stdout.strip(), f"symbiont-status.sh korrupt JSON fallback hiba (rc={r_b.returncode}): {r_b.stdout!r} {r_b.stderr!r}"
           for _bad in ("unbound variable", "traceback", "parse error", "jq: error", "syntax error"): assert _bad not in (r_b.stdout + r_b.stderr).lower()
           import shutil as _sh; _sh.rmtree(st_dir, ignore_errors=True)
           print("OK symbiont-nvenc-watcher.sh (FD lock + Alpha + main10/rext) & symbiont-spawn.sh (custom + preset + 4B align) zöld!")
@@ -1141,7 +1143,7 @@ jobs:
               print("OK [6A.3b] Upstream vm_args QEMU GPU-PV/VMBus eszköz- és ID-szerződés egyezik")
           for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
               if tok in qemu_py and tok not in gh_all_rs:
-                  warnings.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
+                  errors.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
 
           if gh_all_cpp:
               if "DA9F8C2B" not in gh_all_cpp.upper() or "0XDA9F8C2B" not in guest_cs.upper():
@@ -1893,9 +1895,20 @@ jobs:
                   ql.qmp_exec(s, buf, {"execute": "quit"})
                   s.close()
                   proc.wait(timeout=5)
-                  vcpu_cores = [(i // 2) if (i % 2 == 0) else (16 + i // 2) for i in range(16)]
+                  import ast as _ast8
+                  _q_ast = _ast8.parse(pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8"))
+                  _core_expr = next(
+                      st.value for n in _ast8.walk(_q_ast) if isinstance(n, _ast8.For)
+                      for st in n.body if isinstance(st, _ast8.Assign)
+                      and any(isinstance(t, _ast8.Name) and t.id == "core" for t in st.targets)
+                  )
+                  vcpu_cores = [eval(compile(_ast8.Expression(_core_expr), "<qemu-launch>", "eval"), {"idx": i}) for i in range(16)]
                   assert set(vcpu_cores) == (set(range(0, 8)) | set(range(16, 24))) and len(vcpu_cores) == 16, f"Hibás Ring 0 vCPU pinning: {vcpu_cores}"
+                  for _p in range(0, 16, 2):
+                      assert vcpu_cores[_p + 1] == vcpu_cores[_p] + 16, f"Aszimmetrikus SMT vCPU pár ({_p}/{_p+1}): {vcpu_cores[_p]}/{vcpu_cores[_p+1]}"
+                  assert set(ql.RING1_COMPUTE) == (set(range(8, 14)) | set(range(24, 30))), f"Hibás RING1_COMPUTE: {ql.RING1_COMPUTE}"
                   assert not (set(vcpu_cores) & set(ql.RING1_COMPUTE)), f"Ring 0 / RING1_COMPUTE átfedés: {ql.RING1_COMPUTE}"
+                  assert {"iothread-sas", "iothread-scratch", "iothread-nvme"}.issubset(ql.IOTHREAD_CORES), f"Hiányzó IOThread pinning: {ql.IOTHREAD_CORES}"
                   for _iot_name, _iot_set in ql.IOTHREAD_CORES.items():
                       assert not (set(vcpu_cores) & set(_iot_set)), f"IOThread {_iot_name} belenyúl Ring 0-ba: {_iot_set}"
                   print("OK Valós build_qemu_cmd() + QEMU CLI topológia + QMP handshake + Ring 0/1/IOThread pinning validálva!")
@@ -2081,7 +2094,7 @@ jobs:
                           ql.subprocess.run = _orig_ql_run
                       assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Részleges S4 snapshot nem törlődött!"
                       assert (_zdir / f"dummy_zram{_zkeys[-1]}.bin").read_bytes() == b"\x00" * 16, "Hiányzó S4 snapshotnál nem történhet restore!"
-                      assert len(_mkfs_calls) >= 1, f"Részleges S4 fallback nem hívott mkfs.ntfs-t: {_mkfs_calls}"
+                      assert len(_mkfs_calls) == len(_zkeys), f"Részleges S4 fallback nem formázta újra az összes ZRAM-ot ({len(_mkfs_calls)}/{len(_zkeys)}): {_mkfs_calls}"
                       # Korrupt S4 snapshot teszt: mindkét .img.zst létezik, de sérült zstd -> tiszta mkfs.ntfs fallback, nincs boot-abort
                       ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
                       for _idx in _zkeys:
@@ -2432,7 +2445,7 @@ jobs:
               mk_shim(fbin, "rdmsr", "echo 1e1e")
               mk_shim(fbin, "lspci", "echo \"0000:01:00.0 VGA compatible controller\"")
               mk_shim(fbin, "setpci", f"echo \"$*\" >> {logs}/setpci.log")
-              mk_shim(fbin, "lsblk", "echo \"/dev/sda disk 1 900185481216\"")
+              mk_shim(fbin, "lsblk", "printf \"/dev/sda disk 1 900185481216\\n/dev/nvme0n1 disk 0 128035676160\\n\"")
               mk_shim(fbin, "sdparm", f"case \"$*\" in *--get=WCE*) echo \"WCE 0\";; *--get=RCD*) echo \"RCD 1\";; *) echo \"$*\" >> {logs}/sdparm.log;; esac")
               mk_shim(fbin, "systemctl", "exit 0")
               env_msr = os.environ.copy()
@@ -2446,7 +2459,8 @@ jobs:
               for c in (14, 15, 30, 31):
                   assert f"-p {c} 0x1a4 0x2" in msr_log, f"IO CPU {c} hiányzik"
               assert "CAP_EXP+0x8.w=0x3100:0x7100" in (logs / "setpci.log").read_text(encoding="utf-8")
-              assert "--set=WCE --clear=RCD --save /dev/sda" in (logs / "sdparm.log").read_text(encoding="utf-8")
+              _sd_log = (logs / "sdparm.log").read_text(encoding="utf-8")
+              assert "--set=WCE --clear=RCD --save /dev/sda" in _sd_log and "/dev/nvme0n1" not in _sd_log, _sd_log
               print("OK [RT-1] scripts/msr-init.sh runtime teszt zöld!")
 
               # --- 2. symbiont-update.sh runtime test (PASS + FAIL) ---
@@ -2568,8 +2582,10 @@ jobs:
               assert pathlib.Path("/etc/nut/upsmon.conf").read_text(encoding="utf-8").count("symbiont-ups-shutdown.sh") == 1
               _sc_log = (logs / "inst_systemctl.log").read_text(encoding="utf-8")
               assert "daemon-reload" in _sc_log, f"install-host.sh nem hívott daemon-reload-ot: {_sc_log}"
-              for _req_u in ['symbiont-msr.service', 'symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service', 'symbiont-health.timer', 'symbiont-zfs-maint.timer', 'symbiont-offsite-backup.timer', 'symbiont-comfy-vsock.socket', 'comfyui.service']:
-                  assert _req_u in _sc_log, f"install-host.sh nem engedélyezte: {_req_u}"
+              _sc_lines = [ln.strip() for ln in _sc_log.splitlines()]
+              for _req_u in ['symbiont-msr.service', 'symbiont-host-daemon.service', 'symbiont-zfs-sync.timer', 'symbiont-tiering-gc.timer', 'symbiont-nvenc-watcher.service', 'symbiont-health.timer', 'symbiont-zfs-maint.timer', 'symbiont-offsite-backup.timer', 'symbiont-comfy-vsock.socket']:
+                  assert f"enable --now {_req_u}" in _sc_lines, f"install-host.sh nem hívott 'enable --now {_req_u}'-t: {_sc_log}"
+              assert any("--user enable" in ln and "comfyui.service" in ln for ln in _sc_lines), f"install-host.sh nem engedélyezte user unitként a comfyui.service-t: {_sc_log}"
               for _uf in list(pathlib.Path("configs").glob("*.service")) + list(pathlib.Path("configs").glob("*.timer")) + list(pathlib.Path("configs").glob("*.socket")):
                   _u_raw = _uf.read_text(encoding="utf-8")
                   _exp = pathlib.Path(os.path.expanduser("~/.config/systemd/user")) / _uf.name if "WantedBy=default.target" in _u_raw else pathlib.Path("/etc/systemd/system") / _uf.name
@@ -3203,6 +3219,22 @@ jobs:
                   var oo = penBuf.GetValue(0)!;
                   if ((uint)oo.GetType().GetField("type")!.GetValue(oo)! != 0u) throw new Exception("InjectPenFrame out-of-range nem tért vissza korán!");
               } finally { penDevF.SetValue(null, IntPtr.Zero); }
+              foreach (var extraPkt in new[] {
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveAbs")), DisplayId = 99, X = 0.25, Y = 0.75 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x111, Value = 1 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x111, Value = 0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x112, Value = 1 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x112, Value = 0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x113, Value = 1 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x113, Value = 0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x114, Value = 1 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x114, Value = 0 },
+                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x999, Value = 1 },
+              }) dispPkt2.Invoke(null, new object?[] { extraPkt, null });
+              progT.GetMethod("InjectDropFiles", sbf)!.Invoke(null, new object[] { @"Z:	est.psd", -99999, -99999 });
+              var staleH2 = MkHead(2u, 800, 600);
+              progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, staleH2 });
+              if (!activeHeads.Contains(2u)) throw new Exception("DetachDynamicHead eltérő expectedSession mellett is eltávolította a 2-es headet!");
               progT.GetMethod("DetachDynamicHead", sbf)!.Invoke(null, new object?[] { 2u, h2 });
               if (activeHeads.Contains(2u)) throw new Exception("DetachDynamicHead(2) nem távolította el a 2-es headet!");
               if ((int)headT.GetProperty("OffsetX")!.GetValue(h1)! != 0 || (int)headT.GetProperty("OffsetX")!.GetValue(h3)! != 2560) throw new Exception("DetachDynamicHead(2) nem reflow-olta a head3 OffsetX-et!");
@@ -3328,7 +3360,12 @@ jobs:
           Set-Content -Path $harnessFile -Value $harness -Encoding utf8BOM
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
           if (Test-Path $errLog) { $e1 = (Get-Content -Raw $errLog).Trim(); if ($e1) { throw "Váratlan PS hiba (1. futás): $e1" }; Remove-Item $errLog -Force }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
+          foreach ($drvL in @("U","V","W","X","Y","Z")) { subst.exe "${drvL}:" "$sb\$drvL" | Out-Null }
+          try {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
+          } finally {
+            foreach ($drvL in @("U","V","W","X","Y","Z")) { subst.exe "${drvL}:" /D 2>$null | Out-Null }
+          }
 
           $rtxt = Get-Content -Raw $regLog
           if ($rtxt -notmatch "XORCURSORSUPPORTLEVEL\|0\|DWord") { throw "XORCURSORSUPPORTLEVEL típusa kötelezően DWord!" }
@@ -3350,6 +3387,8 @@ jobs:
           }
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }
+          if ($rtxt -notmatch "User Shell Folders") { throw "[4/7] User Shell Folders átirányítás nem futott le subst Z: mellett!" }
+          if ($ctxt -notmatch "mklink") { throw "[4/7] Adobe junction (mklink) blokk nem futott le subst U:..Z: mellett!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
           if ($ctxt -notmatch "Set-Service.*VirtioFsSvc.*Disabled") { throw "Régi VirtioFsSvc letiltása hiányzik a cmd.log-ból!" }
           foreach ($vtag in @("win_static","creative_assets","win_apps","adobe_scratch","render_cache","creative_projects")) {

@@ -2365,8 +2365,8 @@ jobs:
                       try:
                           _e5001 = os.environ.copy()
                           _e5001.update({"SYMBIONT_VSOCK_CID": "1", "SYMBIONT_VSOCK_INPUT_PORT": "15001"})
-                          _r5001 = subprocess.run(["cargo", "test", "--manifest-path", "viewer/Cargo.toml", "test_vsock_input_wire", "--", "--exact"], env=_e5001, capture_output=True, text=True, timeout=60)
-                          assert _r5001.returncode == 0, f"test_vsock_input_wire hiba:\n{_r5001.stdout}\n{_r5001.stderr}"
+                          _r5001 = subprocess.run(["cargo", "test", "--manifest-path", "viewer/Cargo.toml", "symbiont_vsock_wire_tests::test_vsock_input_wire", "--", "--exact"], env=_e5001, capture_output=True, text=True, timeout=60)
+                          assert _r5001.returncode == 0 and "1 passed" in _r5001.stdout, f"test_vsock_input_wire hiba:\n{_r5001.stdout}\n{_r5001.stderr}"
                       finally:
                           _t5001.join(timeout=5.0); _v5001_srv.close()
                       _exp_dnd = rb"Z:\a.psd"

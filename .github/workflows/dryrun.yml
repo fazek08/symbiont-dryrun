@@ -1453,28 +1453,29 @@ jobs:
                           if True:
                               _vs_srv = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM)
                               _vs_srv.bind((_sk.VMADDR_CID_ANY, 18188)); _vs_srv.listen(4)
-                              os.dup2(_vs_srv.fileno(), 3); os.set_inheritable(3, True)
-                              _px_p = subprocess.Popen([_proxyd, f"127.0.0.1:{port}"], pass_fds=(3,), env={**os.environ, "LISTEN_FDS": "1", "LISTEN_PID": "0"}, preexec_fn=lambda: os.environ.__setitem__("LISTEN_PID", str(os.getpid())))
+                              _vs_fd = _vs_srv.fileno(); os.set_inheritable(_vs_fd, True)
+                              _px_tramp = 'import os, sys; fd=int(sys.argv[1]); fd!=3 and (os.dup2(fd, 3), os.close(fd)); os.set_inheritable(3, True); os.environ["LISTEN_PID"]=str(os.getpid()); os.environ["LISTEN_FDS"]="1"; os.execv(sys.argv[2], [sys.argv[2], sys.argv[3]])'
+                              _px_p = subprocess.Popen([sys.executable, "-c", _px_tramp, str(_vs_fd), _proxyd, f"127.0.0.1:{port}"], pass_fds=(_vs_fd,))
+                              _vs_srv.close()
                               try:
                                   await asyncio.sleep(0.15)
+                                  assert _px_p.poll() is None, f"systemd-socket-proxyd leállt indításkor (rc={_px_p.returncode})!"
                                   _vc = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _vc.settimeout(2.0)
                                   _vc.connect((1, 18188))
                                   _vc.sendall(b"GET /queue HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                                  _resp = b"";
+                                  _resp = b""
                                   while True:
                                       _ch = _vc.recv(4096)
                                       if not _ch: break
                                       _resp += _ch
                                   _vc.close()
+                                  assert _px_p.poll() is None, f"systemd-socket-proxyd leállt kérés közben (rc={_px_p.returncode})!"
                                   assert b"200 OK" in _resp and b"queue_running" in _resp, f"AF_VSOCK ComfyUI proxy hiba: {_resp!r}"
                                   print("OK [7C] Élő AF_VSOCK (18188) -> systemd-socket-proxyd -> ComfyUI /queue zöld!")
                               finally:
                                   _px_p.terminate()
                                   try: _px_p.wait(timeout=2)
                                   except subprocess.TimeoutExpired: _px_p.kill(); _px_p.wait()
-                                  _vs_srv.close()
-                                  try: os.close(3)
-                                  except OSError: pass
                       except OSError as _ve:
                           if pathlib.Path("/sys/module/vsock_loopback").exists():
                               raise AssertionError(f"vsock_loopback modul betöltve van, mégis elhasalt az élő AF_VSOCK/ComfyUI proxy teszt: {_ve}") from _ve

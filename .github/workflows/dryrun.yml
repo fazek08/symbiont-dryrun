@@ -935,7 +935,7 @@ jobs:
               pf_sb = pf_sb.replace("/proc/cmdline", str(pdir / "proc/cmdline")).replace("/sys/", str(pdir / "sys") + "/")
               pf_sb = pf_sb.replace("/etc/pacman.conf", str(pdir / "etc/pacman.conf")).replace("/etc/symbiont/offsite-backup.conf", str(pdir / "etc/symbiont/offsite-backup.conf"))
               pf_sb = pf_sb.replace("/nitro/vm_os/win11_ltsc.raw", str(pdir / "nitro/vm_os/win11_ltsc.raw"))
-              pf_sb = pf_sb.replace('dev="/dev/zram${idx}"', f'dev="{pdir}/dev/zram${{idx}}"').replace('[[ -b "$dev" ]]', '[[ -e "$dev" ]]')
+              pf_sb = pf_sb.replace('dev="/dev/zram${idx}"', 'dev="' + str(pdir) + '/dev/zram${idx}"').replace('[[ -b "$dev" ]]', '[[ -e "$dev" ]]')
               pf_f = pathlib.Path(_ptmp) / "preflight_pass.sh"; pf_f.write_text(pf_sb, encoding="utf-8"); pf_f.chmod(0o755)
               r_pfok = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
               assert r_pfok.returncode == 0 and "WARN: 0 | FAIL: 0" in r_pfok.stdout and "100% TISZTA" in r_pfok.stdout, f"symbiont-preflight.sh PASS-ág hiba (rc={r_pfok.returncode}):\n{r_pfok.stdout}\n{r_pfok.stderr}"

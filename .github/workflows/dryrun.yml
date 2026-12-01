@@ -25,13 +25,22 @@ jobs:
 
       - name: Install native build, ZFS, ZRAM, QEMU, Wayland & audit dependencies
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -qq \
-            shellcheck pkg-config build-essential g++ \
-            libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
-            zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
-            qemu-system-x86 ovmf virtiofsd \
-            weston sway wl-clipboard wtype xdg-utils desktop-file-utils shared-mime-info btrfs-progs xfsprogs busybox-static cpio ffmpeg dosfstools gdisk
+          set -euo pipefail
+          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          for attempt in 1 2 3; do
+            sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+              shellcheck pkg-config build-essential g++ \
+              libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
+              zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
+              qemu-system-x86 ovmf virtiofsd \
+              weston sway wl-clipboard wtype xdg-utils desktop-file-utils shared-mime-info btrfs-progs xfsprogs busybox-static cpio ffmpeg dosfstools gdisk; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 100
+            echo "Info: apt-get hálózati hiba (próba ${attempt}/3), újrapróbálás 5s múlva..."
+            sleep 5
+          done
           rustup component add clippy
           command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
@@ -4288,6 +4297,7 @@ jobs:
       - name: CachyOS live repo & config parity (pacman-conf, zram-generator, systemd-analyze, 100% pacstrap repo check)
         run: |
           set -euo pipefail
+          sudo modprobe zram || true
           cat <<'PY' > /tmp/cachy_audit.py
           import configparser, os, pathlib, re, shutil, subprocess, tempfile
 
@@ -4316,7 +4326,7 @@ jobs:
               zout = tdir / "zgen"; zout.mkdir()
               zbin = tdir / "zbin"; zbin.mkdir()
               sdv_shim = zbin / "systemd-detect-virt"
-              sdv_shim.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+              sdv_shim.write_text('#!/usr/bin/env bash\n[[ "$*" == *--quiet* || "$*" == *-q* ]] || echo none\nexit 1\n', encoding="utf-8")
               sdv_shim.chmod(0o755)
               zenv = os.environ.copy()
               zenv["PATH"] = f"{zbin}:{zenv['PATH']}"
@@ -4325,15 +4335,16 @@ jobs:
               sdv_bak = tdir / "systemd-detect-virt.real"
               swapped = False
               try:
-                  res_zg = subprocess.run(["/usr/lib/systemd/system-generators/zram-generator", str(zout), str(zout), str(zout)], env=zenv, capture_output=True, text=True, check=True)
-                  if not (zout / "dev-zram0.swap").is_file() and sdv_real.exists():
+                  res_zg = subprocess.run(["/usr/lib/systemd/system-generators/zram-generator", str(zout), str(zout), str(zout)], env=zenv, capture_output=True, text=True)
+                  if res_zg.returncode == 0 and not (zout / "dev-zram0.swap").is_file() and sdv_real.exists():
                       shutil.copy2(sdv_real, sdv_bak)
                       shutil.copy2(sdv_shim, sdv_real)
                       swapped = True
-                      res_zg = subprocess.run(["/usr/lib/systemd/system-generators/zram-generator", str(zout), str(zout), str(zout)], env=zenv, capture_output=True, text=True, check=True)
+                      res_zg = subprocess.run(["/usr/lib/systemd/system-generators/zram-generator", str(zout), str(zout), str(zout)], env=zenv, capture_output=True, text=True)
               finally:
                   if swapped and sdv_bak.exists():
                       shutil.copy2(sdv_bak, sdv_real)
+              assert res_zg.returncode == 0, f"zram-generator hiba (rc={res_zg.returncode}):\n--- conf ---\n{zg_txt}\n--- stdout ---\n{res_zg.stdout}\n--- stderr ---\n{res_zg.stderr}"
               gen_files = sorted(str(p.relative_to(zout)) for p in zout.rglob("*"))
               for fn in ("dev-zram0.swap", "dev-zram1.swap", "systemd-zram-setup@zram0.service.d/bindings.conf", "systemd-zram-setup@zram1.service.d/bindings.conf"):
                   assert (zout / fn).is_file(), f"CachyOS zram-generator nem hozta létre: {fn}\nfiles={gen_files}\nstderr={res_zg.stderr}"

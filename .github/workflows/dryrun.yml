@@ -881,7 +881,7 @@ jobs:
           for attempt in 1 2 3; do
             sudo apt-get "${APT_OPTS[@]}" update -qq || true
             if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
-              g++ zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g btrfs-progs xfsprogs ffmpeg; then
+              g++ zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g btrfs-progs xfsprogs ffmpeg desktop-file-utils virtiofsd; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 100

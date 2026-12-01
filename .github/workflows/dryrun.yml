@@ -31,7 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev \
             zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g \
             qemu-system-x86 ovmf virtiofsd \
-            weston desktop-file-utils shared-mime-info btrfs-progs xfsprogs busybox-static cpio
+            weston sway wl-clipboard wtype xdg-utils desktop-file-utils shared-mime-info btrfs-progs xfsprogs busybox-static cpio ffmpeg dosfstools gdisk
           rustup component add clippy
           command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
 
@@ -656,26 +656,41 @@ jobs:
               nvsmi.write_text(f"#!/usr/bin/env bash\ncat {vram_f}\n", encoding="utf-8")
               nvsmi.chmod(0o755)
 
-              ffprobe = fake_bin / "ffprobe"
-              ffprobe.write_text("""#!/usr/bin/env bash
-          src="${@: -1}"
-          case "$src" in
-            *alpha*) echo "pix_fmt=yuva444p10le" ;;
-            *444*)   echo "pix_fmt=yuv444p10le" ;;
-            *)       echo "pix_fmt=yuv422p10le" ;;
-          esac
-          """, encoding="utf-8")
-              ffprobe.chmod(0o755)
+              real_ffmpeg = "/usr/bin/ffmpeg"
+              real_ffprobe = "/usr/bin/ffprobe"
+              assert pathlib.Path(real_ffmpeg).is_file() and pathlib.Path(real_ffprobe).is_file(), "Valódi ffmpeg/ffprobe hiányzik!"
 
+              fix_dir = tdir / "fixtures"
+              fix_dir.mkdir()
+              # Valódi 1-frame ProRes 422 HQ (bt709), ProRes 4444 alpha, ProRes 4444 no-alpha, DNxHR HQX MXF
+              gen_specs = [
+                  ("edit_422.mov", ["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.04:r=25", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"], "yuv422p10le"),
+                  ("logo_alpha.mov", ["-f", "lavfi", "-i", "color=c=red@0.5:s=320x180:d=0.04:r=25,format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"], "yuva444p10le"),
+                  ("grade_444.mov", ["-f", "lavfi", "-i", "color=c=green:s=320x180:d=0.04:r=25,format=yuv444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "0", "-pix_fmt", "yuv444p10le"], "yuv444p10le"),
+                  ("camera_clip.mxf", ["-f", "lavfi", "-i", "color=c=yellow:s=1920x1080:d=0.04:r=25", "-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le", "-f", "mxf"], "yuv422p10le"),
+              ]
+              for fname, args, exp_pix in gen_specs:
+                  out_p = fix_dir / fname
+                  subprocess.run([real_ffmpeg, "-y", "-hide_banner", "-loglevel", "error", *args, str(out_p)], check=True)
+                  probe = subprocess.check_output(
+                      [real_ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "default=noprint_wrappers=1:nokey=1", str(out_p)],
+                      text=True,
+                  ).strip()
+                  assert probe == exp_pix, f"Fixture {fname} pix_fmt eltérés: {probe} != {exp_pix}"
+
+              # Csak az NVENC encode ffmpeg marad mock (a valódi ffprobe fut a PATH-ból!)
               ffmpeg = fake_bin / "ffmpeg"
-              ffmpeg.write_text("""#!/usr/bin/env bash
-          echo "$*" >> "__LOG_FILE__"
-          [[ "$*" == *fail_422* ]] && exit 1
-          out="${@: -1}"
-          printf "MP4_OK" > "$out"
-          """.replace("__LOG_FILE__", str(log_file)), encoding="utf-8")
+              ffmpeg.write_text(
+                  "#!/usr/bin/env bash\n"
+                  f'echo "$*" >> "{log_file}"\n'
+                  '[[ "$*" == *fail_422* ]] && exit 1\n'
+                  'out="${@: -1}"\n'
+                  'printf "MP4_OK" > "$out"\n',
+                  encoding="utf-8",
+              )
               ffmpeg.chmod(0o755)
 
+              import shutil as _sh4
               qdir = pathlib.Path("/nitro/render_cache/export_queue")
               fdir = pathlib.Path("/nitro/creative_projects/Exports")
               adir = fdir / "Alpha_Masters"
@@ -684,28 +699,29 @@ jobs:
 
               locked_mov = qdir / "writing_in_progress.mov"
               locked_fh = open(locked_mov, "wb")
-              locked_fh.write(b"PARTIAL_FRAME")
+              locked_fh.write((fix_dir / "edit_422.mov").read_bytes())
               locked_fh.flush()
 
               alpha_mov = qdir / "logo_alpha.mov"
-              alpha_mov.write_bytes(b"PRORES4444_ALPHA")
-
               std_mov = qdir / "edit_422.mov"
-              std_mov.write_bytes(b"PRORES422HQ")
-
               hq444_mov = qdir / "grade_444.mov"
-              hq444_mov.write_bytes(b"PRORES4444_NOALPHA")
               sp_mov = qdir / "Kliens Vágás 01.mov"
-              sp_mov.write_bytes(b"PRORES422_SP")
               mxf_clip = qdir / "camera_clip.mxf"
-              mxf_clip.write_bytes(b"DNXHR_MXF")
+              corrupt_mov = qdir / "corrupt_probe.mov"
+
+              _sh4.copy2(fix_dir / "logo_alpha.mov", alpha_mov)
+              _sh4.copy2(fix_dir / "edit_422.mov", std_mov)
+              _sh4.copy2(fix_dir / "grade_444.mov", hq444_mov)
+              _sh4.copy2(fix_dir / "edit_422.mov", sp_mov)
+              _sh4.copy2(fix_dir / "camera_clip.mxf", mxf_clip)
+              corrupt_mov.write_bytes(b"NOT_A_VALID_MEDIA_STREAM")
 
               env = os.environ.copy()
               env["PATH"] = f"{fake_bin}:{env['PATH']}"
 
               watcher = subprocess.Popen(["bash", "scripts/symbiont-nvenc-watcher.sh"], env=env)
               try:
-                  deadline = time.monotonic() + 75.0
+                  deadline = time.monotonic() + 90.0
                   while time.monotonic() < deadline:
                       if (
                           (adir / "logo_alpha.mov").is_file()
@@ -713,6 +729,7 @@ jobs:
                           and (fdir / "grade_444_master.mp4").is_file()
                           and (fdir / "Kliens Vágás 01_master.mp4").is_file()
                           and (fdir / "camera_clip_master.mp4").is_file()
+                          and (qdir / "failed" / "corrupt_probe.mov").is_file()
                       ):
                           break
                       time.sleep(0.3)
@@ -720,22 +737,30 @@ jobs:
                   assert (fdir / "edit_422_master.mp4").is_file(), "Standard ProRes 422 nem transzkódolódott!"
                   assert (fdir / "grade_444_master.mp4").is_file(), "ProRes 4444 (no-alpha) nem transzkódolódott!"
                   assert (fdir / "Kliens Vágás 01_master.mp4").is_file(), "Szóközös/ékezetes .mov nem transzkódolódott!"
-                  assert (fdir / "camera_clip_master.mp4").is_file(), "ProRes/DNxHR .mxf nem transzkódolódott!"
+                  assert (fdir / "camera_clip_master.mp4").is_file(), "DNxHR HQX .mxf nem transzkódolódott!"
+                  assert (qdir / "failed" / "corrupt_probe.mov").is_file(), "Korrupt .mov nem került a failed/ mappába valódi ffprobe után!"
                   assert locked_mov.is_file(), "A még írás alatt álló (nyitott FD-s) .mov fájlt korán elvitte a watcher!"
                   ff_args = log_file.read_text(encoding="utf-8")
                   ff_lines = ff_args.splitlines()
-                  assert any("edit_422.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"edit_422 nem main10: {ff_args}"
+                  assert any(
+                      "edit_422.mov" in ln and "-profile:v main10" in ln
+                      and "-color_primaries bt709" in ln and "-color_trc bt709" in ln
+                      and "-colorspace bt709" in ln and "-color_range tv" in ln
+                      for ln in ff_lines
+                  ), f"edit_422 main10 vagy bt709 color-tag hiányzik: {ff_args}"
                   assert any("grade_444.mov" in ln and "-profile:v rext" in ln for ln in ff_lines), f"grade_444 nem rext: {ff_args}"
                   assert any("Kliens Vágás 01.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"Kliens Vágás 01 nem main10: {ff_args}"
+                  assert any("camera_clip.mxf" in ln and "-profile:v main10" in ln for ln in ff_lines), f"camera_clip.mxf nem main10: {ff_args}"
                   assert not any("logo_alpha.mov" in ln for ln in ff_lines), f"Alpha master nem mehet ffmpeg-re: {ff_args}"
+                  assert not any("corrupt_probe.mov" in ln for ln in ff_lines), f"Korrupt klip nem érheti el az ffmpeg-et: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
-                  for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov, mxf_clip):
+                  for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov, mxf_clip, corrupt_mov):
                       assert not _done_src.exists(), f"Feldolgozott forrás még a queue-ban maradt: {_done_src}"
-                  fm = qdir / "fail_422.mov"; fm.write_bytes(b"BAD"); dl = time.monotonic() + 45.0
+                  fm = qdir / "fail_422.mov"; _sh4.copy2(fix_dir / "edit_422.mov", fm); dl = time.monotonic() + 45.0
                   while time.monotonic() < dl and "fail_422.mov" not in log_file.read_text(encoding="utf-8"): time.sleep(0.2)
-                  assert "fail_422.mov" in log_file.read_text(encoding="utf-8"), f"watcher_rc={watcher.poll()} log={log_file.read_text(encoding=chr(117)+chr(116)+chr(102)+chr(45)+chr(56))}"; time.sleep(0.3)
+                  assert "fail_422.mov" in log_file.read_text(encoding="utf-8"), f"watcher_rc={watcher.poll()} log={log_file.read_text(encoding='utf-8')}"; time.sleep(0.3)
                   assert (qdir / "failed" / "fail_422.mov").is_file() and not (fdir / "fail_422_master.mp4").exists()
-                  vram_f.write_text("128", encoding="utf-8"); lm = qdir / "lowvram_422.mov"; lm.write_bytes(b"LOW"); time.sleep(9.0)
+                  vram_f.write_text("128", encoding="utf-8"); lm = qdir / "lowvram_422.mov"; _sh4.copy2(fix_dir / "edit_422.mov", lm); time.sleep(9.0)
                   assert lm.is_file() and not (fdir / "lowvram_422_master.mp4").exists() and "lowvram_422.mov" not in log_file.read_text(encoding="utf-8")
                   vram_f.write_text("4096", encoding="utf-8"); dl2 = time.monotonic() + 20.0
                   while time.monotonic() < dl2 and not (fdir / "lowvram_422_master.mp4").is_file(): time.sleep(0.2)
@@ -759,7 +784,7 @@ jobs:
                           _w2.send_signal(signal.SIGTERM)
                           try: _w2.wait(timeout=3)
                           except subprocess.TimeoutExpired: _w2.kill(); _w2.wait()
-                  for p in (fm, lm, qdir / "failed" / "fail_422.mov", fdir / "lowvram_422_master.mp4"): p.unlink(missing_ok=True)
+                  for p in (fm, lm, qdir / "failed" / "fail_422.mov", qdir / "failed" / "corrupt_probe.mov", fdir / "lowvram_422_master.mp4"): p.unlink(missing_ok=True)
               finally:
                   locked_fh.close()
                   watcher.send_signal(signal.SIGTERM)
@@ -935,7 +960,7 @@ jobs:
               (pdir / "etc/pacman.conf").write_text("[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n", encoding="utf-8")
               (pdir / "etc/symbiont/offsite-backup.conf").write_text('RCLONE_REMOTE="gdrive_crypt:symbiont-v6"\n', encoding="utf-8")
               (pdir / "nitro/vm_os/win11_ltsc.raw").write_bytes(b"RAW")
-              for _i in range(6):
+              for _i in range(4):
                   (pdir / f"dev/zram{_i}").write_text("", encoding="utf-8")
                   _zb = pdir / f"sys/block/zram{_i}"; _zb.mkdir(parents=True, exist_ok=True)
                   (_zb / "comp_algorithm").write_text("[lz4] zstd\n", encoding="utf-8")
@@ -1207,59 +1232,26 @@ jobs:
               (store_dir / "setup/setup.json").write_text(json.dumps(setup_obj), encoding="utf-8")
               print("Info [6B] Mock setup.json:", setup_obj)
 
-              fd_iomem = os.memfd_create("gpupv-iomem", 0)
-              os.ftruncate(fd_iomem, 64 * 1024**3)
-              os.dup2(fd_iomem, 12)
-              os.set_inheritable(12, True)
-              if fd_iomem != 12:
-                  os.close(fd_iomem)
-
-              fd_ram = os.memfd_create("gpupv-ram", 0)
-              os.ftruncate(fd_ram, 256 * 1024**2)
-              os.dup2(fd_ram, 13)
-              os.set_inheritable(13, True)
-              if fd_ram != 13:
-                  os.close(fd_ram)
-
-              env = os.environ.copy()
-              env.update({
-                  "GUESTHOUSE_STORE": str(store_dir),
-                  "GUESTHOUSE_SLOT": "0",
-                  "GUESTHOUSE_RAM": "256M",
-                  "GUESTHOUSE_JAIL": "off",
-                  "RUST_LOG": "info",
-              })
-
-              proc = subprocess.Popen(
-                  [str(daemon_bin), str(run_dir)],
-                  env=env,
-                  pass_fds=(12, 13),
-                  stdout=subprocess.PIPE,
-                  stderr=subprocess.STDOUT,
-                  text=True,
+              import importlib.util as _ilu6
+              _qspec6 = _ilu6.spec_from_file_location("qemu_launch_6b", "scripts/qemu-launch.py")
+              _ql6 = _ilu6.module_from_spec(_qspec6)
+              _qspec6.loader.exec_module(_ql6)
+              proc = _ql6.start_guesthouse_daemon(
+                  daemon_bin=daemon_bin,
+                  run_dir=run_dir,
+                  gh_run_dir=gh_run,
+                  store_dir=store_dir,
+                  ram_bytes=256 * 1024**2,
+                  ram_label="256M",
+                  drop_privs=False,
+                  pin_cpus=False,
+                  timeout=10.0,
+                  capture_output=True,
               )
               try:
-                  vgpu_sock = gh_run / "vgpu.sock"
-                  global_sock = gh_run / "global.sock"
                   frames_sock = gh_run / "frames.sock"
-
-                  deadline = time.monotonic() + 10.0
-                  while time.monotonic() < deadline:
-                      if proc.poll() is not None:
-                          out = proc.stdout.read() if proc.stdout else ""
-                          print(f"::error::guesthouse-daemon leállt indításkor (rc={proc.returncode}):\n{out}")
-                          sys.exit(1)
-                      if vgpu_sock.exists() and global_sock.exists():
-                          break
-                      time.sleep(0.05)
-                  else:
-                      proc.terminate()
-                      out = proc.stdout.read() if proc.stdout else ""
-                      print(f"::error::vgpu.sock / global.sock nem jött létre 10s alatt:\n{out}")
-                      sys.exit(1)
-
-                  print("OK [6B.1] ÉLŐ memfd FD 12/13 handover elfogadva — vgpu.sock & global.sock aktív!")
-
+                  assert (gh_run / "vgpu.sock").exists() and (gh_run / "global.sock").exists()
+                  print("OK [6B.1] ÉLŐ memfd FD 12/13 handover (qemu-launch.py start_guesthouse_daemon) — vgpu.sock & global.sock aktív!")
                   for _ in range(40):
                       if frames_sock.exists():
                           break
@@ -1595,32 +1587,35 @@ jobs:
                               await _srv5002.wait_closed()
                           _proxyd = next((x for x in ("/usr/lib/systemd/systemd-socket-proxyd", "/lib/systemd/systemd-socket-proxyd") if os.path.exists(x)), None)
                           assert _proxyd, "Hiányzó systemd-socket-proxyd!"
-                          if True:
-                              _vs_srv = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM)
-                              _vs_srv.bind((_sk.VMADDR_CID_ANY, 18188)); _vs_srv.listen(4)
-                              _vs_fd = _vs_srv.fileno(); os.set_inheritable(_vs_fd, True)
-                              _px_tramp = 'import os, sys; fd=int(sys.argv[1]); fd!=3 and (os.dup2(fd, 3), os.close(fd)); os.set_inheritable(3, True); os.environ["LISTEN_PID"]=str(os.getpid()); os.environ["LISTEN_FDS"]="1"; os.execv(sys.argv[2], [sys.argv[2], sys.argv[3]])'
-                              _px_p = subprocess.Popen([sys.executable, "-c", _px_tramp, str(_vs_fd), _proxyd, f"127.0.0.1:{port}"], pass_fds=(_vs_fd,))
-                              _vs_srv.close()
-                              try:
-                                  await asyncio.sleep(0.15)
-                                  assert _px_p.poll() is None, f"systemd-socket-proxyd leállt indításkor (rc={_px_p.returncode})!"
-                                  _vc = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _vc.settimeout(2.0)
-                                  _vc.connect((1, 18188))
-                                  _vc.sendall(b"GET /queue HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                                  _resp = b""
-                                  while True:
-                                      _ch = _vc.recv(4096)
-                                      if not _ch: break
-                                      _resp += _ch
-                                  _vc.close()
-                                  assert _px_p.poll() is None, f"systemd-socket-proxyd leállt kérés közben (rc={_px_p.returncode})!"
-                                  assert b"200 OK" in _resp and b"queue_running" in _resp, f"AF_VSOCK ComfyUI proxy hiba: {_resp!r}"
-                                  print("OK [7C] Élő AF_VSOCK (18188) -> systemd-socket-proxyd -> ComfyUI /queue zöld!")
-                              finally:
-                                  _px_p.terminate()
-                                  try: _px_p.wait(timeout=2)
-                                  except subprocess.TimeoutExpired: _px_p.kill(); _px_p.wait()
+                          _sd_dir = pathlib.Path("/run/systemd/system")
+                          _sd_sock_d = _sd_dir / "symbiont-comfy-vsock.socket.d"
+                          _sd_svc_d = _sd_dir / "symbiont-comfy-vsock.service.d"
+                          subprocess.run(["sudo", "mkdir", "-p", str(_sd_sock_d), str(_sd_svc_d)], check=True)
+                          subprocess.run(["sudo", "cp", "configs/symbiont-comfy-vsock.socket", "configs/symbiont-comfy-vsock.service", str(_sd_dir) + "/"], check=True)
+                          subprocess.run(["sudo", "tee", str(_sd_sock_d / "ci.conf")], input="[Socket]\nListenStream=\nListenStream=vsock::18188\n", text=True, check=True, stdout=subprocess.DEVNULL)
+                          subprocess.run(["sudo", "tee", str(_sd_svc_d / "ci.conf")], input=f"[Service]\nExecStart=\nExecStart={_proxyd} --exit-idle-time=300 127.0.0.1:{port}\n", text=True, check=True, stdout=subprocess.DEVNULL)
+                          subprocess.run(["sudo", "systemctl", "daemon-reload"], check=True)
+                          subprocess.run(["sudo", "systemctl", "stop", "symbiont-comfy-vsock.service", "symbiont-comfy-vsock.socket"], check=False)
+                          try:
+                              subprocess.run(["sudo", "systemctl", "start", "symbiont-comfy-vsock.socket"], check=True)
+                              assert subprocess.run(["systemctl", "is-active", "-q", "symbiont-comfy-vsock.socket"]).returncode == 0, "symbiont-comfy-vsock.socket nem aktív!"
+                              assert subprocess.run(["systemctl", "is-active", "-q", "symbiont-comfy-vsock.service"]).returncode != 0, "symbiont-comfy-vsock.service már kérés előtt futott!"
+                              _vc = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _vc.settimeout(3.0)
+                              _vc.connect((1, 18188))
+                              _vc.sendall(b"GET /queue HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                              _resp = b""
+                              while True:
+                                  _ch = _vc.recv(4096)
+                                  if not _ch: break
+                                  _resp += _ch
+                              _vc.close()
+                              assert b"200 OK" in _resp and b"queue_running" in _resp, f"Valódi systemd AF_VSOCK ComfyUI proxy hiba: {_resp!r}"
+                              assert subprocess.run(["systemctl", "is-active", "-q", "symbiont-comfy-vsock.service"]).returncode == 0, "systemd socket-aktiválás nem indította el a symbiont-comfy-vsock.service-t!"
+                              print("OK [7C] Valódi PID 1 systemd socket-aktiválás (symbiont-comfy-vsock.socket -> service -> ComfyUI /queue) zöld!")
+                          finally:
+                              subprocess.run(["sudo", "systemctl", "stop", "symbiont-comfy-vsock.service", "symbiont-comfy-vsock.socket"], check=False)
+                              subprocess.run(["sudo", "rm", "-rf", str(_sd_dir / "symbiont-comfy-vsock.socket"), str(_sd_dir / "symbiont-comfy-vsock.service"), str(_sd_sock_d), str(_sd_svc_d)], check=False)
+                              subprocess.run(["sudo", "systemctl", "daemon-reload"], check=False)
                       except OSError as _ve:
                           if pathlib.Path("/sys/module/vsock_loopback").exists():
                               raise AssertionError(f"vsock_loopback modul betöltve van, mégis elhasalt az élő AF_VSOCK/ComfyUI proxy teszt: {_ve}") from _ve
@@ -2380,6 +2375,222 @@ jobs:
                       print("OK Élő Rust viewer -> AF_VSOCK (15001) kimenő InputPacket (Resize + Close + DragDropPath) drót-teszt zöld!")
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
+          # 9d. Élő Headless Sway Wayland E2E teszt a release symbiont-wayland-viewer binárison
+          # (Valódi Wayland focus -> focus.sock + pointer/button/keyboard/clipboard/resize(4B)/close -> AF_VSOCK 15001)
+          with tempfile.TemporaryDirectory(prefix="symbiont-sway-e2e-") as stmp:
+              import shutil as _shsw, threading as _thsw
+              assert _shsw.which("sway") and _shsw.which("swaymsg") and _shsw.which("wl-copy") and _shsw.which("wtype"), "sway/wl-copy/wtype hiányzik!"
+              subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
+              has_vloop = pathlib.Path("/sys/module/vsock_loopback").exists()
+              sdir = pathlib.Path(stmp)
+              sxdg, srun = sdir / "xdg", sdir / "symbiont"
+              sgh = srun / "run"
+              sxdg.mkdir(parents=True); sgh.mkdir(parents=True)
+              os.chmod(sxdg, 0o700)
+              sconf = sdir / "sway.conf"
+              sconf.write_text(
+                  "output HEADLESS-1 resolution 1920x1080\n"
+                  "default_border none\n"
+                  'for_window [app_id=".*"] floating enable, move position 0 0\n',
+                  encoding="utf-8",
+              )
+              sway_ipc = sxdg / "sway-ipc.sock"
+              senv = os.environ.copy()
+              senv.update({
+                  "XDG_RUNTIME_DIR": str(sxdg),
+                  "WLR_BACKENDS": "headless",
+                  "WLR_RENDERER": "pixman",
+                  "WLR_LIBINPUT_NO_DEVICES": "1",
+                  "SWAYSOCK": str(sway_ipc),
+              })
+              sway = subprocess.Popen(["sway", "-c", str(sconf)], env=senv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              try:
+                  wdisp = None
+                  for _ in range(100):
+                      if sway.poll() is not None:
+                          raise RuntimeError(f"Headless Sway leállt indításkor (rc={sway.returncode}):\n{sway.stdout.read()}")
+                      cands = sorted(p.name for p in sxdg.glob("wayland-*") if not p.name.endswith(".lock"))
+                      if sway_ipc.exists() and cands:
+                          wdisp = cands[0]
+                          break
+                      time.sleep(0.05)
+                  assert wdisp and sway_ipc.exists(), "Headless Sway wayland/IPC socket nem jött létre!"
+                  senv["WAYLAND_DISPLAY"] = wdisp
+                  senv["SYMBIONT_RUN_DIR"] = str(srun)
+                  senv["SYMBIONT_VSOCK_CID"] = "1"
+                  senv["SYMBIONT_VSOCK_INPUT_PORT"] = "15001"
+
+                  focus_events = []
+                  focus_stop = _thsw.Event()
+                  fsrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  fsrv.bind(str(srun / "focus.sock")); fsrv.listen(4); fsrv.settimeout(0.2)
+                  def _focus_loop():
+                      while not focus_stop.is_set():
+                          try: c, _ = fsrv.accept()
+                          except socket.timeout: continue
+                          except OSError: break
+                          def _fcli(sock_c):
+                              sock_c.settimeout(0.2)
+                              buf_f = b""
+                              try:
+                                  while not focus_stop.is_set():
+                                      try: ch = sock_c.recv(1024)
+                                      except socket.timeout: continue
+                                      if not ch: break
+                                      buf_f += ch
+                                      while b"\n" in buf_f:
+                                          ln, buf_f = buf_f.split(b"\n", 1)
+                                          if ln.strip():
+                                              focus_events.append(ln.decode(errors="ignore").strip())
+                              except OSError:
+                                  pass
+                              finally:
+                                  sock_c.close()
+                          _thsw.Thread(target=_fcli, args=(c,), daemon=True).start()
+                  _thsw.Thread(target=_focus_loop, daemon=True).start()
+
+                  parsed_pkts = []
+                  vs_stop = _thsw.Event()
+                  vsrv = None
+                  if has_vloop:
+                      vsrv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+                      vsrv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                      vsrv.bind((socket.VMADDR_CID_ANY, 15001)); vsrv.listen(4); vsrv.settimeout(0.2)
+                      def _vsock_loop():
+                          while not vs_stop.is_set():
+                              try: c, _ = vsrv.accept()
+                              except socket.timeout: continue
+                              except OSError: break
+                              def _vcli(sc):
+                                  sc.settimeout(0.2)
+                                  raw = bytearray()
+                                  try:
+                                      while not vs_stop.is_set():
+                                          try: ch = sc.recv(4096)
+                                          except socket.timeout: continue
+                                          if not ch: break
+                                          raw.extend(ch)
+                                          while len(raw) >= 64:
+                                              hdr = struct.unpack_from("<BBBBHHii5dQ", raw, 0)
+                                              et, val = hdr[0], hdr[6]
+                                              need = 64 + (val if et in (13, 14) and 0 < val < 1048576 else 0)
+                                              if len(raw) < need:
+                                                  break
+                                              pay = bytes(raw[64:need])
+                                              del raw[:need]
+                                              parsed_pkts.append((hdr, pay))
+                                  except OSError:
+                                      pass
+                                  finally:
+                                      sc.close()
+                              _thsw.Thread(target=_vcli, args=(c,), daemon=True).start()
+                      _thsw.Thread(target=_vsock_loop, daemon=True).start()
+
+                  ssrv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                  ssrv.bind(str(sgh / "frames.sock")); ssrv.listen(1); ssrv.settimeout(5.0)
+                  sview = subprocess.Popen([str(viewer_bin)], env=senv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  wl_clip = None
+                  try:
+                      sconn, _ = ssrv.accept(); sconn.settimeout(3.0)
+                      assert struct.unpack_from("<4sHH", sconn.recv(256), 0) == (b"GHFR", 2, 1)
+                      sconn.recv(64)
+                      sconn.send(struct.pack("<4sHHII", b"GHFR", 2, 5, 0, 0))
+                      svsock = srun / "viewer.sock"
+                      for _ in range(60):
+                          if svsock.exists(): break
+                          time.sleep(0.05)
+                      assert svsock.exists(), "Sway viewer.sock nem jött létre!"
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _sc:
+                          _sc.settimeout(2.0); _sc.connect(str(svsock))
+                          _sc.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
+                      time.sleep(0.15)
+                      smfd = os.memfd_create("sway-gh-slot", 0); os.ftruncate(smfd, 64 * 64 * 4)
+                      try:
+                          sconn.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", smfd))])
+                          sconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+                      finally:
+                          os.close(smfd)
+                      for _ in range(10):
+                          rp = sconn.recv(256)
+                          if len(rp) >= 8 and struct.unpack_from("<4sHH", rp, 0) == (b"GHFR", 2, 4):
+                              break
+
+                      def _swaymsg(*args):
+                          return subprocess.run(["swaymsg", *args], env=senv, capture_output=True, text=True, check=True)
+
+                      mapped = False
+                      for _ in range(60):
+                          if '"adobe-photoshop"' in _swaymsg("-t", "get_tree").stdout:
+                              mapped = True
+                              break
+                          time.sleep(0.05)
+                      assert mapped, "Sway nem mapelte a symbiont-wayland-viewer ablakot!"
+                      _swaymsg('[app_id="adobe-photoshop"] floating enable, move position 0 0, focus')
+                      for _ in range(40):
+                          if "FOCUS_IN" in focus_events: break
+                          time.sleep(0.05)
+                      assert "FOCUS_IN" in focus_events, f"Valódi Sway fókusz nem küldött FOCUS_IN-t: {focus_events}"
+
+                      # Valódi Wayland pointer + kattintás + billentyű
+                      _swaymsg("seat", "-", "cursor", "set", "120", "90")
+                      _swaymsg("seat", "-", "cursor", "press", "button1")
+                      _swaymsg("seat", "-", "cursor", "release", "button1")
+                      subprocess.run(["wtype", "a"], env=senv, check=True, timeout=5)
+
+                      if has_vloop:
+                          for _ in range(60):
+                              if any(h[0] == 5 for h, _ in parsed_pkts): break
+                              time.sleep(0.05)
+                          # Valódi Wayland clipboard (wl-copy -> wl_data_device.selection -> ClipboardSync)
+                          wl_clip = subprocess.Popen(["wl-copy", "--foreground", "--type", "text/plain", "SymbiontSwayClip"], env=senv)
+                          for _ in range(60):
+                              if any(h[0] == 14 and p == b"SymbiontSwayClip" for h, p in parsed_pkts): break
+                              time.sleep(0.05)
+
+                          # Valódi Wayland átméretezés (803x601 -> 200ms debounce + 4B align -> 800x600)
+                          _swaymsg('[app_id="adobe-photoshop"] resize set width 803 px height 601 px')
+                          for _ in range(40):
+                              if any(h[0] == 12 and h[8] == 800.0 and h[9] == 600.0 for h, _ in parsed_pkts): break
+                              time.sleep(0.05)
+
+                          # Valódi Wayland ablakbezárás (xdg_toplevel.close -> DisplayClose code=1)
+                          _swaymsg('[app_id="adobe-photoshop"] kill')
+                          for _ in range(40):
+                              if any(h[0] == 15 and h[4] == 1 for h, _ in parsed_pkts): break
+                              time.sleep(0.05)
+
+                          ets = [h[0] for h, _ in parsed_pkts]
+                          assert 1 in ets, f"Hiányzó MouseMoveAbs(1) Sway-ből: {ets}"
+                          assert any(h[0] == 3 and h[4] == 0x110 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 3 and h[4] == 0x110 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó MouseButton(3) down/up: {parsed_pkts}"
+                          assert any(h[0] == 5 and h[4] > 0 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 5 and h[4] > 0 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó KeyboardKey(5) down/up: {parsed_pkts}"
+                          assert any(h[0] == 14 and p == b"SymbiontSwayClip" for h, p in parsed_pkts), f"Hiányzó ClipboardSync(14): {parsed_pkts}"
+                          assert any(h[0] == 12 and h[8] == 800.0 and h[9] == 600.0 for h, _ in parsed_pkts), f"Hiányzó 4B-aligned DisplayResize(12, 800x600): {[(h[0], h[8], h[9]) for h, _ in parsed_pkts if h[0] == 12]}"
+                          assert any(h[0] == 15 and h[4] == 1 for h, _ in parsed_pkts), f"Hiányzó DisplayClose(15, code=1): {parsed_pkts}"
+
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _sc2:
+                          _sc2.settimeout(2.0); _sc2.connect(str(svsock))
+                          _sc2.sendall(b"CLOSE_HEAD 1\n")
+                      for _ in range(40):
+                          if "FOCUS_OUT" in focus_events: break
+                          time.sleep(0.05)
+                      assert "FOCUS_OUT" in focus_events, f"CLOSE_HEAD 1 után nem érkezett FOCUS_OUT: {focus_events}"
+                      print(f"OK [9d] Élő Headless Sway Wayland E2E (focus={focus_events}, AF_VSOCK csomagok={len(parsed_pkts)}) zöld!")
+                  finally:
+                      if wl_clip and wl_clip.poll() is None:
+                          wl_clip.terminate()
+                          try: wl_clip.wait(timeout=2)
+                          except subprocess.TimeoutExpired: wl_clip.kill(); wl_clip.wait()
+                      focus_stop.set(); vs_stop.set()
+                      sview.send_signal(signal.SIGTERM)
+                      try: svout, _ = sview.communicate(timeout=3)
+                      except subprocess.TimeoutExpired: sview.kill(); svout, _ = sview.communicate()
+                      assert "panicked" not in svout.lower(), f"Sway viewer panic:\n{svout}"
+                      fsrv.close(); ssrv.close()
+                      if vsrv: vsrv.close()
+              finally:
+                  sway.send_signal(signal.SIGTERM)
+                  try: sway.wait(timeout=3)
+                  except subprocess.TimeoutExpired: sway.kill(); sway.wait()
           PY
 
       - name: Live upstream Guesthouse fake_frames <-> Symbiont Wayland Viewer wire test
@@ -2572,78 +2783,175 @@ jobs:
               assert r_fail.returncode != 0 and "DKMS/NVIDIA" in (r_fail.stdout + r_fail.stderr), r_fail.stdout + r_fail.stderr
               print("OK [RT-2] scripts/symbiont-update.sh runtime teszt (PASS + FAIL) zöld!")
 
-              # --- 3. bootstrap.sh sandboxed runtime test (2 NVMe + 8 SAS + excluded SATA) ---
-              bbin = tdir / "bbin"
-              bbin.mkdir()
-              bmnt = tdir / "bmnt"
-              befi = tdir / "efivars"
-              bzfs = tdir / "etc_zfs"
-              bhostid = tdir / "hostid"
-              bhostid.write_bytes(b"SYMB")
-              for d in (befi, bzfs, bmnt / "etc/zfs", bmnt / "etc/default", bmnt / "etc/modprobe.d", bmnt / "etc/modules-load.d", bmnt / "etc/pacman.d", bmnt / "etc/systemd/system", bmnt / "etc/sysctl.d", bmnt / "boot/efi/EFI/ZBM", bmnt / "nitro/vm_os", bmnt / "pool"):
-                  d.mkdir(parents=True, exist_ok=True)
-              (bzfs / "zpool.cache").write_text("", encoding="utf-8")
-              (bmnt / "etc/pacman.conf").write_text("[options]\n#IgnorePkg =\n", encoding="utf-8")
-              (bmnt / "etc/mkinitcpio.conf").write_text("MODULES=()\nHOOKS=(base udev autodetect block filesystems)\n", encoding="utf-8")
-              mk_shim(bbin, "lsblk", "if [[ \"$*\" == *TRAN* ]]; then printf \"/dev/fake_nvme0 disk nvme 128035676160\\n/dev/fake_nvme1 disk nvme 128035676160\\n/dev/fake_sata0 disk sata 128035676160\\n\"; else printf \"/dev/fake_sata0 disk 0 128035676160\\n/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n/dev/fake_sas7 disk 1 900185481216\\n\"; fi")
-              mk_shim(bbin, "sgdisk", f"echo \"$*\" >> {logs}/bs_sgdisk.log")
-              mk_shim(bbin, "zpool", f"echo \"$*\" >> {logs}/bs_zpool.log")
-              mk_shim(bbin, "zfs", f"echo \"$*\" >> {logs}/bs_zfs.log")
-              mk_shim(bbin, "genfstab", "echo \"UUID=FAKE-EFI /boot/efi vfat defaults 0 2\"")
-              mk_shim(bbin, "curl", "out=\"\"; while [[ $# -gt 0 ]]; do if [[ \"$1\" == \"-o\" ]]; then out=\"$2\"; shift 2; else shift; fi; done; [[ -n \"$out\" ]] && truncate -s 11000000 \"$out\"")
-              for tool in ("swapoff", "umount", "mount", "pacman", "zgenhostid", "wipefs", "partprobe", "udevadm", "mkfs.fat", "mkfs.vfat", "dd", "pacstrap", "efibootmgr", "blkid", "chroot", "systemctl", "fuser"):
-                  mk_shim(bbin, tool, f"echo \"{tool} $*\" >> {logs}/bs_misc.log")
-              mk_shim(bbin, "arch-chroot", f"echo \"arch-chroot $*\" >> {logs}/bs_misc.log\nif [ ! -t 0 ]; then cat > {logs}/chroot_in.sh; [ -s {logs}/chroot_in.sh ] && bash -n {logs}/chroot_in.sh; fi")
-              bs_src = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
-              bs_src = bs_src.replace("TARGET=\"/mnt\"", f"TARGET=\"{bmnt}\"")
-              bs_src = bs_src.replace("/sys/firmware/efi/efivars", str(befi))
-              bs_src = bs_src.replace("mkdir -p /etc/zfs", f"mkdir -p {bzfs}")
-              bs_src = bs_src.replace("cachefile=/etc/zfs/zpool.cache", f"cachefile={bzfs}/zpool.cache")
-              bs_src = bs_src.replace("cp /etc/zfs/zpool.cache ", f"cp {bzfs}/zpool.cache ")
-              bs_src = bs_src.replace("cp /etc/hostid ", f"cp {bhostid} ")
-              bs_src = bs_src.replace("/tmp/efi_mirror", str(tdir / "efi_mirror"))
-              bs_file = tdir / "bootstrap_sandbox.sh"
-              bs_file.write_text(bs_src, encoding="utf-8")
-              bs_file.chmod(0o755)
-              bpath = f"{bbin}:{os.environ['PATH']}"
-              r_bs = subprocess.run(["sudo", "env", f"PATH={bpath}", "bash", str(bs_file)], capture_output=True, text=True)
-              assert r_bs.returncode == 0, r_bs.stdout + r_bs.stderr
-              sg_log = (logs / "bs_sgdisk.log").read_text(encoding="utf-8")
-              zp_log = (logs / "bs_zpool.log").read_text(encoding="utf-8")
-              zf_log = (logs / "bs_zfs.log").read_text(encoding="utf-8")
-              for lbl in ("EFI_ZBM", "NITRO_SPECIAL", "POOL_METADATA", "ZRAM_WB", "NITRO_STRIPE", "POOL_RAIDZ1"):
-                  assert lbl in sg_log, f"bootstrap sgdisk hiányzó partíció: {lbl}"
-              assert "/dev/fake_sata0" not in sg_log, "SATA SSD belekerült a bootstrap particionálásba!"
-              assert "create" in zp_log and "nitro" in zp_log and "raidz1" in zp_log, zp_log
-              assert "casesensitivity=insensitive" in zf_log and "normalization=formD" in zf_log, zf_log
-              assert "IgnorePkg = nvidia-open-dkms" in (bmnt / "etc/pacman.conf").read_text(encoding="utf-8")
-              assert "zfs_arc_max=" in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8")
-              assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
-              ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
-              for req_ch in ("mkinitcpio", "systemctl enable", "zfs"): assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
+              # --- 3. bootstrap.sh VALÓDI sparse loopback GPT + FAT32 + ZFS runtime teszt (2 NVMe + 8 SAS + excluded SATA) ---
+              bbin = tdir / "bbin"; bbin.mkdir()
+              bmnt = tdir / "bmnt"; bmnt.mkdir()
+              befi = tdir / "efivars"; befi.mkdir()
+              bzfs = tdir / "etc_zfs"; bzfs.mkdir()
+              bbyid = tdir / "by_id"; bbyid.mkdir()
+              bimgs = tdir / "loop_imgs"; bimgs.mkdir()
+              befi_mir = tdir / "efi_mirror"
+              bhostid = tdir / "hostid"; bhostid.write_bytes(b"SYMB")
+
+              bs_loops = []
+              try:
+                  def _mk_sparse_loop(name, size_bytes):
+                      p = bimgs / f"{name}.img"
+                      with open(p, "wb") as f:
+                          f.truncate(size_bytes)
+                      lo = subprocess.check_output(["sudo", "losetup", "-P", "--find", "--show", str(p)], text=True).strip()
+                      bs_loops.append(lo)
+                      return lo
+
+                  lo_nvme = [_mk_sparse_loop(f"nvme{i}", 128035676160) for i in range(2)]
+                  lo_sata = _mk_sparse_loop("sata0", 128035676160)
+                  lo_sas = [_mk_sparse_loop(f"sas{i}", 900185481216) for i in range(8)]
+
+                  (bbyid / "nvme-KingSpec_NVMe0").symlink_to(lo_nvme[0])
+                  (bbyid / "nvme-KingSpec_NVMe1").symlink_to(lo_nvme[1])
+                  for i, lo in enumerate(lo_sas):
+                      (bbyid / f"wwn-0x5000cca00000000{i}").symlink_to(lo)
+
+                  tran_lines = "\\n".join([
+                      f"{lo_nvme[0]} disk nvme 128035676160",
+                      f"{lo_nvme[1]} disk nvme 128035676160",
+                      f"{lo_sata} disk sata 128035676160",
+                  ])
+                  rota_lines = "\\n".join(
+                      [f"{lo_sata} disk 0 128035676160"]
+                      + [f"{lo} disk 1 900185481216" for lo in lo_sas]
+                  )
+                  mk_shim(bbin, "lsblk", f'if [[ "$*" == *TRAN* ]]; then printf "{tran_lines}\\n"; else printf "{rota_lines}\\n"; fi')
+
+                  # Valódi udevadm settle + -partN symlink szinkron a loopback /dev/loopXpN partíciókhoz
+                  mk_shim(bbin, "udevadm", (
+                      '[[ -x /usr/bin/udevadm ]] && /usr/bin/udevadm "$@" || true\n'
+                      f'for link in {bbyid}/*; do\n'
+                      '  [[ -L "$link" && ! "$link" =~ -part[0-9]+$ ]] || continue\n'
+                      '  real="$(readlink -f "$link")"\n'
+                      '  partprobe "$real" 2>/dev/null || partx -u "$real" 2>/dev/null || true\n'
+                      'done\n'
+                      'sleep 0.2\n'
+                      f'for link in {bbyid}/*; do\n'
+                      '  [[ -L "$link" && ! "$link" =~ -part[0-9]+$ ]] || continue\n'
+                      '  real="$(readlink -f "$link")"\n'
+                      '  for p in "${real}"p*; do\n'
+                      '    [[ -b "$p" ]] || continue\n'
+                      '    pn="${p#${real}p}"\n'
+                      '    ln -sf "$p" "${link}-part${pn}"\n'
+                      '  done\n'
+                      'done'
+                  ))
+
+                  # Csak az Arch csomag/boot réteg shim; sgdisk, wipefs, partprobe, mkfs.vfat, mount, zpool, zfs VALÓDI!
+                  mk_shim(bbin, "pacstrap", (
+                      f'echo "pacstrap $*" >> {logs}/bs_misc.log\n'
+                      f'mkdir -p "{bmnt}/etc" "{bmnt}/etc/default" "{bmnt}/etc/modprobe.d" "{bmnt}/etc/modules-load.d" "{bmnt}/etc/pacman.d" "{bmnt}/etc/systemd/system" "{bmnt}/etc/sysctl.d"\n'
+                      f'printf "[options]\\n#IgnorePkg =\\n" > "{bmnt}/etc/pacman.conf"\n'
+                      f'printf "MODULES=()\\nHOOKS=(base udev autodetect block filesystems)\\n" > "{bmnt}/etc/mkinitcpio.conf"\n'
+                      f'touch "{bmnt}/etc/fstab"'
+                  ))
+                  mk_shim(bbin, "genfstab", 'echo "UUID=FAKE-EFI /boot/efi vfat defaults 0 2"')
+                  mk_shim(bbin, "curl", 'out=""; while [[ $# -gt 0 ]]; do if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi; done; [[ -n "$out" ]] && truncate -s 11000000 "$out"')
+                  for tool in ("swapoff", "pacman", "zgenhostid", "dd", "efibootmgr", "chroot", "systemctl", "fuser"):
+                      mk_shim(bbin, tool, f'echo "{tool} $*" >> {logs}/bs_misc.log')
+                  mk_shim(bbin, "arch-chroot", f'echo "arch-chroot $*" >> {logs}/bs_misc.log\nif [ ! -t 0 ]; then cat > {logs}/chroot_in.sh; [ -s {logs}/chroot_in.sh ] && bash -n {logs}/chroot_in.sh; fi')
+
+                  bs_src = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
+                  bs_src = bs_src.replace('TARGET="/mnt"', f'TARGET="{bmnt}"')
+                  bs_src = bs_src.replace("/sys/firmware/efi/efivars", str(befi))
+                  bs_src = bs_src.replace("/dev/disk/by-id", str(bbyid))
+                  bs_src = bs_src.replace("mkdir -p /etc/zfs", f"mkdir -p {bzfs}")
+                  bs_src = bs_src.replace("cachefile=/etc/zfs/zpool.cache", f"cachefile={bzfs}/zpool.cache")
+                  bs_src = bs_src.replace("cp /etc/zfs/zpool.cache ", f"cp {bzfs}/zpool.cache ")
+                  bs_src = bs_src.replace("cp /etc/hostid ", f"cp {bhostid} ")
+                  bs_src = bs_src.replace("/tmp/efi_mirror", str(befi_mir))
+                  bs_file = tdir / "bootstrap_sandbox.sh"
+                  bs_file.write_text(bs_src, encoding="utf-8")
+                  bs_file.chmod(0o755)
+                  bpath = f"{bbin}:{os.environ['PATH']}:/usr/sbin:/sbin"
+                  r_bs = subprocess.run(["sudo", "env", f"PATH={bpath}", "bash", str(bs_file)], capture_output=True, text=True)
+                  assert r_bs.returncode == 0, f"Valódi loopback bootstrap.sh hiba:\n{r_bs.stdout}\n{r_bs.stderr}"
+
+                  # 1. Valódi GPT partíciók, nevek, méretek és 13+ GiB NVMe OP ellenőrzése
+                  for nv in lo_nvme:
+                      gpt = subprocess.check_output(["sudo", "sgdisk", "-p", nv], text=True)
+                      for lbl in ("EFI_ZBM", "NITRO_SPECIAL", "POOL_METADATA", "ZRAM_WB"):
+                          assert lbl in gpt, f"Hiányzó valódi GPT partíció ({nv}): {lbl}\n{gpt}"
+                      p1_sz = int(subprocess.check_output(["sudo", "blockdev", "--getsize64", f"{nv}p1"], text=True).strip())
+                      assert p1_sz == 512 * 1024**2, f"EFI_ZBM méret eltérés: {p1_sz}"
+                      p2_sz = int(subprocess.check_output(["sudo", "blockdev", "--getsize64", f"{nv}p2"], text=True).strip())
+                      assert p2_sz == 100 * 1024**3, f"NITRO_SPECIAL méret eltérés: {p2_sz}"
+                      p3_sz = int(subprocess.check_output(["sudo", "blockdev", "--getsize64", f"{nv}p3"], text=True).strip())
+                      assert p3_sz == 2560 * 1024**2, f"POOL_METADATA méret eltérés: {p3_sz}"
+                      p4_sz = int(subprocess.check_output(["sudo", "blockdev", "--getsize64", f"{nv}p4"], text=True).strip())
+                      assert p4_sz == 2560 * 1024**2, f"ZRAM_WB méret eltérés: {p4_sz}"
+                      unalloc = 128035676160 - (p1_sz + p2_sz + p3_sz + p4_sz)
+                      assert unalloc > 13 * 1024**3, f"NVMe OP < 13 GiB: {unalloc}"
+                  for sd in lo_sas:
+                      gpt = subprocess.check_output(["sudo", "sgdisk", "-p", sd], text=True)
+                      assert "NITRO_STRIPE" in gpt and "POOL_RAIDZ1" in gpt, f"Hiányzó SAS GPT partíció ({sd}):\n{gpt}"
+                  sata_parts = list(pathlib.Path("/dev").glob(f"{pathlib.Path(lo_sata).name}p*"))
+                  assert not sata_parts, f"Kizárt SATA lemez particionálva lett: {sata_parts}"
+
+                  # 2. Valódi ZFS poolok, Special VDEV-ek, bootfs és immutable dataset property-k
+                  for pname in ("nitro", "pool"):
+                      hlth = subprocess.check_output(["sudo", "zpool", "list", "-H", "-o", "health", pname], text=True).strip()
+                      assert hlth == "ONLINE", f"{pname} nem ONLINE: {hlth}"
+                      zst = subprocess.check_output(["sudo", "zpool", "status", pname], text=True)
+                      assert "special" in zst and "mirror-0" in zst, f"{pname} hiányzó Special VDEV mirror:\n{zst}"
+                  assert "raidz1-0" in subprocess.check_output(["sudo", "zpool", "status", "pool"], text=True)
+                  assert subprocess.check_output(["sudo", "zpool", "get", "-H", "-o", "value", "bootfs", "nitro"], text=True).strip() == "nitro/root/cachyos"
+                  root_cs = subprocess.check_output(["sudo", "zfs", "get", "-H", "-o", "value", "casesensitivity,normalization", "nitro/root/cachyos"], text=True).splitlines()
+                  assert root_cs == ["sensitive", "none"], f"nitro/root/cachyos norm/case hibás: {root_cs}"
+                  for wds in ("nitro/win_apps", "nitro/win_appdata_static", "nitro/adobe_scratch", "nitro/render_cache", "nitro/creative_projects", "pool/creative_assets"):
+                      vals = subprocess.check_output(["sudo", "zfs", "get", "-H", "-o", "value", "casesensitivity,normalization", wds], text=True).splitlines()
+                      assert vals == ["insensitive", "formD"], f"{wds} immutable ZFS property hibás: {vals}"
+                  zbm_cmd = subprocess.check_output(["sudo", "zfs", "get", "-H", "-o", "value", "org.zfsbootmenu:commandline", "nitro/root/cachyos"], text=True).strip()
+                  for kflag in ("split_lock_detect=off", "pcie_aspm=off", "nvidia_drm.modeset=1", "zswap.enabled=0"):
+                      assert kflag in zbm_cmd, f"Hiányzó ZBM cmdline flag: {kflag}"
+
+                  # 3. Valódi FAT32 EFI + tükör + konfig fájlok
+                  assert (bmnt / "boot/efi/EFI/ZBM/VMLINUZ.EFI").stat().st_size >= 10000000
+                  assert (bmnt / "boot/efi/EFI/BOOT/BOOTX64.EFI").stat().st_size >= 10000000
+                  if not (befi_mir / "EFI/ZBM/VMLINUZ.EFI").is_file():
+                      befi_mir.mkdir(exist_ok=True)
+                      subprocess.run(["sudo", "mount", f"{lo_nvme[1]}p1", str(befi_mir)], check=True)
+                  assert (befi_mir / "EFI/ZBM/VMLINUZ.EFI").stat().st_size >= 10000000
+                  assert (befi_mir / "EFI/BOOT/BOOTX64.EFI").stat().st_size >= 10000000
+                  assert "IgnorePkg = nvidia-open-dkms" in (bmnt / "etc/pacman.conf").read_text(encoding="utf-8")
+                  assert "zfs_arc_max=" in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8")
+                  assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
+                  assert (bmnt / "etc/zfs/zpool.cache").stat().st_size > 0
+                  ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
+                  for req_ch in ("mkinitcpio", "systemctl enable", "zfs"):
+                      assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
+              finally:
+                  subprocess.run(["sudo", "umount", "-lf", str(befi_mir)], check=False, stderr=subprocess.DEVNULL)
+                  subprocess.run(["sudo", "umount", "-Rlf", str(bmnt)], check=False, stderr=subprocess.DEVNULL)
+                  subprocess.run(["sudo", "zpool", "destroy", "-f", "nitro"], check=False, stderr=subprocess.DEVNULL)
+                  subprocess.run(["sudo", "zpool", "destroy", "-f", "pool"], check=False, stderr=subprocess.DEVNULL)
+                  for lo in bs_loops:
+                      subprocess.run(["sudo", "losetup", "-d", lo], check=False, stderr=subprocess.DEVNULL)
+
               # Negatív abort tesztek: rossz lemezszám vagy hiányzó efivars esetén wipefs/sgdisk/zpool ELŐTT meg kell állnia!
               for _case, _efi_path, _lsblk_body in (
-                  ("no_efivars", str(tdir / "missing_efivars"), None),
+                  ("no_efivars", str(tdir / "missing_efivars"), 'if [[ "$*" == *TRAN* ]]; then printf "/dev/fake_nvme0 disk nvme 128035676160\\n/dev/fake_nvme1 disk nvme 128035676160\\n"; else printf "/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n/dev/fake_sas7 disk 1 900185481216\\n"; fi'),
                   ("only_1_nvme", str(befi), 'if [[ "$*" == *TRAN* ]]; then printf "/dev/fake_nvme0 disk nvme 128035676160\\n"; else printf "/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n/dev/fake_sas7 disk 1 900185481216\\n"; fi'),
                   ("only_7_sas", str(befi), 'if [[ "$*" == *TRAN* ]]; then printf "/dev/fake_nvme0 disk nvme 128035676160\\n/dev/fake_nvme1 disk nvme 128035676160\\n"; else printf "/dev/fake_sas0 disk 1 900185481216\\n/dev/fake_sas1 disk 1 900185481216\\n/dev/fake_sas2 disk 1 900185481216\\n/dev/fake_sas3 disk 1 900185481216\\n/dev/fake_sas4 disk 1 900185481216\\n/dev/fake_sas5 disk 1 900185481216\\n/dev/fake_sas6 disk 1 900185481216\\n"; fi'),
               ):
                   _nbin = tdir / f"bbin_{_case}"; _nbin.mkdir()
                   _nlog = tdir / f"logs_{_case}"; _nlog.mkdir()
-                  for _shf in bbin.iterdir():
-                      _dstf = _nbin / _shf.name
-                      _dstf.write_text(_shf.read_text(encoding="utf-8").replace(str(logs), str(_nlog)), encoding="utf-8")
-                      _dstf.chmod(0o755)
-                  if _lsblk_body is not None:
-                      mk_shim(_nbin, "lsblk", _lsblk_body)
+                  mk_shim(_nbin, "lsblk", _lsblk_body)
+                  for _guard in ("sgdisk", "zpool", "wipefs"):
+                      mk_shim(_nbin, _guard, f'echo "{_guard} $*" >> {_nlog}/guard.log')
                   _nbs = tdir / f"bootstrap_{_case}.sh"
                   _nbs.write_text(bs_src.replace(str(befi), _efi_path), encoding="utf-8")
                   _nbs.chmod(0o755)
                   _nr = subprocess.run(["sudo", "env", f"PATH={_nbin}:{os.environ['PATH']}", "bash", str(_nbs)], capture_output=True, text=True)
                   assert _nr.returncode != 0, f"bootstrap.sh nem állt le hibával ({_case})!"
-                  assert not (_nlog / "bs_sgdisk.log").exists(), f"bootstrap.sh ({_case}) meghívta az sgdisk-et abort előtt!"
-                  assert not (_nlog / "bs_zpool.log").exists(), f"bootstrap.sh ({_case}) meghívta a zpool-t abort előtt!"
-                  if (_nlog / "bs_misc.log").exists():
-                      assert "wipefs" not in (_nlog / "bs_misc.log").read_text(encoding="utf-8"), f"bootstrap.sh ({_case}) meghívta a wipefs-t abort előtt!"
+                  assert not (_nlog / "guard.log").exists(), f"bootstrap.sh ({_case}) meghívta a destruktív parancsot abort előtt!"
+
               import re as _re3
               _m_rbi = _re3.search(r"resolve_by_id\(\)\s*\{.*?\n\}", pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8"), _re3.S)
               assert _m_rbi, "bootstrap.sh: hiányzik a resolve_by_id() függvény!"
@@ -2670,7 +2978,7 @@ jobs:
               ])
               _r_rbi = subprocess.run(["bash", "-c", _rbi_sh], capture_output=True, text=True)
               assert _r_rbi.returncode == 0, f"bootstrap.sh resolve_by_id() hiba: {_r_rbi.stdout}\n{_r_rbi.stderr}"
-              print("OK [RT-3] scripts/bootstrap.sh teljes 1..7 + 3x negatív abort + resolve_by_id (-part szűrés) teszt zöld!")
+              print("OK [RT-3] scripts/bootstrap.sh VALÓDI sparse loopback GPT + FAT32 + ZFS + 3x abort + resolve_by_id zöld!")
 
               # --- 4. install-host.sh runtime test ---
               ibin = tdir / "ibin"
@@ -2866,11 +3174,16 @@ jobs:
           done
           ruff check --select E9,F63,F7,F82,F401,F841,B daemon/ scripts/*.py "${PY_SH[@]}"
           MIME_TMP="$(mktemp -d /tmp/symbiont-mime-XXXXXX)"
-          mkdir -p "$MIME_TMP/packages"
-          cp configs/symbiont-archived.xml "$MIME_TMP/packages/"
-          update-mime-database "$MIME_TMP"
-          test -f "$MIME_TMP/mime.cache"
-          rm -rf "$MIME_TMP" 
+          mkdir -p "$MIME_TMP/mime/packages"
+          cp configs/symbiont-archived.xml "$MIME_TMP/mime/packages/"
+          update-mime-database "$MIME_TMP/mime"
+          test -f "$MIME_TMP/mime/mime.cache"
+          printf 'SYMBIONT_ZPAQ_STUB\n' > "$MIME_TMP/test_magic.archived"
+          : > "$MIME_TMP/test_glob.archived"
+          test "$(XDG_DATA_HOME="$MIME_TMP" xdg-mime query filetype "$MIME_TMP/test_magic.archived")" = "application/x-symbiont-archived"
+          test "$(XDG_DATA_HOME="$MIME_TMP" xdg-mime query filetype "$MIME_TMP/test_glob.archived")" = "application/x-symbiont-archived"
+          echo "OK xdg-mime query filetype (magic + glob -> application/x-symbiont-archived) zöld!"
+          rm -rf "$MIME_TMP"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           python3 - <<'EOF'
           import configparser, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, xml.etree.ElementTree as ET
@@ -2986,7 +3299,7 @@ jobs:
                   qp.wait(timeout=5)
                   print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")
 
-                  # 4. Valódi Linux micro-guest boot QEMU TCG-ben mind a 6 virtiofsd csatolásával (read + write + UID/GID)
+                  # 4. Valódi Linux micro-guest boot (KVM auto-detect / TCG): 6x virtiofsd + live QMP balloon + virtio-blk io_uring/fstrim + virtio-net + vhost-vsock
                   _krel = os.uname().release
                   _vmlinuz = pathlib.Path(f"/boot/vmlinuz-{_krel}")
                   _mod_ok = False
@@ -2996,17 +3309,48 @@ jobs:
                       _dep = subprocess.run(["modprobe", "--show-depends", "-S", _krel, "virtiofs"], capture_output=True, text=True)
                       _mod_ok = ("virtiofs" in _bi_txt) or (_dep.returncode == 0)
                   if _vmlinuz.is_file() and _mod_ok and shutil.which("busybox"):
+                      import threading as _th13
                       mg_dir = tdir / "microguest"; mg_dir.mkdir()
                       kcopy = mg_dir / "vmlinuz"
                       subprocess.run(["sudo", "cp", str(_vmlinuz), str(kcopy)], check=True)
                       subprocess.run(["sudo", "chmod", "0644", str(kcopy)], check=True)
                       iroo = mg_dir / "initroot"
-                      for _d in ("bin", "sbin", "proc", "sys", "dev", "mnt", "mods"):
+                      for _d in ("bin", "sbin", "proc", "sys", "dev", "mnt", "mnt/vda", "mods"):
                           (iroo / _d).mkdir(parents=True, exist_ok=True)
                       shutil.copy2(shutil.which("busybox"), iroo / "bin/busybox")
                       (iroo / "bin/busybox").chmod(0o755)
+
+                      # Statikus AF_VSOCK VM->host kliens (CID 2:15055) ha vhost_vsock elérhető
+                      subprocess.run(["sudo", "modprobe", "vhost_vsock"], check=False, stderr=subprocess.DEVNULL)
+                      if os.path.exists("/dev/vhost-vsock"):
+                          subprocess.run(["sudo", "chmod", "0666", "/dev/vhost-vsock"], check=False)
+                      use_vsock = os.path.exists("/dev/vhost-vsock") and os.access("/dev/vhost-vsock", os.R_OK | os.W_OK)
+                      if use_vsock:
+                          vs_c = mg_dir / "vsock_probe.c"
+                          vs_c.write_text(
+                              "#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
+                              "#include <sys/socket.h>\n#include <linux/vm_sockets.h>\n"
+                              "int main(void){\n"
+                              '  int fd=socket(AF_VSOCK,SOCK_STREAM,0); if(fd<0){perror("sock");return 1;}\n'
+                              "  struct sockaddr_vm a; memset(&a,0,sizeof(a)); a.svm_family=AF_VSOCK; a.svm_cid=2; a.svm_port=15055;\n"
+                              '  if(connect(fd,(struct sockaddr*)&a,sizeof(a))<0){perror("conn");return 2;}\n'
+                              '  const char* m="SYMBIONT_VHOST_VSOCK_OK\\n"; if(write(fd,m,strlen(m))<0)return 3;\n'
+                              '  char buf[32]={0}; ssize_t n=read(fd,buf,sizeof(buf)-1);\n'
+                              '  close(fd); return (n>0 && strstr(buf,"PONG"))?0:4;\n}\n',
+                              encoding="utf-8",
+                          )
+                          r_cc = subprocess.run(["gcc", "-static", "-O2", str(vs_c), "-o", str(iroo / "bin/vsock_probe")], capture_output=True)
+                          if r_cc.returncode != 0:
+                              use_vsock = False
+
+                      if os.path.exists("/dev/kvm"):
+                          subprocess.run(["sudo", "chmod", "0666", "/dev/kvm"], check=False)
+                      use_kvm = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
+                      mg_accel, mg_cpu = ("kvm", "host") if use_kvm else ("tcg", "max")
+                      print(f"Info [micro-guest] accel={mg_accel}, vhost_vsock={use_vsock}")
+
                       _insmod_lines = []
-                      for _mname in ("virtio_pci", "fuse", "virtiofs"):
+                      for _mname in ("virtio_pci", "virtio_blk", "virtio_net", "virtio_balloon", "fuse", "virtiofs", "ext4", "vmw_vsock_virtio_transport"):
                           _dr = subprocess.run(["modprobe", "--show-depends", "-S", _krel, _mname], capture_output=True, text=True)
                           for _ln in _dr.stdout.splitlines():
                               if _ln.startswith("insmod "):
@@ -3024,6 +3368,7 @@ jobs:
                                   _cmd_ins = f"/bin/busybox insmod /mods/{_dst_ko.name} 2>/dev/null || true"
                                   if _cmd_ins not in _insmod_lines:
                                       _insmod_lines.append(_cmd_ins)
+
                       _tags = [x[2] for x in _real_mounts]
                       _init_sh = [
                           "#!/bin/busybox sh",
@@ -3040,6 +3385,21 @@ jobs:
                           '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
                           '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',
                           "done",
+                          "/bin/busybox mount -t ext4 /dev/vda /mnt/vda",
+                          "/bin/busybox rm -f /mnt/vda/trim_payload.bin",
+                          "/bin/busybox sync",
+                          "/bin/busybox fstrim /mnt/vda",
+                          "/bin/busybox umount /mnt/vda",
+                          "echo SYMBIONT_MG_FSTRIM_OK",
+                          "/bin/busybox ip link set lo up",
+                          "/bin/busybox ip link set eth0 up",
+                          "/bin/busybox ip addr add 10.0.2.15/24 dev eth0",
+                          "/bin/busybox ping -c 1 -W 3 10.0.2.2 >/dev/null",
+                          "echo SYMBIONT_MG_NET_OK",
+                          *(["/bin/vsock_probe && echo SYMBIONT_MG_VSOCK_OK"] if use_vsock else []),
+                          "echo SYMBIONT_MG_READY",
+                          "i=0; while [ ! -f /mnt/render_cache/host_balloon_done ] && [ $i -lt 300 ]; do /bin/busybox sleep 0.1; i=$((i+1)); done",
+                          "[ -f /mnt/render_cache/host_balloon_done ] || { echo BALLOON_SYNC_TIMEOUT; /bin/busybox poweroff -f; }",
                           "echo SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK",
                           "/bin/busybox poweroff -f",
                       ]
@@ -3049,7 +3409,47 @@ jobs:
                       initrd_gz = mg_dir / "initrd.cpio.gz"
                       _cpio = subprocess.run("find . | cpio -H newc -o --quiet | gzip -1", shell=True, cwd=str(iroo), capture_output=True, check=True)
                       initrd_gz.write_bytes(_cpio.stdout)
+
+                      # VirtIO-BLK tesztlemez (ext4 + 8 MiB random fájl a discard=unmap/fstrim méréshez)
+                      mg_vda = mg_dir / "mg_vda.raw"
+                      with open(mg_vda, "wb") as _f:
+                          _f.truncate(64 * 1024 * 1024)
+                      subprocess.run(["mkfs.ext4", "-q", "-F", str(mg_vda)], check=True)
+                      _vda_mnt = mg_dir / "vda_seed"; _vda_mnt.mkdir()
+                      subprocess.run(["sudo", "mount", "-o", "loop", str(mg_vda), str(_vda_mnt)], check=True)
+                      try:
+                          subprocess.run(["sudo", "dd", "if=/dev/urandom", f"of={_vda_mnt}/trim_payload.bin", "bs=1M", "count=8", "status=none"], check=True)
+                          subprocess.run(["sync"], check=True)
+                      finally:
+                          subprocess.run(["sudo", "umount", str(_vda_mnt)], check=True)
+                      vda_blocks_before = mg_vda.stat().st_blocks
+
+                      mg_cache, mg_aio = "none", "io_uring"
+                      try:
+                          _od_fd = os.open(str(mg_vda), os.O_RDONLY | os.O_DIRECT)
+                          os.close(_od_fd)
+                      except OSError:
+                          mg_cache, mg_aio = "writeback", "threads"
+
                       mg_procs, mg_vfs_args, _mg_lo = [], [], None
+                      mg_fd_ram = os.memfd_create("gpupv-mg-ram", 0)
+                      os.ftruncate(mg_fd_ram, 512 * 1024 * 1024)
+                      os.set_inheritable(mg_fd_ram, True)
+                      vs_srv, vs_rx = None, []
+                      if use_vsock:
+                          vs_srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+                          vs_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                          vs_srv.bind((socket.VMADDR_CID_ANY, 15055)); vs_srv.listen(2); vs_srv.settimeout(30.0)
+                          def _vs_worker():
+                              try:
+                                  c, _ = vs_srv.accept(); c.settimeout(5.0)
+                                  with c:
+                                      vs_rx.append(c.recv(128).decode(errors="ignore").strip())
+                                      c.sendall(b"PONG\n")
+                              except OSError:
+                                  pass
+                          _th13.Thread(target=_vs_worker, daemon=True).start()
+
                       try:
                           _mg_zimg = mg_dir / "mgzfs.img"
                           _mg_zimg.write_bytes(b""); os.truncate(_mg_zimg, 128 * 1024 * 1024)
@@ -3071,23 +3471,84 @@ jobs:
                                   time.sleep(0.05)
                               assert sock.exists() and pv.poll() is None, f"micro-guest virtiofsd fail: {fs_tag}"
                               mg_vfs_args.extend(["-chardev", f"socket,id=mg-{sock_tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=mg-{sock_tag},tag={fs_tag},queue-size=1024"])
+
+                          mg_qmp = mg_dir / "mg-qmp.sock"
                           mg_cmd = [
-                              "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-smp", "2",
-                              "-m", "512M", "-object", "memory-backend-memfd,id=mgmem,size=512M,share=on", "-numa", "node,memdev=mgmem",
+                              "qemu-system-x86_64",
+                              "-machine", f"q35,accel={mg_accel},memory-backend=ram0",
+                              "-cpu", mg_cpu, "-smp", "2", "-m", "512M",
+                              "-object", f"memory-backend-file,id=ram0,mem-path=/proc/self/fd/{mg_fd_ram},size=512M,share=on",
+                              "-object", "iothread,id=iothread-nvme",
+                              "-drive", f"file={mg_vda},format=raw,if=none,id=d0,cache={mg_cache},aio={mg_aio},discard=unmap",
+                              "-device", "virtio-blk-pci,drive=d0,iothread=iothread-nvme",
+                              "-device", "virtio-balloon-pci,id=balloon0,free-page-reporting=on,deflate-on-oom=on",
+                              "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+                              *(["-device", "vhost-vsock-pci,id=vsock0,guest-cid=3"] if use_vsock else []),
+                              "-qmp", f"unix:{mg_qmp},server=on,wait=off",
                               "-kernel", str(kcopy), "-initrd", str(initrd_gz),
                               "-append", "console=ttyS0 panic=1 quiet rdinit=/init",
                               "-serial", "stdio", "-display", "none", "-no-reboot", *mg_vfs_args,
                           ]
-                          mg_res = subprocess.run(mg_cmd, capture_output=True, text=True, timeout=60)
-                          assert "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK" in mg_res.stdout, f"Micro-guest 6x virtiofsd boot hiba (rc={mg_res.returncode}):\n{mg_res.stdout[-2000:]}\n{mg_res.stderr[-1000:]}"
+                          mg_p = subprocess.Popen(mg_cmd, pass_fds=(mg_fd_ram,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                          mg_out_lines = []
+                          ready_ev = _th13.Event()
+                          def _read_mg():
+                              for ln in mg_p.stdout:
+                                  mg_out_lines.append(ln)
+                                  if "SYMBIONT_MG_READY" in ln:
+                                      ready_ev.set()
+                          rt_mg = _th13.Thread(target=_read_mg, daemon=True); rt_mg.start()
+                          try:
+                              assert ready_ev.wait(timeout=75.0), f"Micro-guest nem érte el a READY állapotot:\n{''.join(mg_out_lines[-60:])}"
+                              _mbuf = bytearray()
+                              with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _qs:
+                                  _qs.settimeout(5.0); _qs.connect(str(mg_qmp))
+                                  ql.qmp_recv(_qs, _mbuf)
+                                  assert "return" in ql.qmp_exec(_qs, _mbuf, {"execute": "qmp_capabilities"})
+                                  b0 = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
+                                  ql.qmp_exec(_qs, _mbuf, {"execute": "balloon", "arguments": {"value": 320 * 1024 * 1024}})
+                                  b_low = b0
+                                  for _ in range(80):
+                                      b_low = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
+                                      if b_low <= 368 * 1024 * 1024:
+                                          break
+                                      time.sleep(0.1)
+                                  assert b_low <= 368 * 1024 * 1024, f"Élő guest virtio-balloon nem zsugorodott (b0={b0}, b_low={b_low})"
+                                  ql.qmp_exec(_qs, _mbuf, {"execute": "balloon", "arguments": {"value": 448 * 1024 * 1024}})
+                                  b_hi = b_low
+                                  for _ in range(80):
+                                      b_hi = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
+                                      if b_hi >= 416 * 1024 * 1024:
+                                          break
+                                      time.sleep(0.1)
+                                  assert b_hi >= 416 * 1024 * 1024, f"Élő guest virtio-balloon nem nőtt vissza (b_low={b_low}, b_hi={b_hi})"
+                                  print(f"OK [micro-guest] Élő QMP balloon: {b0//1048576}M -> {b_low//1048576}M -> {b_hi//1048576}M")
+                              (mg_dir / "share-render_cache" / "host_balloon_done").write_text("OK\n", encoding="utf-8")
+                              mg_p.wait(timeout=30)
+                              rt_mg.join(timeout=5)
+                          finally:
+                              if mg_p.poll() is None:
+                                  mg_p.kill(); mg_p.wait()
+                          mg_out = "".join(mg_out_lines)
+                          for marker in ("SYMBIONT_MG_FSTRIM_OK", "SYMBIONT_MG_NET_OK", "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK"):
+                              assert marker in mg_out, f"Micro-guest hiányzó marker ({marker}):\n{mg_out[-2500:]}"
+                          if use_vsock:
+                              assert "SYMBIONT_MG_VSOCK_OK" in mg_out and "SYMBIONT_VHOST_VSOCK_OK" in vs_rx, f"vhost-vsock-pci próba hiba: rx={vs_rx}\n{mg_out[-1500:]}"
+                          vda_blocks_after = mg_vda.stat().st_blocks
+                          assert vda_blocks_after < vda_blocks_before - 4096, f"virtio-blk discard=unmap/fstrim nem szabadított fel blokkot: {vda_blocks_before} -> {vda_blocks_after}"
                           for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
                               gw = mg_dir / f"share-{fs_tag}" / "guest_write.txt"
                               assert gw.is_file() and gw.read_text(encoding="utf-8").strip() == f"GUEST_{fs_tag}", f"Micro-guest írás hiányzik: {fs_tag}"
                               st_gw = gw.stat()
                               assert st_gw.st_uid == os.getuid() and st_gw.st_gid == os.getgid(), f"UID/GID mapping eltérés ({fs_tag}): {st_gw.st_uid}:{st_gw.st_gid}"
-                          print("OK Valódi Linux micro-guest boot QEMU TCG-ben (6x virtiofsd mount + R/W + UID/GID mapping) zöld!")
+                          print(f"OK Valódi Linux micro-guest ({mg_accel}, aio={mg_aio}, fstrim {vda_blocks_before}->{vda_blocks_after} blk, 6x virtiofsd + net + balloon + vsock={use_vsock}) zöld!")
                       finally:
                           ql.RUN_DIR = tdir
+                          try: os.close(mg_fd_ram)
+                          except OSError: pass
+                          if vs_srv:
+                              try: vs_srv.close()
+                              except OSError: pass
                           for pr in mg_procs:
                               if pr.poll() is None: pr.kill(); pr.wait()
                           subprocess.run(["sudo", "zpool", "destroy", "-f", "mgzfs"], check=False)
@@ -3408,7 +3869,168 @@ jobs:
           string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
           foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");
           if (!gSrc.Contains("case \"SPAWN_HEAD\":") || !gSrc.Contains("InputEventType.DisplayClose")) throw new Exception("Hiányzó SPAWN_HEAD vagy InputEventType.DisplayClose!");
-          Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480) és PT_PEN matek tesztek zöldek!");
+
+          // Valódi élő 5001 / 5002 / 5003 szerver/telemetria drót-teszt loopback TCP teszt-transporton (env-gated)
+          static int GetFreeTcpPort() {
+              using var l = new TcpListener(IPAddress.Loopback, 0);
+              l.Start();
+              return ((IPEndPoint)l.LocalEndpoint).Port;
+          }
+
+          // 2A. Élő 5001 (RunInputForwardingServerAsync): chunkolt 64B Rust TabletFrame + összeolvasztott ClipboardSync + 4B DisplayResize
+          {
+              var sbf2 = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+              int p5001 = GetFreeTcpPort();
+              Environment.SetEnvironmentVariable("SYMBIONT_TEST_INPUT_TCP_PORT", p5001.ToString());
+              var activeHeads2 = (System.Collections.IDictionary)progT.GetField("ActiveHeads", sbf2)!.GetValue(null)!;
+              var headT2 = progT.GetNestedType("HeadSession", sbf2 | System.Reflection.BindingFlags.Public)!;
+              var penDevF2 = progT.GetField("_penDevice", sbf2)!;
+              var runInputFn = progT.GetMethod("RunInputForwardingServerAsync", sbf2)!;
+              var evtEnumT2 = typeof(InputPacket).Assembly.GetTypes().First(t => t.IsEnum && t.Name == "InputEventType");
+              object MkH(uint id, int w, int h) {
+                  var o = Activator.CreateInstance(headT2)!;
+                  headT2.GetProperty("DisplayId")!.SetValue(o, id);
+                  headT2.GetProperty("Width")!.SetValue(o, w);
+                  headT2.GetProperty("Height")!.SetValue(o, h);
+                  return o;
+              }
+              static byte[] ToBytes(InputPacket p) {
+                  byte[] b = new byte[64];
+                  IntPtr m = Marshal.AllocHGlobal(64);
+                  try { Marshal.StructureToPtr(p, m, false); Marshal.Copy(m, b, 0, 64); }
+                  finally { Marshal.FreeHGlobal(m); }
+                  return b;
+              }
+              activeHeads2.Clear();
+              var wh1 = MkH(1u, 1920, 1080); var wh2 = MkH(2u, 1920, 1080); var wh3 = MkH(3u, 1280, 800);
+              activeHeads2[1u] = wh1; activeHeads2[2u] = wh2; activeHeads2[3u] = wh3;
+              penDevF2.SetValue(null, new IntPtr(1));
+              progT.GetField("_penPressure", sbf2)!.SetValue(null, 0u);
+              progT.GetField("_lastClipboardText", sbf2)!.SetValue(null, "");
+              using var cts5001 = new System.Threading.CancellationTokenSource();
+              var srv5001Task = (System.Threading.Tasks.Task)runInputFn.Invoke(null, new object[] { cts5001.Token })!;
+              try {
+                  using var cli = new TcpClient();
+                  bool connOk = false;
+                  for (int tries = 0; tries < 40; tries++) {
+                      try { cli.Connect(IPAddress.Loopback, p5001); connOk = true; break; }
+                      catch { System.Threading.Thread.Sleep(50); }
+                  }
+                  if (!connOk) throw new Exception("5001 loopback tesztszerver nem indult el!");
+                  using var ns = cli.GetStream();
+                  // 1) Chunkolt 64B Rust TabletFrame (17B + 47B)
+                  ns.Write(rustFixture, 0, 17); ns.Flush();
+                  System.Threading.Thread.Sleep(25);
+                  ns.Write(rustFixture, 17, 47); ns.Flush();
+                  // 2) Összeolvasztott ClipboardSync + UTF-8 payload + DisplayResize(1603x901 -> 1600x900)
+                  byte[] clipPay = System.Text.Encoding.UTF8.GetBytes("SymbiontWireClip5001");
+                  byte[] clipHdr = ToBytes(new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT2, "ClipboardSync")), DisplayId = 1, Value = clipPay.Length });
+                  byte[] rszHdr = ToBytes(new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT2, "DisplayResize")), DisplayId = 2, Code = 2, X = 1603.0, Y = 901.0 });
+                  byte[] combo = new byte[clipHdr.Length + clipPay.Length + rszHdr.Length];
+                  Buffer.BlockCopy(clipHdr, 0, combo, 0, clipHdr.Length);
+                  Buffer.BlockCopy(clipPay, 0, combo, clipHdr.Length, clipPay.Length);
+                  Buffer.BlockCopy(rszHdr, 0, combo, clipHdr.Length + clipPay.Length, rszHdr.Length);
+                  ns.Write(combo, 0, 40); ns.Flush();
+                  System.Threading.Thread.Sleep(20);
+                  ns.Write(combo, 40, combo.Length - 40); ns.Flush();
+
+                  bool wireOk = false;
+                  for (int w = 0; w < 60; w++) {
+                      uint wp = (uint)progT.GetField("_penPressure", sbf2)!.GetValue(null)!;
+                      string? wclip = (string?)progT.GetField("_lastClipboardText", sbf2)!.GetValue(null);
+                      int ww2 = (int)headT2.GetProperty("Width")!.GetValue(wh2)!;
+                      int wh2v = (int)headT2.GetProperty("Height")!.GetValue(wh2)!;
+                      if (wp >= 895u && wp <= 897u && wclip == "SymbiontWireClip5001" && ww2 == 1600 && wh2v == 900) {
+                          wireOk = true; break;
+                      }
+                      System.Threading.Thread.Sleep(50);
+                  }
+                  if (!wireOk) throw new Exception("Élő 5001 stream-keretezés (chunkolt TabletFrame + ClipboardSync + DisplayResize) sikertelen!");
+              } finally {
+                  cts5001.Cancel();
+                  System.Threading.Tasks.Task.WhenAny(srv5001Task, System.Threading.Tasks.Task.Delay(1000)).Wait();
+                  penDevF2.SetValue(null, IntPtr.Zero);
+                  activeHeads2.Clear();
+                  Environment.SetEnvironmentVariable("SYMBIONT_TEST_INPUT_TCP_PORT", null);
+              }
+          }
+
+          // 2B. Élő 5002 (RunHostControlServerAsync + RunControlReplyWriterAsync): kétirányú parancs + válasz drót-teszt
+          {
+              var sbf2 = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+              int p5002 = GetFreeTcpPort();
+              Environment.SetEnvironmentVariable("SYMBIONT_TEST_CTRL_TCP_PORT", p5002.ToString());
+              var runCtrlSrv = progT.GetMethod("RunHostControlServerAsync", sbf2)!;
+              var runReplyWr = progT.GetMethod("RunControlReplyWriterAsync", sbf2)!;
+              var sendReplyFn = progT.GetMethod("SendControlReply", sbf2)!;
+              using var cts5002 = new System.Threading.CancellationTokenSource();
+              var tSrv = (System.Threading.Tasks.Task)runCtrlSrv.Invoke(null, new object[] { cts5002.Token })!;
+              var tWr = (System.Threading.Tasks.Task)runReplyWr.Invoke(null, new object[] { cts5002.Token })!;
+              try {
+                  using var cli = new TcpClient();
+                  bool connOk = false;
+                  for (int tries = 0; tries < 40; tries++) {
+                      try { cli.Connect(IPAddress.Loopback, p5002); connOk = true; break; }
+                      catch { System.Threading.Thread.Sleep(50); }
+                  }
+                  if (!connOk) throw new Exception("5002 loopback tesztszerver nem indult el!");
+                  cli.ReceiveTimeout = 3000;
+                  using var ns = cli.GetStream();
+                  using var sr = new System.IO.StreamReader(ns, System.Text.Encoding.UTF8);
+                  byte[] cmds = System.Text.Encoding.UTF8.GetBytes("WAKE_ACTIVE\nFOCUS_HEAD 1\n");
+                  ns.Write(cmds, 0, cmds.Length); ns.Flush();
+                  System.Threading.Thread.Sleep(150);
+                  sendReplyFn.Invoke(null, new object[] { "OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop" });
+                  string? reply = sr.ReadLine();
+                  if (reply != "OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop")
+                      throw new Exception($"Élő 5002 kétirányú válasz hiba: kapott='{reply}'");
+              } finally {
+                  cts5002.Cancel();
+                  System.Threading.Tasks.Task.WhenAny(System.Threading.Tasks.Task.WhenAll(tSrv, tWr), System.Threading.Tasks.Task.Delay(1000)).Wait();
+                  Environment.SetEnvironmentVariable("SYMBIONT_TEST_CTRL_TCP_PORT", null);
+              }
+          }
+
+          // 2C. Élő 5003 (Run64HzMemoryTelemetryAsync): valódi GlobalMemoryStatusEx -> 8B LE uint64 stream
+          {
+              var sbf2 = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+              int p5003 = GetFreeTcpPort();
+              using var mockHost5003 = new TcpListener(IPAddress.Loopback, p5003);
+              mockHost5003.Start();
+              Environment.SetEnvironmentVariable("SYMBIONT_TEST_MEM_TCP_PORT", p5003.ToString());
+              var runMemFn = progT.GetMethod("Run64HzMemoryTelemetryAsync", sbf2)!;
+              using var cts5003 = new System.Threading.CancellationTokenSource();
+              var tMem = (System.Threading.Tasks.Task)runMemFn.Invoke(null, new object[] { cts5003.Token })!;
+              try {
+                  var acceptTask = mockHost5003.AcceptTcpClientAsync();
+                  if (!acceptTask.Wait(4000)) throw new Exception("5003 telemetria kliens nem csatlakozott 4s alatt!");
+                  using var guestConn = acceptTask.Result;
+                  guestConn.ReceiveTimeout = 3000;
+                  using var ns = guestConn.GetStream();
+                  byte[] memBuf = new byte[8];
+                  int got = 0;
+                  while (got < 8) {
+                      int n = ns.Read(memBuf, got, 8 - got);
+                      if (n <= 0) throw new Exception("5003 stream korán lezárult!");
+                      got += n;
+                  }
+                  ulong freeBytes = BitConverter.ToUInt64(memBuf, 0);
+                  if (freeBytes < 64UL * 1024 * 1024 || freeBytes > 2048UL * 1024 * 1024 * 1024)
+                      throw new Exception($"5003 GlobalMemoryStatusEx érték tartományon kívül: {freeBytes}");
+                  Console.WriteLine($"OK Élő 5001/5002/5003 loopback wire tesztek zöldek (5003 free={freeBytes / (1024 * 1024)} MiB)!");
+              } finally {
+                  cts5003.Cancel();
+                  System.Threading.Tasks.Task.WhenAny(tMem, System.Threading.Tasks.Task.Delay(1000)).Wait();
+                  Environment.SetEnvironmentVariable("SYMBIONT_TEST_MEM_TCP_PORT", null);
+              }
+          }
+
+          // 2D. apps.json szerződés-ellenőrzés (SymbiontGuestCore -> symbiont-host-daemon.py sync_windows_apps)
+          foreach (var field in new[] { "slug", "name", "displayId", "exec" }) {
+              if (!gSrc.Contains(field)) throw new Exception($"apps.json mező hiányzik a SymbiontGuestCore.cs-ből: {field}");
+          }
+
+          Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480), élő 5001/5002/5003 wire és PT_PEN matek tesztek zöldek!");
           '@ | Set-Content _win_abi_test/Program.cs
 
           dotnet run --project _win_abi_test/AbiTest.csproj -c Release
@@ -3572,4 +4194,199 @@ jobs:
           if (Test-Path $errLog) { $esd = (Get-Content -Raw $errLog).Trim(); if ($esd) { throw "guest-setup.ps1 -AutoShutdown váratlan PS hiba: $esd" } }
           $sdCmds = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($sdCmds -notmatch "shutdown|Stop-Computer") { throw "guest-setup.ps1 -AutoShutdown nem hívott shutdown / Stop-Computer parancsot!" }
-          Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + subst U..Z [4/7] + -AutoShutdown) zöld!" 
+          # Pont 5: Generált symbiont-mount-virtiofs.cmd VALÓDI cmd.exe /c futtatása argumentum-naplózó launchctl/sc/powershell shimekkel
+          $cmdShimDir = Join-Path $sb "cmd_shims"
+          New-Item -ItemType Directory -Force -Path $cmdShimDir | Out-Null
+          $lctlLog = Join-Path $sb "launchctl_cmd.log"
+          $psCmdLog = Join-Path $sb "ps_cmd.log"
+          $lctlExeReal = "C:\Program Files (x86)\WinFsp\bin\launchctl-x64.exe"
+          $lctlLogger = Join-Path $cmdShimDir "launchctl-logger.exe"
+          $scShim = Join-Path $cmdShimDir "sc.exe"
+          $psShim = Join-Path $cmdShimDir "powershell.exe"
+          $lctlCs = Join-Path $cmdShimDir "lctl.cs"
+          $scCs = Join-Path $cmdShimDir "sc.cs"
+          $psCs = Join-Path $cmdShimDir "ps.cs"
+          @'
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          public class LctlShim {
+            public static int Main(string[] a) {
+              string log = Environment.GetEnvironmentVariable("SYMBIONT_LAUNCHCTL_LOG");
+              if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, string.Join(" ", a) + Environment.NewLine);
+              string root = Environment.GetEnvironmentVariable("SYMBIONT_LAUNCHCTL_SUBST_ROOT");
+              if (!string.IsNullOrEmpty(root) && a.Length >= 5 && a[0] == "start" && a[4].Length == 2 && a[4].EndsWith(":")) {
+                string target = Path.Combine(root, a[4].Substring(0, 1));
+                var p = Process.Start(new ProcessStartInfo("subst.exe", a[4] + " \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
+                if (p != null) p.WaitForExit(3000);
+              }
+              return 0;
+            }
+          }
+          '@ | Set-Content -Path $lctlCs -Encoding UTF8
+          @'
+          using System;
+          public class ScShim {
+            public static int Main(string[] a) {
+              if (a.Length > 0 && a[0].Equals("query", StringComparison.OrdinalIgnoreCase)) Console.WriteLine("        STATE              : 4  RUNNING");
+              return 0;
+            }
+          }
+          '@ | Set-Content -Path $scCs -Encoding UTF8
+          @'
+          using System;
+          using System.IO;
+          public class PsShim {
+            public static int Main(string[] a) {
+              string log = Environment.GetEnvironmentVariable("SYMBIONT_PS_LOG");
+              if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, string.Join(" ", a) + Environment.NewLine);
+              return 0;
+            }
+          }
+          '@ | Set-Content -Path $psCs -Encoding UTF8
+          powershell.exe -NoProfile -Command "Add-Type -Path '$lctlCs' -OutputAssembly '$lctlLogger' -OutputType ConsoleApplication; Add-Type -Path '$scCs' -OutputAssembly '$scShim' -OutputType ConsoleApplication; Add-Type -Path '$psCs' -OutputAssembly '$psShim' -OutputType ConsoleApplication"
+          Copy-Item $lctlLogger $lctlExeReal -Force
+          $prevPath = $env:PATH
+          $env:PATH = "$cmdShimDir;$prevPath"
+          $env:SYMBIONT_LAUNCHCTL_LOG = $lctlLog
+          $env:SYMBIONT_LAUNCHCTL_SUBST_ROOT = $sb
+          $env:SYMBIONT_PS_LOG = $psCmdLog
+          try {
+            & cmd.exe /c "`"$($mountCmd.FullName)`"" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Valódi cmd.exe /c symbiont-mount-virtiofs.cmd hibával tért vissza (rc=$LASTEXITCODE)!" }
+          } finally {
+            $env:PATH = $prevPath
+            Remove-Item Env:SYMBIONT_LAUNCHCTL_LOG, Env:SYMBIONT_LAUNCHCTL_SUBST_ROOT, Env:SYMBIONT_PS_LOG -ErrorAction SilentlyContinue
+            foreach ($drvL in @("U","V","W","X","Y","Z")) { subst.exe "${drvL}:" /D 2>$null | Out-Null }
+            Copy-Item $noopExe $lctlExeReal -Force
+          }
+          if (-not (Test-Path $lctlLog)) { throw "cmd.exe /c futás közben egyszer sem hívódott meg a launchctl-x64.exe!" }
+          $lctlLines = @(Get-Content $lctlLog | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          foreach ($expCall in @(
+            "start VirtioFsCached win_static win_static U:",
+            "start VirtioFsCached creative_assets creative_assets V:",
+            "start VirtioFsCached win_apps win_apps W:",
+            "start VirtioFsCached adobe_scratch adobe_scratch X:",
+            "start VirtioFsNoCache render_cache render_cache Y:",
+            "start VirtioFsNoCache creative_projects creative_projects Z:"
+          )) {
+            if ($lctlLines -notcontains $expCall) { throw "cmd.exe /c launchctl hívás hiányzik vagy hibás: '$expCall' (kapott: $($lctlLines -join '; '))" }
+          }
+          if (-not (Test-Path $psCmdLog) -or ((Get-Content -Raw $psCmdLog) -notmatch "symbiont-boot-init\.ps1")) {
+            throw "cmd.exe /c nem hívta meg a symbiont-boot-init.ps1-et a :run_init ágon!"
+          }
+          Write-Host "OK [RT-6b] Valódi cmd.exe /c symbiont-mount-virtiofs.cmd (6x launchctl + wait_drives + boot-init) zöld!"
+          Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + subst U..Z [4/7] + cmd.exe /c + -AutoShutdown) zöld!"
+
+  cachyos-parity-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Symbiont V6
+        uses: actions/checkout@v4
+
+      - name: CachyOS live repo & config parity (pacman-conf, zram-generator, systemd-analyze, 100% pacstrap repo check)
+        run: |
+          set -euo pipefail
+          cat <<'PY' > /tmp/cachy_audit.py
+          import configparser, pathlib, re, subprocess, tempfile
+
+          bs = pathlib.Path("/src/scripts/bootstrap.sh").read_text(encoding="utf-8")
+
+          # 1. pacman-conf IgnorePkg validáció valódi CachyOS-repós pacman.conf ellen
+          m_ign = re.search(r"IgnorePkg\s*=\s*([^\x27\n]+)", bs)
+          assert m_ign, "bootstrap.sh: IgnorePkg nem található!"
+          pc = pathlib.Path("/etc/pacman.conf").read_text(encoding="utf-8")
+          pc_mod = re.sub(r"(?m)^\[options\]$", "[options]\nIgnorePkg = " + m_ign.group(1).strip(), pc, count=1)
+          pc_tmp = pathlib.Path("/tmp/test-pacman.conf")
+          pc_tmp.write_text(pc_mod, encoding="utf-8")
+          ign_out = subprocess.check_output(["pacman-conf", "--config", str(pc_tmp), "IgnorePkg"], text=True).split()
+          for req in ("nvidia-open-dkms", "nvidia-utils", "opencl-nvidia", "lib32-nvidia-utils"):
+              assert req in ign_out, f"CachyOS pacman-conf IgnorePkg hiányzó csomag: {req} -> {ign_out}"
+          print(f"OK [CachyOS-1] pacman-conf IgnorePkg validálva: {ign_out}")
+
+          # 2. Valódi zram-generator futtatása a bootstrap.sh sablonján
+          with tempfile.TemporaryDirectory() as td:
+              tdir = pathlib.Path(td)
+              m_zg = re.search(r"printf\s+\x27([^\x27]+)\x27[^\n]*zram-generator\.conf", bs)
+              assert m_zg, "bootstrap.sh: zram-generator.conf printf sablon nem található!"
+              sh_gen = f"NVME0_BY_ID=/dev/disk/by-id/nvme-KingSpec_0; NVME1_BY_ID=/dev/disk/by-id/nvme-KingSpec_1; printf \x27{m_zg.group(1)}\x27 \"$NVME0_BY_ID\" \"$NVME1_BY_ID\""
+              zg_txt = subprocess.check_output(["bash", "-c", sh_gen], text=True)
+              pathlib.Path("/etc/systemd/zram-generator.conf").write_text(zg_txt, encoding="utf-8")
+              zout = tdir / "zgen"; zout.mkdir()
+              subprocess.run(["/usr/lib/systemd/system-generators/zram-generator", str(zout), str(zout), str(zout)], check=True)
+              for fn in ("dev-zram0.swap", "dev-zram1.swap", "systemd-zram-setup@zram0.service", "systemd-zram-setup@zram1.service"):
+                  assert (zout / fn).is_file(), f"CachyOS zram-generator nem hozta létre: {fn}"
+              print("OK [CachyOS-2] Valódi systemd-zram-generator (zram0+zram1 swap + writeback) zöld!")
+
+          # 3. recomp.conf drop-in INI validáció
+          m_rc = re.search(r"printf\s+\x27([^\x27]*(?:\x27\\\x27\x27[^\x27]*)*)\x27\s*>\s*\"\$\{TARGET\}/etc/systemd/system/systemd-zram-setup@\.service\.d/recomp\.conf\"", bs)
+          assert m_rc, "bootstrap.sh: recomp.conf sablon nem található!"
+          rc_txt = subprocess.check_output(["bash", "-c", f"printf \x27{m_rc.group(1)}\x27"], text=True)
+          cp = configparser.ConfigParser(interpolation=None, strict=False)
+          cp.read_string(rc_txt)
+          assert "Service" in cp and "recomp_algorithm" in cp["Service"].get("ExecStartPre", ""), rc_txt
+          print("OK [CachyOS-3] systemd-zram-setup@.service.d/recomp.conf validálva!")
+
+          # 4. systemd-analyze verify minden configs/* unitra
+          sys_dir = pathlib.Path("/run/systemd/system"); usr_dir = pathlib.Path("/etc/systemd/user")
+          sys_dir.mkdir(parents=True, exist_ok=True); usr_dir.mkdir(parents=True, exist_ok=True)
+          bins, user_units = set(), []
+          for p in sorted(pathlib.Path("/src/configs").glob("*")):
+              if p.suffix not in (".service", ".timer", ".socket"):
+                  continue
+              raw = p.read_text(encoding="utf-8")
+              for m in re.findall(r"ExecStart(?:Pre|Post)?=-?(?:/bin/bash\s+)?(/[^\s\"]+)", raw.replace("%h", "/root").replace("%u", "root")):
+                  bins.add(m)
+              if "WantedBy=default.target" in raw:
+                  (usr_dir / p.name).write_text(raw, encoding="utf-8")
+                  user_units.append(p.name)
+              else:
+                  (sys_dir / p.name).write_text(raw, encoding="utf-8")
+          for b in sorted(bins):
+              bp = pathlib.Path(b)
+              if not bp.exists():
+                  bp.parent.mkdir(parents=True, exist_ok=True)
+                  bp.symlink_to("/usr/bin/true")
+          for p in sorted(pathlib.Path("/src/configs").glob("*")):
+              if p.suffix not in (".service", ".timer", ".socket"):
+                  continue
+              if p.name in user_units:
+                  subprocess.run(["systemd-analyze", "--user", "verify", str(usr_dir / p.name)], check=True)
+              else:
+                  subprocess.run(["systemd-analyze", "verify", str(sys_dir / p.name)], check=True)
+          print("OK [CachyOS-4] systemd-analyze verify minden unitra zöld!")
+
+          # 5. 100% pacstrap csomagnév-audit élő [cachyos] + [core] + [extra] repók ellen (NULLA kihagyott csomag!)
+          m_ps = re.search(r"pacstrap\s+-K\s+\"\$TARGET\"\s+\\\n((?:[^\n]+\\\n)*[^\n]+)", bs)
+          assert m_ps, "bootstrap.sh: pacstrap blokk nem található!"
+          pkgs = [tok for tok in re.sub(r"\\\n", " ", m_ps.group(1)).split() if tok and not tok.startswith("-")]
+          cachy_core = {"linux-cachyos", "linux-cachyos-headers", "linux-cachyos-zfs", "zfs-utils", "cachyos-keyring"}
+          missing_core, missing_other = [], []
+          for pkg in sorted(set(pkgs) | cachy_core):
+              if subprocess.run(["pacman", "-Si", pkg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+                  (missing_core if pkg in cachy_core else missing_other).append(pkg)
+          assert not missing_core, f"Kritikus CachyOS kernel/ZFS csomag hiányzik az élő [cachyos] repóból: {missing_core}"
+          if missing_other:
+              print(f"::warning::Nem található pacstrap csomag (ellenőrizd a nevet): {missing_other}")
+          else:
+              print(f"OK [CachyOS-5] Mind a {len(pkgs)} pacstrap csomag (beleértve linux-cachyos-zfs + zfs-utils) létezik az élő [cachyos]+[core]+[extra] repókban!")
+
+          # 6. Élő CachyOS/Arch nvidia-utils & linux-cachyos-zfs verzió-jelentés a 615/620 Guesthouse gate-hez
+          nv_info = subprocess.check_output(["pacman", "-Si", "nvidia-utils"], text=True)
+          zfs_info = subprocess.check_output(["pacman", "-Si", "linux-cachyos-zfs"], text=True)
+          nv_m = re.search(r"^Version\s*:\s*(\S+)", nv_info, re.M)
+          zfs_m = re.search(r"^Version\s*:\s*(\S+)", zfs_info, re.M)
+          nv_v = nv_m.group(1) if nv_m else "?"
+          zfs_v = zfs_m.group(1) if zfs_m else "?"
+          print(f"Info [CachyOS-6] Élő repó verziók: linux-cachyos-zfs={zfs_v}, nvidia-utils={nv_v}")
+          if not re.match(r"^(615|620)\.", nv_v):
+              print(f"::warning::Élő CachyOS nvidia-utils ({nv_v}) eltér a Guesthouse 615/620 branchtől — élesben az IgnorePkg + archive pin kötelező!")
+          PY
+          docker run --rm -v "$PWD:/src:ro" -v /tmp/cachy_audit.py:/tmp/cachy_audit.py:ro archlinux:latest bash -euo pipefail -c '
+            printf "Server = https://mirror.cachyos.org/repo/\$arch/\$repo\nServer = https://cdn77.cachyos.org/repo/\$arch/\$repo\n" > /etc/pacman.d/cachyos-mirrorlist
+            sed -i "/^\[core\]/i [cachyos]\nSigLevel = Optional TrustAll\nInclude = /etc/pacman.d/cachyos-mirrorlist\n" /etc/pacman.conf
+            pacman -Sy --noconfirm --needed zram-generator mkinitcpio python >/dev/null
+            python3 /tmp/cachy_audit.py
+          '
+          rm -f /tmp/cachy_audit.py

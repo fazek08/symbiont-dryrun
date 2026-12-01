@@ -239,7 +239,7 @@ fi
 # ------------------------------------------------------------------------------
 hdr "5. 2-Tier ZRAM (lz4 -> zstd-1)"
 # ------------------------------------------------------------------------------
-for idx in 0 1 2 3 4 5; do
+for idx in 0 1 2 3; do
     dev="/dev/zram${idx}"
     if [[ -b "$dev" ]]; then
         algo="$(read_sys "/sys/block/zram${idx}/comp_algorithm" | grep -oE '\[[^]]+\]' || echo "?")"
@@ -251,11 +251,7 @@ for idx in 0 1 2 3 4 5; do
             fail "zram${idx} létezik, de disksize=0"
         fi
     else
-        if (( idx <= 3 )); then
-            fail "Hiányzó ZRAM eszköz: ${dev}"
-        else
-            warn "Hiányzó ZRAM eszköz: ${dev} (ellenőrizd a 40 GiB Guest ZRAM kiosztást)"
-        fi
+        fail "Hiányzó ZRAM eszköz: ${dev}"
     fi
 done
 

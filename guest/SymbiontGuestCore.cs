@@ -1091,8 +1091,7 @@ namespace SymbiontGuestCore
                             if (vsock == null || !vsock.Connected)
                             {
                                 vsock?.Dispose();
-                                vsock = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
-                                await vsock.ConnectAsync(new VSockEndPoint(VSockEndPoint.VmaddrCidHost, 5003), ct);
+                                vsock = await ConnectTransportClientAsync(VSockEndPoint.VmaddrCidHost, 5003, "SYMBIONT_TEST_MEM_TCP_PORT", ct);
                             }
                             BinaryPrimitives.WriteUInt64LittleEndian(freeBytesBuf, currentFree);
                             await vsock.SendAsync(freeBytesBuf, SocketFlags.None, ct);
@@ -1135,11 +1134,40 @@ namespace SymbiontGuestCore
             }
         }
 
+        private static Socket CreateTransportListener(uint vsockPort, string testEnvVar)
+        {
+            string? tcpEnv = Environment.GetEnvironmentVariable(testEnvVar);
+            if (!string.IsNullOrEmpty(tcpEnv) && int.TryParse(tcpEnv, out int tcpPort) && tcpPort > 0)
+            {
+                var tcpListener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                tcpListener.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                tcpListener.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, tcpPort));
+                tcpListener.Listen(8);
+                return tcpListener;
+            }
+            var listener = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
+            listener.Bind(new VSockEndPoint(VSockEndPoint.VmaddrCidAny, vsockPort));
+            listener.Listen(8);
+            return listener;
+        }
+
+        private static async Task<Socket> ConnectTransportClientAsync(uint vsockCid, uint vsockPort, string testEnvVar, CancellationToken ct)
+        {
+            string? tcpEnv = Environment.GetEnvironmentVariable(testEnvVar);
+            if (!string.IsNullOrEmpty(tcpEnv) && int.TryParse(tcpEnv, out int tcpPort) && tcpPort > 0)
+            {
+                var tcpSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                await tcpSock.ConnectAsync(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, tcpPort), ct);
+                return tcpSock;
+            }
+            var vsock = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
+            await vsock.ConnectAsync(new VSockEndPoint(vsockCid, vsockPort), ct);
+            return vsock;
+        }
+
         private static async Task RunHostControlServerAsync(CancellationToken ct)
         {
-            using var listener = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
-            listener.Bind(new VSockEndPoint(VSockEndPoint.VmaddrCidAny, 5002));
-            listener.Listen(8);
+            using var listener = CreateTransportListener(5002, "SYMBIONT_TEST_CTRL_TCP_PORT");
 
             while (!ct.IsCancellationRequested)
             {
@@ -1378,9 +1406,7 @@ namespace SymbiontGuestCore
             int packetSize = Marshal.SizeOf<InputPacket>();
             byte[] headerBuf = new byte[packetSize];
 
-            using var listener = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
-            listener.Bind(new VSockEndPoint(VSockEndPoint.VmaddrCidAny, 5001));
-            listener.Listen(8);
+            using var listener = CreateTransportListener(5001, "SYMBIONT_TEST_INPUT_TCP_PORT");
 
             while (!ct.IsCancellationRequested)
             {

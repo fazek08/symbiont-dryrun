@@ -398,6 +398,88 @@ def run_lifecycle_loop(
     return qemu.wait()
 
 
+def start_guesthouse_daemon(
+    *,
+    daemon_bin: str | Path | None = None,
+    run_dir: Path | None = None,
+    gh_run_dir: Path | None = None,
+    store_dir: str | Path | None = None,
+    ram_bytes: int = 48 * 1024**3,
+    ram_label: str = "48G",
+    iomem_bytes: int = 64 * 1024**3,
+    drop_privs: bool = True,
+    pin_cpus: bool = True,
+    timeout: float = 5.0,
+    capture_output: bool = False,
+) -> subprocess.Popen:
+    dbin = str(daemon_bin) if daemon_bin is not None else GH_DAEMON_BIN
+    rdir = Path(run_dir) if run_dir is not None else RUN_DIR
+    grdir = Path(gh_run_dir) if gh_run_dir is not None else (rdir / "run")
+    sdir = str(store_dir) if store_dir is not None else GUESTHOUSE_STORE
+
+    fd_iomem = os.memfd_create("gpupv-iomem", 0)
+    os.ftruncate(fd_iomem, iomem_bytes)
+    os.dup2(fd_iomem, 12)
+    os.set_inheritable(12, True)
+    if fd_iomem != 12:
+        os.close(fd_iomem)
+
+    fd_ram = os.memfd_create("gpupv-ram", 0)
+    os.ftruncate(fd_ram, ram_bytes)
+    os.dup2(fd_ram, 13)
+    os.set_inheritable(13, True)
+    if fd_ram != 13:
+        os.close(fd_ram)
+
+    daemon_env = os.environ.copy()
+    daemon_env.update({
+        "HOME": SYMB_HOME,
+        "USER": SYMB_USER,
+        "GUESTHOUSE_STORE": sdir,
+        "GUESTHOUSE_SLOT": "0",
+        "GUESTHOUSE_RAM": ram_label,
+        "GUESTHOUSE_JAIL": "off",
+    })
+
+    def daemon_preexec() -> None:
+        if pin_cpus:
+            os.sched_setaffinity(0, RING1_COMPUTE)
+        if drop_privs:
+            os.initgroups(SYMB_USER, SYMB_GID)
+            os.setgid(SYMB_GID)
+            os.setuid(SYMB_UID)
+
+    popen_kw: dict = {
+        "env": daemon_env,
+        "pass_fds": (12, 13),
+    }
+    if pin_cpus or drop_privs:
+        popen_kw["preexec_fn"] = daemon_preexec
+    if capture_output:
+        popen_kw["stdout"] = subprocess.PIPE
+        popen_kw["stderr"] = subprocess.STDOUT
+        popen_kw["text"] = True
+
+    daemon = subprocess.Popen([dbin, str(rdir)], **popen_kw)
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if daemon.poll() is not None:
+            out = ""
+            if capture_output and daemon.stdout:
+                out = "\n" + daemon.stdout.read()
+            raise RuntimeError(f"A guesthouse-daemon váratlanul leállt (kód: {daemon.returncode})!{out}")
+        if (grdir / "vgpu.sock").exists() and (grdir / "global.sock").exists():
+            return daemon
+        time.sleep(0.05)
+
+    stop_proc(daemon, timeout=3.0)
+    out = ""
+    if capture_output and daemon.stdout:
+        out = "\n" + daemon.stdout.read()
+    raise RuntimeError(f"A guesthouse-daemon socketek nem jöttek létre {timeout:.1f} másodpercen belül!{out}")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         print("HIBA: Root jogosultság szükséges!", file=sys.stderr)
@@ -461,51 +543,7 @@ def main() -> int:
         else:
             raise RuntimeError("A virtiofsd socketek nem jöttek létre 3.0 másodpercen belül!")
 
-        fd_iomem = os.memfd_create("gpupv-iomem", 0)
-        os.ftruncate(fd_iomem, 64 * 1024**3)
-        os.dup2(fd_iomem, 12)
-        os.set_inheritable(12, True)
-        if fd_iomem != 12:
-            os.close(fd_iomem)
-
-        fd_ram = os.memfd_create("gpupv-ram", 0)
-        os.ftruncate(fd_ram, 48 * 1024**3)
-        os.dup2(fd_ram, 13)
-        os.set_inheritable(13, True)
-        if fd_ram != 13:
-            os.close(fd_ram)
-
-        daemon_env = os.environ.copy()
-        daemon_env.update({
-            "HOME": SYMB_HOME,
-            "USER": SYMB_USER,
-            "GUESTHOUSE_STORE": GUESTHOUSE_STORE,
-            "GUESTHOUSE_SLOT": "0",
-            "GUESTHOUSE_RAM": "48G",
-            "GUESTHOUSE_JAIL": "off",
-        })
-
-        def daemon_preexec() -> None:
-            os.sched_setaffinity(0, RING1_COMPUTE)
-            os.initgroups(SYMB_USER, SYMB_GID)
-            os.setgid(SYMB_GID)
-            os.setuid(SYMB_UID)
-
-        daemon = subprocess.Popen(
-            [GH_DAEMON_BIN, str(RUN_DIR)],
-            env=daemon_env,
-            preexec_fn=daemon_preexec,
-            pass_fds=(12, 13),
-        )
-
-        for _ in range(50):
-            if daemon.poll() is not None:
-                raise RuntimeError(f"A guesthouse-daemon váratlanul leállt (kód: {daemon.returncode})!")
-            if (GH_RUN_DIR / "vgpu.sock").exists() and (GH_RUN_DIR / "global.sock").exists():
-                break
-            time.sleep(0.1)
-        else:
-            raise RuntimeError("A guesthouse-daemon socketek nem jöttek létre 5.0 másodpercen belül!")
+        daemon = start_guesthouse_daemon(gh_run_dir=GH_RUN_DIR)
 
         gpupv_flags = load_gpupv_flags()
         qemu_cmd = build_qemu_cmd(

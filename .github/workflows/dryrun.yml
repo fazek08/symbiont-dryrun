@@ -2437,6 +2437,66 @@ jobs:
                   senv["SYMBIONT_VSOCK_INPUT_PORT"] = "15001"
                   senv["SYMBIONT_ALLOW_SHM_FALLBACK"] = "1"
 
+                  # Headless Sway alapból 0 input eszközzel indul (seat capabilities=0):
+                  # regisztrálunk egy virtuális keyboardot (wtype) és virtuális pointert (zwlr_virtual_pointer_v1),
+                  # hogy a seat0 meghirdesse a KEYBOARD|POINTER capability-t még a viewer csatlakozása előtt!
+                  def _open_wl_virtual_pointer(sock_path):
+                      def _ws(s):
+                          b = s.encode("utf-8") + b"\x00"
+                          return struct.pack("<I", len(b)) + b + b"\x00" * ((4 - len(b) % 4) % 4)
+                      def _wm(oid, op, pay=b""):
+                          return struct.pack("<II", oid, ((8 + len(pay)) << 16) | op) + pay
+                      ws = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      ws.settimeout(2.0)
+                      ws.connect(str(sock_path))
+                      ws.sendall(_wm(1, 1, struct.pack("<I", 2)) + _wm(1, 0, struct.pack("<I", 3)))
+                      rb, vp_name, done = bytearray(), None, False
+                      while not done:
+                          ch = ws.recv(4096)
+                          if not ch:
+                              break
+                          rb.extend(ch)
+                          while len(rb) >= 8:
+                              oid, szop = struct.unpack_from("<II", rb, 0)
+                              sz, op = szop >> 16, szop & 0xFFFF
+                              if len(rb) < sz:
+                                  break
+                              body = bytes(rb[8:sz]); del rb[:sz]
+                              if oid == 2 and op == 0 and len(body) >= 12:
+                                  gname, slen = struct.unpack_from("<II", body, 0)
+                                  iface = body[8:8 + max(0, slen - 1)].decode("utf-8", errors="ignore")
+                                  if iface == "zwlr_virtual_pointer_manager_v1":
+                                      vp_name = gname
+                              elif oid == 3 and op == 0:
+                                  done = True
+                      assert vp_name is not None, "Sway nem hirdette a zwlr_virtual_pointer_manager_v1 protokollt!"
+                      ws.sendall(
+                          _wm(2, 0, struct.pack("<I", vp_name) + _ws("zwlr_virtual_pointer_manager_v1") + struct.pack("<II", 1, 4))
+                          + _wm(4, 0, struct.pack("<II", 0, 5))
+                          + _wm(1, 0, struct.pack("<I", 6))
+                      )
+                      ws.settimeout(0.5)
+                      try:
+                          ws.recv(4096)
+                      except socket.timeout:
+                          pass
+                      return ws
+
+                  vp_wl_sock = _open_wl_virtual_pointer(sxdg / wdisp)
+                  kbd_hold = subprocess.Popen(["wtype", "-s", "20000", "a"], env=senv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  import json as _jsw_seat
+                  seat_caps = 0
+                  for _ in range(40):
+                      sr = subprocess.run(["swaymsg", "-t", "get_seats"], env=senv, capture_output=True, text=True)
+                      if sr.returncode == 0 and sr.stdout.strip():
+                          seats = _jsw_seat.loads(sr.stdout)
+                          if seats:
+                              seat_caps = int(seats[0].get("capabilities", 0))
+                              if (seat_caps & 3) == 3:
+                                  break
+                      time.sleep(0.05)
+                  assert (seat_caps & 3) == 3, f"Headless Sway seat0 capabilities nem tartalmazza a POINTER|KEYBOARD biteket: {seat_caps}"
+
                   focus_events = []
                   focus_stop = _thsw.Event()
                   fsrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2603,6 +2663,13 @@ jobs:
                       fsrv.close(); ssrv.close()
                       if vsrv: vsrv.close()
               finally:
+                  if "kbd_hold" in locals() and kbd_hold.poll() is None:
+                      kbd_hold.terminate()
+                      try: kbd_hold.wait(timeout=2)
+                      except subprocess.TimeoutExpired: kbd_hold.kill(); kbd_hold.wait()
+                  if "vp_wl_sock" in locals():
+                      try: vp_wl_sock.close()
+                      except OSError: pass
                   sway.send_signal(signal.SIGTERM)
                   try: sway.wait(timeout=3)
                   except subprocess.TimeoutExpired: sway.kill(); sway.wait()

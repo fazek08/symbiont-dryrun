@@ -3056,11 +3056,11 @@ jobs:
                   assert not sata_parts, f"Kizárt SATA lemez particionálva lett: {sata_parts}"
 
                   # 2. Valódi ZFS poolok, Special VDEV-ek, bootfs és immutable dataset property-k
-                  for pname in ("nitro", "pool"):
+                  for pname, exp_mirror in (("nitro", "mirror-8"), ("pool", "mirror-1")):
                       hlth = subprocess.check_output(["sudo", "zpool", "list", "-H", "-o", "health", pname], text=True).strip()
                       assert hlth == "ONLINE", f"{pname} nem ONLINE: {hlth}"
                       zst = subprocess.check_output(["sudo", "zpool", "status", pname], text=True)
-                      assert "special" in zst and "mirror-0" in zst, f"{pname} hiányzó Special VDEV mirror:\n{zst}"
+                      assert "special" in zst and exp_mirror in zst, f"{pname} hiányzó Special VDEV {exp_mirror}:\n{zst}"
                   assert "raidz1-0" in subprocess.check_output(["sudo", "zpool", "status", "pool"], text=True)
                   assert subprocess.check_output(["sudo", "zpool", "get", "-H", "-o", "value", "bootfs", "nitro"], text=True).strip() == "nitro/root/cachyos"
                   root_cs = subprocess.check_output(["sudo", "zfs", "get", "-H", "-o", "value", "casesensitivity,normalization", "nitro/root/cachyos"], text=True).splitlines()

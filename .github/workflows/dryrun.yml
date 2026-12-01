@@ -43,7 +43,8 @@ jobs:
             sleep 5
           done
           rustup component add clippy
-          command -v ruff >/dev/null 2>&1 || sudo apt-get install -y -qq ruff || python3 -m pip install --break-system-packages -q ruff
+          command -v mimetype >/dev/null 2>&1 || sudo apt-get install -y -qq libfile-mimeinfo-perl
+          command -v ruff >/dev/null 2>&1 || python3 -m pip install --break-system-packages --timeout 30 --retries 2 -q ruff
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -3337,13 +3338,15 @@ jobs:
           MIME_TMP="$(mktemp -d /tmp/symbiont-mime-XXXXXX)"
           mkdir -p "$MIME_TMP/mime/packages"
           cp configs/symbiont-archived.xml "$MIME_TMP/mime/packages/"
-          update-mime-database "$MIME_TMP/mime"
+          XDG_DATA_HOME="$MIME_TMP" update-mime-database "$MIME_TMP/mime"
           test -f "$MIME_TMP/mime/mime.cache"
-          printf 'SYMBIONT_ZPAQ_STUB\n' > "$MIME_TMP/test_magic.archived"
-          : > "$MIME_TMP/test_glob.archived"
-          test "$(XDG_DATA_HOME="$MIME_TMP" xdg-mime query filetype "$MIME_TMP/test_magic.archived")" = "application/x-symbiont-archived"
-          test "$(XDG_DATA_HOME="$MIME_TMP" xdg-mime query filetype "$MIME_TMP/test_glob.archived")" = "application/x-symbiont-archived"
-          echo "OK xdg-mime query filetype (magic + glob -> application/x-symbiont-archived) zöld!"
+          printf 'SYMBIONT_ZPAQ_STUB\n' > "$MIME_TMP/test_magic_noext"
+          printf 'placeholder\n' > "$MIME_TMP/test_glob.archived"
+          M_MAGIC="$(XDG_DATA_HOME="$MIME_TMP" xdg-mime query filetype "$MIME_TMP/test_magic_noext")"
+          M_GLOB="$(XDG_DATA_HOME="$MIME_TMP" xdg-mime query filetype "$MIME_TMP/test_glob.archived")"
+          test "$M_MAGIC" = "application/x-symbiont-archived" || { echo "FAIL mime magic: $M_MAGIC"; exit 1; }
+          test "$M_GLOB" = "application/x-symbiont-archived" || { echo "FAIL mime glob: $M_GLOB"; exit 1; }
+          echo "OK xdg-mime query filetype (magic=$M_MAGIC, glob=$M_GLOB) zöld!"
           rm -rf "$MIME_TMP"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           python3 - <<'EOF'

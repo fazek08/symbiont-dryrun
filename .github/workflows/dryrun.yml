@@ -18,12 +18,13 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout Symbiont V6
         uses: actions/checkout@v4
 
       - name: Install native build, ZFS, ZRAM, QEMU, Wayland & audit dependencies
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
@@ -2865,9 +2866,10 @@ jobs:
           file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
 
       - name: Runtime sandbox tests for msr-init.sh, symbiont-update.sh, bootstrap.sh & install-host.sh
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           import os, pathlib, stat, subprocess, tempfile, time
 
           def mk_shim(bdir, name, body):
@@ -2965,18 +2967,18 @@ jobs:
                   )
                   mk_shim(bbin, "lsblk", f'if [[ "$*" == *TRAN* ]]; then printf "{tran_lines}\\n"; else printf "{rota_lines}\\n"; fi')
 
-                  # Valódi udevadm settle + -partN symlink szinkron a loopback /dev/loopXpN partíciókhoz
+                  # Valódi udevadm settle (--timeout=5) + -partN symlink szinkron (csak ha még hiányzik a partíció-symlink)
                   mk_shim(bbin, "udevadm", (
-                      '[[ -x /usr/bin/udevadm ]] && /usr/bin/udevadm "$@" || true\n'
+                      'if [[ "${1:-}" == "settle" ]]; then\n'
+                      '  [[ -x /usr/bin/udevadm ]] && /usr/bin/udevadm settle --timeout=5 || true\n'
+                      'else\n'
+                      '  [[ -x /usr/bin/udevadm ]] && /usr/bin/udevadm "$@" || true\n'
+                      'fi\n'
                       f'for link in {bbyid}/*; do\n'
                       '  [[ -L "$link" && ! "$link" =~ -part[0-9]+$ ]] || continue\n'
+                      '  [[ -e "${link}-part1" ]] && continue\n'
                       '  real="$(readlink -f "$link")"\n'
                       '  partprobe "$real" 2>/dev/null || partx -u "$real" 2>/dev/null || true\n'
-                      'done\n'
-                      'sleep 0.2\n'
-                      f'for link in {bbyid}/*; do\n'
-                      '  [[ -L "$link" && ! "$link" =~ -part[0-9]+$ ]] || continue\n'
-                      '  real="$(readlink -f "$link")"\n'
                       '  for p in "${real}"p*; do\n'
                       '    [[ -b "$p" ]] || continue\n'
                       '    pn="${p#${real}p}"\n'
@@ -3012,8 +3014,23 @@ jobs:
                   bs_file.write_text(bs_src, encoding="utf-8")
                   bs_file.chmod(0o755)
                   bpath = f"{bbin}:{os.environ['PATH']}:/usr/sbin:/sbin"
-                  r_bs = subprocess.run(["sudo", "env", f"PATH={bpath}", "bash", str(bs_file)], capture_output=True, text=True)
-                  assert r_bs.returncode == 0, f"Valódi loopback bootstrap.sh hiba:\n{r_bs.stdout}\n{r_bs.stderr}"
+                  try:
+                      r_bs = subprocess.run(["sudo", "env", f"PATH={bpath}", "bash", str(bs_file)], capture_output=True, text=True, timeout=120)
+                  except subprocess.TimeoutExpired as exc:
+                      out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                      err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                      raise AssertionError(f"Valódi loopback bootstrap.sh TIMEOUT (120s)!\n--- stdout ---\n{out_s}\n--- stderr ---\n{err_s}") from exc
+                  assert r_bs.returncode == 0, f"Valódi loopback bootstrap.sh hiba (rc={r_bs.returncode}):\n{r_bs.stdout}\n{r_bs.stderr}"
+
+                  # bootstrap.sh a 385. soron tisztán exportálja a poolokat -> ellenőrizzük, majd importáljuk vissza auditra!
+                  exp_pools = subprocess.check_output(["sudo", "zpool", "list", "-H", "-o", "name"], text=True).split()
+                  assert "nitro" not in exp_pools and "pool" not in exp_pools, f"bootstrap.sh nem exportálta a poolokat: {exp_pools}"
+                  subprocess.run(["sudo", "zpool", "import", "-f", "-d", str(bbyid), "-N", "-R", str(bmnt), "nitro"], check=True)
+                  subprocess.run(["sudo", "zpool", "import", "-f", "-d", str(bbyid), "-N", "-R", str(bmnt), "pool"], check=True)
+                  subprocess.run(["sudo", "zfs", "mount", "nitro/root/cachyos"], check=True)
+                  subprocess.run(["sudo", "zfs", "mount", "-a"], check=True)
+                  (bmnt / "boot/efi").mkdir(parents=True, exist_ok=True)
+                  subprocess.run(["sudo", "mount", f"{lo_nvme[0]}p1", str(bmnt / "boot/efi")], check=True)
 
                   # 1. Valódi GPT partíciók, nevek, méretek és 13+ GiB NVMe OP ellenőrzése
                   for nv in lo_nvme:

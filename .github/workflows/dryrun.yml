@@ -2528,6 +2528,7 @@ jobs:
 
                   parsed_pkts = []
                   vs_stop = _thsw.Event()
+                  vs_connected = _thsw.Event()
                   vsrv = None
                   if has_vloop:
                       vsrv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
@@ -2538,6 +2539,7 @@ jobs:
                               try: c, _ = vsrv.accept()
                               except socket.timeout: continue
                               except OSError: break
+                              vs_connected.set()
                               def _vcli(sc):
                                   sc.settimeout(0.2)
                                   raw = bytearray()
@@ -2593,49 +2595,107 @@ jobs:
                       def _swaymsg(*args):
                           return subprocess.run(["swaymsg", *args], env=senv, capture_output=True, text=True, check=True)
 
-                      mapped = False
+                      def _find_ps_node(node):
+                          if node.get("app_id") == "adobe-photoshop":
+                              return node
+                          for ch in node.get("nodes", []) + node.get("floating_nodes", []):
+                              res = _find_ps_node(ch)
+                              if res:
+                                  return res
+                          return None
+
+                      ps_node = None
                       for _ in range(60):
-                          if '"adobe-photoshop"' in _swaymsg("-t", "get_tree").stdout:
-                              mapped = True
+                          ps_node = _find_ps_node(_jsw_seat.loads(_swaymsg("-t", "get_tree").stdout))
+                          if ps_node is not None:
                               break
                           time.sleep(0.05)
-                      assert mapped, "Sway nem mapelte a symbiont-wayland-viewer ablakot!"
+                      assert ps_node is not None, "Sway nem mapelte a symbiont-wayland-viewer ablakot!"
                       _swaymsg('[app_id="adobe-photoshop"] floating enable, move position 0 0, focus')
                       for _ in range(40):
                           if "FOCUS_IN" in focus_events: break
                           time.sleep(0.05)
                       assert "FOCUS_IN" in focus_events, f"Valódi Sway fókusz nem küldött FOCUS_IN-t: {focus_events}"
 
-                      # Valódi Wayland pointer + kattintás + billentyű
-                      _swaymsg("seat", "-", "cursor", "set", "120", "90")
-                      _swaymsg("seat", "-", "cursor", "press", "button1")
-                      _swaymsg("seat", "-", "cursor", "release", "button1")
-                      subprocess.run(["wtype", "a"], env=senv, check=True, timeout=5)
+                      # Ablak pontos középpontja a Sway fából (nem tippelt koordináta)
+                      ps_node = _find_ps_node(_jsw_seat.loads(_swaymsg("-t", "get_tree").stdout)) or ps_node
+                      rect = ps_node.get("rect", {"x": 0, "y": 0, "width": 640, "height": 360})
+                      cx = max(2, int(rect["x"] + max(4, rect["width"]) // 2))
+                      cy = max(2, int(rect["y"] + max(4, rect["height"]) // 2))
+
+                      def _vp_wm(oid, op, pay=b""):
+                          return struct.pack("<II", oid, ((8 + len(pay)) << 16) | op) + pay
+                      _vp_ts = [100]
+                      def _vp_move_abs(px, py):
+                          _vp_ts[0] += 10
+                          vp_wl_sock.sendall(
+                              _vp_wm(5, 1, struct.pack("<IIIII", _vp_ts[0], int(px), int(py), 1920, 1080))
+                              + _vp_wm(5, 4)
+                          )
+                      def _vp_btn(btn, state):
+                          _vp_ts[0] += 10
+                          vp_wl_sock.sendall(
+                              _vp_wm(5, 2, struct.pack("<III", _vp_ts[0], int(btn), int(state)))
+                              + _vp_wm(5, 4)
+                          )
 
                       if has_vloop:
-                          for _ in range(60):
-                              if any(h[0] == 5 for h, _ in parsed_pkts): break
+                          # Lazy AF_VSOCK 15001 kapcsolat felébresztése (az első csomag elindítja a háttér connectet)
+                          for _w in range(40):
+                              _vp_move_abs(cx + (_w % 2), cy)
+                              if vs_connected.wait(timeout=0.1):
+                                  break
+                          assert vs_connected.is_set(), f"Viewer nem csatlakozott az AF_VSOCK 15001 szerverhez (rect={rect})!"
+                          time.sleep(0.15)
+                          parsed_pkts.clear()
+
+                          # 1. Valódi zwlr_virtual_pointer_v1 mozgatás + bal kattintás (MouseMoveAbs + MouseButton)
+                          _vp_move_abs(cx + 5, cy + 5)
+                          time.sleep(0.05)
+                          _vp_btn(0x110, 1)
+                          time.sleep(0.05)
+                          _vp_btn(0x110, 0)
+                          for _ in range(40):
+                              if (
+                                  any(h[0] == 1 for h, _ in parsed_pkts)
+                                  and any(h[0] == 3 and h[4] == 0x110 and h[6] == 1 for h, _ in parsed_pkts)
+                                  and any(h[0] == 3 and h[4] == 0x110 and h[6] == 0 for h, _ in parsed_pkts)
+                              ):
+                                  break
                               time.sleep(0.05)
-                          # Valódi Wayland clipboard (wl-copy -> wl_data_device.selection -> ClipboardSync)
+
+                          # 2. Valódi Wayland billentyűleütés (wtype -> KeyboardKey down + up)
+                          subprocess.run(["wtype", "a"], env=senv, check=True, timeout=5)
+                          for _ in range(40):
+                              if (
+                                  any(h[0] == 5 and h[4] > 0 and h[6] == 1 for h, _ in parsed_pkts)
+                                  and any(h[0] == 5 and h[4] > 0 and h[6] == 0 for h, _ in parsed_pkts)
+                              ):
+                                  break
+                              time.sleep(0.05)
+
+                          # 3. Valódi Wayland clipboard (wl-copy + visszafókusz -> wl_data_device.selection -> ClipboardSync)
                           wl_clip = subprocess.Popen(["wl-copy", "--foreground", "--type", "text/plain", "SymbiontSwayClip"], env=senv)
+                          time.sleep(0.2)
+                          _swaymsg('[app_id="adobe-photoshop"] focus')
                           for _ in range(60):
                               if any(h[0] == 14 and p == b"SymbiontSwayClip" for h, p in parsed_pkts): break
                               time.sleep(0.05)
 
-                          # Valódi Wayland átméretezés (803x601 -> 200ms debounce + 4B align -> 800x600)
+                          # 4. Valódi Wayland átméretezés (803x601 -> 200ms debounce + 4B align -> 800x600)
                           _swaymsg('[app_id="adobe-photoshop"] resize set width 803 px height 601 px')
                           for _ in range(40):
                               if any(h[0] == 12 and h[8] == 800.0 and h[9] == 600.0 for h, _ in parsed_pkts): break
                               time.sleep(0.05)
 
-                          # Valódi Wayland ablakbezárás (xdg_toplevel.close -> DisplayClose code=1)
+                          # 5. Valódi Wayland ablakbezárás (xdg_toplevel.close -> DisplayClose code=1)
                           _swaymsg('[app_id="adobe-photoshop"] kill')
                           for _ in range(40):
                               if any(h[0] == 15 and h[4] == 1 for h, _ in parsed_pkts): break
                               time.sleep(0.05)
 
                           ets = [h[0] for h, _ in parsed_pkts]
-                          assert 1 in ets, f"Hiányzó MouseMoveAbs(1) Sway-ből: {ets}"
+                          assert 1 in ets, f"Hiányzó MouseMoveAbs(1) Sway-ből: {ets}, rect={rect}"
                           assert any(h[0] == 3 and h[4] == 0x110 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 3 and h[4] == 0x110 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó MouseButton(3) down/up: {parsed_pkts}"
                           assert any(h[0] == 5 and h[4] > 0 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 5 and h[4] > 0 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó KeyboardKey(5) down/up: {parsed_pkts}"
                           assert any(h[0] == 14 and p == b"SymbiontSwayClip" for h, p in parsed_pkts), f"Hiányzó ClipboardSync(14): {parsed_pkts}"

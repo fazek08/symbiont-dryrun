@@ -18,6 +18,8 @@ env:
   GUESTHOUSE_REPO: https://github.com/ruxnlabs/guesthouse.git
   GUESTHOUSE_BRANCH: main
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   build:
@@ -33,7 +35,7 @@ jobs:
           workspaces: viewer
           prefix-key: viewer-v1
 
-      - name: Install viewer, Wayland (Weston/Sway) & static audit dependencies
+      - name: Install viewer build, mold linker & static audit dependencies
         timeout-minutes: 6
         run: |
           set -euo pipefail
@@ -41,7 +43,7 @@ jobs:
           for attempt in 1 2 3; do
             sudo apt-get "${APT_OPTS[@]}" update -qq || true
             if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
-              shellcheck pkg-config build-essential libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev weston sway wl-clipboard wtype; then
+              shellcheck pkg-config build-essential mold libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 100
@@ -49,11 +51,19 @@ jobs:
             sleep 5
           done
           rustup component add clippy
+          command -v mold >/dev/null 2>&1 && echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV" || true
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: linux-nuget-v1-${{ hashFiles('guest/*.csproj') }}
+          restore-keys: linux-nuget-v1-
 
       - name: Static syntax, ShellCheck, Clippy, PowerShell AST, MSR/SMT, XML & Contract audit
         run: |
@@ -298,11 +308,440 @@ jobs:
           print("OK Minden Symbiont statikus, MSR/SMT, ZFS/VirtIO-FS és ABI ellenőrzés zöld!")
           PY
 
-      - name: Build Rust Wayland Viewer (release) & live Headless Weston GHFR v2 wire test
+      - name: Build Rust Wayland Viewer (release) & AF_VSOCK 5001 InputPacket wire test
         run: |
           set -euo pipefail
           cargo build --release --manifest-path viewer/Cargo.toml
+          python3 - <<'PY'
+          import os, pathlib, socket, struct, subprocess
+          # 9c. Élő Rust viewer -> AF_VSOCK 5001 kimenő InputPacket drót-teszt (DisplayResize + DisplayClose + DragDropPath)
+          subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
+          if pathlib.Path("/sys/module/vsock_loopback").exists():
+              import threading as _th9
+              _v5001_rx = bytearray()
+              _v5001_srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+              _v5001_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              _v5001_srv.bind((socket.VMADDR_CID_ANY, 15001)); _v5001_srv.listen(2); _v5001_srv.settimeout(10.0)
+              def _acc_5001():
+                  try:
+                      _c5, _ = _v5001_srv.accept(); _c5.settimeout(3.0)
+                      with _c5:
+                          while True:
+                              _ch = _c5.recv(4096)
+                              if not _ch: break
+                              _v5001_rx.extend(_ch)
+                  except OSError:
+                      pass
+              _t5001 = _th9.Thread(target=_acc_5001, daemon=True); _t5001.start()
+              try:
+                  _e5001 = os.environ.copy()
+                  _e5001.update({"SYMBIONT_VSOCK_CID": "1", "SYMBIONT_VSOCK_INPUT_PORT": "15001"})
+                  _r5001 = subprocess.run(["cargo", "test", "--manifest-path", "viewer/Cargo.toml", "symbiont_vsock_wire_tests::test_vsock_input_wire", "--", "--exact"], env=_e5001, capture_output=True, text=True, timeout=60)
+                  assert _r5001.returncode == 0 and "1 passed" in _r5001.stdout, f"test_vsock_input_wire hiba:\n{_r5001.stdout}\n{_r5001.stderr}"
+              finally:
+                  _t5001.join(timeout=5.0); _v5001_srv.close()
+              _exp_dnd = rb"Z:\a.psd"
+              assert len(_v5001_rx) == 64 * 3 + len(_exp_dnd), f"Hibás 5001 wire hossz: {len(_v5001_rx)}"
+              _p1 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 0)
+              _p2 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 64)
+              _p3 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 128)
+              assert _p1[0] == 12 and _p1[1] == 2 and _p1[8] == 1920.0 and _p1[9] == 1080.0, f"5001 DisplayResize hiba: {_p1}"
+              assert _p2[0] == 15 and _p2[1] == 2 and _p2[4] == 2, f"5001 DisplayClose hiba: {_p2}"
+              assert _p3[0] == 13 and _p3[1] == 1 and _p3[6] == len(_exp_dnd) and bytes(_v5001_rx[192:]) == _exp_dnd, f"5001 DragDropPath hiba: {_p3}"
+              print("OK Élő Rust viewer -> AF_VSOCK (15001) kimenő InputPacket (Resize + Close + DragDropPath) drót-teszt zöld!")
+          PY
 
+      - name: Publish SymbiontGuestCore.exe (.NET 8 win-x64 self-contained)
+        run: |
+          dotnet publish guest/SymbiontGuestCore.csproj \
+            -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o out/guest
+          file viewer/target/release/symbiont-wayland-viewer | grep -q "ELF 64-bit"
+          file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
+
+      - name: Collect & upload symbiont-binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbiont-binaries
+          path: |
+            out/guest/SymbiontGuestCore.exe
+            viewer/target/release/symbiont-wayland-viewer
+            input_packet_fixture.bin
+
+  guesthouse-upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Symbiont V6
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream Guesthouse (shallow)
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          REF_TARGET="${{ inputs.guesthouse_ref }}"
+          [[ -z "$REF_TARGET" ]] && REF_TARGET="$GUESTHOUSE_BRANCH"
+          rm -rf _guesthouse
+          git init -q _guesthouse && git -C _guesthouse remote add origin "$GUESTHOUSE_REPO"
+          git -C _guesthouse fetch --depth 1 origin "$REF_TARGET" && git -C _guesthouse checkout -q FETCH_HEAD
+          echo "Guesthouse HEAD (${REF_TARGET}): $(git -C _guesthouse rev-parse --short HEAD)"
+
+      - name: Cache Rust dependencies (guesthouse)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: _guesthouse
+          prefix-key: guesthouse-v1
+
+      - name: Install upstream Guesthouse build, mold linker & C++ VDD dependencies
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          for attempt in 1 2 3; do
+            sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+              pkg-config build-essential g++ mold libwayland-dev libdrm-dev libclang-dev; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 100
+            echo "Info: apt-get hálózati hiba (próba ${attempt}/3), újrapróbálás 5s múlva..."
+            sleep 5
+          done
+          command -v mold >/dev/null 2>&1 && echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV" || true
+
+      - name: Test & build upstream Guesthouse (ruxnlabs/guesthouse main)
+        run: |
+          set -euo pipefail
+          test -d _guesthouse/.git
+
+          python3 - <<'PY'
+          import json, subprocess, sys
+
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "_guesthouse/Cargo.toml"],
+              text=True
+          ))
+          pkgs = {p["name"]: p for p in meta["packages"]}
+          print("Guesthouse workspace csomagok:", sorted(pkgs.keys()))
+
+          # 5A. frame-socket crate unit + integrációs tesztek
+          for name in pkgs:
+              if "frame-socket" in name:
+                  print(f"=== Running cargo test -p {name} ===")
+                  subprocess.run(["cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml", "-p", name], check=True)
+
+          # 5B. daemon tesztek (stand-in + nvidia FakeRm) és bináris build
+          daemon_pkg = next((n for n in pkgs if "daemon" in n), None)
+          if not daemon_pkg:
+              print("::error::Nem található daemon csomag a Guesthouse workspace-ben!")
+              sys.exit(1)
+
+          feats = pkgs[daemon_pkg].get("features", {})
+          print(f"Daemon csomag: {daemon_pkg}, features: {sorted(feats.keys())}")
+
+          assert "nvidia" in feats, f"Hiányzó nvidia feature a {daemon_pkg} csomagból!"
+          if "nvidia" in feats:
+              print(f"=== Running cargo test -p {daemon_pkg} --features nvidia (FakeRm) ===")
+              subprocess.run([
+                  "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
+                  "-p", daemon_pkg, "--features", "nvidia"
+              ], check=True)
+              print(f"=== Building {daemon_pkg} --release --features nvidia (guesthouse-import.sh kapu) ===")
+              subprocess.run([
+                  "cargo", "build", "--release", "--manifest-path", "_guesthouse/Cargo.toml",
+                  "-p", daemon_pkg, "--features", "nvidia"
+              ], check=True)
+
+          assert "stand-in" in feats, f"Hiányzó stand-in feature a {daemon_pkg} csomagból!"
+          if "stand-in" in feats:
+              si_feats = ",".join([f for f in feats.get("default", []) if "nvidia" not in f] + ["stand-in"])
+              print(f"=== Running cargo test -p {daemon_pkg} --no-default-features --features {si_feats} ===")
+              subprocess.run([
+                  "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
+                  "-p", daemon_pkg, "--no-default-features", "--features", si_feats
+              ], check=True)
+              print(f"=== Building {daemon_pkg} (--no-default-features --features {si_feats}) élő handover teszthez ===")
+              subprocess.run([
+                  "cargo", "build", "--manifest-path", "_guesthouse/Cargo.toml",
+                  "-p", daemon_pkg, "--no-default-features", "--features", si_feats
+              ], check=True)
+          PY
+          cargo build --manifest-path _guesthouse/Cargo.toml -p guesthouse-daemon --example fake_frames --features nvidia
+
+      - name: Compile & run upstream Guesthouse Windows Display C++ unit tests on Linux
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          gh = pathlib.Path("_guesthouse")
+          test_files = sorted(gh.rglob("*_test.cpp"))
+          if not test_files:
+              print("::error::Nincs *_test.cpp fájl az upstream Guesthouse repóban!")
+              sys.exit(1)
+
+          for tf in test_files:
+              drv_root = tf.parent.parent
+              inc_dirs = sorted({tf.parent, drv_root} | {p.parent for p in drv_root.rglob("*.h")})
+              tf_txt = tf.read_text(encoding="utf-8", errors="ignore")
+              extra = []
+              for inc in re.findall(r'#include\s+"([^"]+\.h)"', tf_txt):
+                  cand = (tf.parent / inc).resolve().with_suffix(".cpp")
+                  if cand.is_file() and str(cand) not in extra:
+                      extra.append(str(cand))
+              cmd = ["g++", "-std=c++20", "-O2", "-Wall", str(tf), *extra]
+              for d in inc_dirs:
+                  cmd.extend(["-I", str(d)])
+              out_bin = pathlib.Path("/tmp") / tf.stem
+              cmd.extend(["-o", str(out_bin)])
+              print(f"=== Compiling C++ test: {tf.relative_to(gh)} (extra={len(extra)}) ===")
+              res = subprocess.run(cmd, capture_output=True, text=True)
+              if res.returncode != 0:
+                  print(res.stderr)
+                  print(f"::error::C++ teszt fordítása sikertelen ({tf.name})")
+                  sys.exit(1)
+              print(f"=== Running {out_bin.name} ===")
+              subprocess.run([str(out_bin)], check=True)
+              print(f"OK {tf.name} PASS")
+          PY
+
+      - name: Cross-repo contract audit & LIVE memfd handover + frames.sock SEQPACKET test
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, re, signal, socket, subprocess, sys, tempfile, time
+
+          gh = pathlib.Path("_guesthouse")
+          errors, warnings = [], []
+
+          def read(p):
+              return pathlib.Path(p).read_text(encoding="utf-8", errors="ignore") if pathlib.Path(p).is_file() else ""
+
+          def scan(exts):
+              return {
+                  str(p.relative_to(gh)): p.read_text(encoding="utf-8", errors="ignore")
+                  for p in gh.rglob("*")
+                  if p.is_file() and p.suffix in exts and ".git" not in p.parts and "target" not in p.parts
+              }
+
+          gh_rs = scan({".rs"})
+          gh_cpp = scan({".c", ".cc", ".cpp", ".h", ".hpp"})
+          gh_all_rs = "\n".join(gh_rs.values())
+          gh_all_cpp = "\n".join(gh_cpp.values())
+
+          viewer_rs = read("viewer/src/main.rs")
+          guest_cs = read("guest/SymbiontGuestCore.cs")
+          guest_ps1 = read("guest/guest-setup.ps1")
+          qemu_py = read("scripts/qemu-launch.py")
+
+          # --- 6A. Statikus kereszt-repo szerződés ellenőrzés ---
+          fs_txt = "\n".join(v for k, v in gh_rs.items() if "frame-socket" in k)
+          if not fs_txt:
+              errors.append("frame-socket crate nem található a Guesthouse main branchen!")
+          else:
+              m_ver = re.search(r'(?:pub\s+)?const\s+VERSION\s*:\s*\w+\s*=\s*(\d+)', fs_txt)
+              if not m_ver:
+                  errors.append("Guesthouse frame-socket VERSION konstans nem található!")
+              elif m_ver.group(1) != "2":
+                  errors.append(f"Guesthouse frame-socket VERSION={m_ver.group(1)} (Symbiont viewer GHFR v2-re készült!)")
+              if '"frames.sock"' not in fs_txt:
+                  errors.append("Guesthouse frame-socket SOCKET_NAME már nem 'frames.sock'!")
+              if "GHFR" in fs_txt and "GHFR" not in viewer_rs:
+                  errors.append("viewer/src/main.rs nem tartalmazza a GHFR magic-et!")
+              for sym in ("Hello", "Ring", "Frame", "Release", "Light", "CursorWanted", "CursorShape", "CursorMove"):
+                  if sym not in fs_txt:
+                      errors.append(f"Guesthouse frame-socket üzenettípus megváltozott: {sym}")
+
+              gh_kinds = dict(re.findall(r'const\s+(?:KIND_)?(HELLO|RING|FRAME|RELEASE|LIGHT|CURSOR_WANTED|CURSOR_SHAPE|CURSOR_MOVE)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
+              vw_kinds = dict(re.findall(r'const\s+GH_MSG_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', viewer_rs))
+              shared_kinds = set(gh_kinds) & set(vw_kinds)
+              if len(shared_kinds) < 7:
+                  errors.append(f"GHFR wire kind definíciók hiányosak (gh={len(gh_kinds)}, vw={len(vw_kinds)}, közös={len(shared_kinds)})")
+              for name in shared_kinds:
+                  if vw_kinds[name] != gh_kinds[name]:
+                      errors.append(f"GHFR wire kind eltérés ({name}): Guesthouse={gh_kinds[name]} vs viewer={vw_kinds[name]}")
+              print(f"OK [6A.1] frame-socket GHFR v2 wire kind egyezik ({len(shared_kinds)} típus ellenőrizve)")
+
+          if "0x34325258" not in viewer_rs and "XR24" not in viewer_rs:
+              errors.append("viewer/src/main.rs nem tartalmazza a FOURCC_XR24 formátumot!")
+
+          handover_txt = "\n".join(v for k, v in gh_rs.items() if "handover" in k)
+          if handover_txt:
+              if '"iomem"' not in handover_txt or '"ram"' not in handover_txt:
+                  errors.append("Guesthouse handover.rs memfd szavak megváltoztak (elvárt: iomem, ram)")
+              if "12" not in handover_txt or "13" not in handover_txt:
+                  errors.append("Guesthouse handover.rs FD számok megváltoztak (elvárt: 12, 13)")
+              print("OK [6A.2] memfd handover FD 12/13 (gpupv-iomem / gpupv-ram) egyezik")
+          else:
+              errors.append("handover.rs nem található az upstream Guesthouse repóban!")
+
+          nv_txt = "\n".join(v for k, v in gh_rs.items() if "nvidia" in k.lower())
+          if nv_txt:
+              for br in ("615", "620", "617"):
+                  if not re.search(rf'\b{br}\b', nv_txt):
+                      errors.append(f"Guesthouse backend-nvidia már nem hivatkozik a {br} branch-re (frissítsd a Symbiont driver gate-eket!)")
+              if not re.search(r'(?i)turing|tu104|0x160', nv_txt):
+                  errors.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
+              print("OK [6A.3] backend-nvidia branch gate ellenőrzve")
+
+          vm_args_txt = "\n".join(v for k, v in gh_rs.items() if "vm_args" in k)
+          if vm_args_txt:
+              for dev in ("vmbus-bridge", "gpupv-global", "gpupv-vgpu", "gpupv-render", "id=gpio", "chardev=gpg", "chardev=gpv"):
+                  if dev not in vm_args_txt:
+                      errors.append(f"Upstream Guesthouse vm_args már nem tartalmazza: {dev} (ellenőrizd a qemu-launch.py / guesthouse-import.sh flageket!)")
+              print("OK [6A.3b] Upstream vm_args QEMU GPU-PV/VMBus eszköz- és ID-szerződés egyezik")
+          for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
+              if tok in qemu_py and tok not in gh_all_rs:
+                  errors.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
+
+          if gh_all_cpp:
+              if "DA9F8C2B" not in gh_all_cpp.upper() or "0XDA9F8C2B" not in guest_cs.upper():
+                  errors.append("GUID_DEVINTERFACE_ZAKO_VDD_CONTROL hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
+              if "XORCURSORSUPPORTLEVEL" not in gh_all_cpp or 'XORCURSORSUPPORTLEVEL" -Value 0' not in guest_ps1:
+                  errors.append("XORCURSORSUPPORTLEVEL=0 szerződés hiányzik vagy eltér (upstream C++ <-> guest-setup.ps1)")
+              if "SETMODES" not in gh_all_cpp or "SETMODES" not in guest_cs:
+                  errors.append("SETMODES VDD vezérlőparancs hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
+              print("OK [6A.4] Windows GuesthouseDisplay VDD/Kurzor szerződés egyezik")
+          else:
+              errors.append("C/C++ Windows display driver forrásfájlok nem találhatók az upstream Guesthouse repóban!")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+
+          # --- 6B. ÉLŐ memfd FD 12/13 handover + guesthouse-daemon indítás + frames.sock SEQPACKET teszt ---
+          daemon_bin = gh / "target/debug/guesthouse-daemon"
+          if not daemon_bin.is_file():
+              print("::error::A stand-in guesthouse-daemon bináris nem épült meg!")
+              sys.exit(1)
+
+          with tempfile.TemporaryDirectory(prefix="symbiont-gh-interop-") as tmp:
+              tmp_path = pathlib.Path(tmp)
+              run_dir = tmp_path / "run_root"
+              gh_run = run_dir / "run"
+              store_dir = tmp_path / "store"
+              (store_dir / "setup").mkdir(parents=True)
+              gh_run.mkdir(parents=True)
+              setup_rs = gh_rs.get("crates/daemon/src/setup.rs", "")
+              inf_m = re.search(r'INF_NAME\s*:\s*&str\s*=\s*"([^"]+)"', gh_all_rs)
+              inf_name = inf_m.group(1) if inf_m else "nv_dispig.inf"
+              drv_dir = store_dir / "driver"
+              drv_dir.mkdir(parents=True, exist_ok=True)
+              (drv_dir / inf_name).write_text("[Version]\nDriverVer = 01/01/2026, 32.0.16.1700\n", encoding="utf-8")
+              setup_obj = {"version": 1, "driver_folder": str(drv_dir)}
+              for key in re.findall(r'number\("([^"]+)"\)', setup_rs):
+                  setup_obj[key] = {"vendor": 0x10DE, "device": 0x1E87, "revision": 0xA1}.get(key, 1)
+              for key in re.findall(r'setup\["([^"]+)"\]\.as_str', setup_rs):
+                  setup_obj.setdefault(key, "0000:01:00.0" if "pci" in key or "addr" in key else str(drv_dir))
+              (store_dir / "setup/setup.json").write_text(json.dumps(setup_obj), encoding="utf-8")
+              print("Info [6B] Mock setup.json:", setup_obj)
+
+              import importlib.util as _ilu6
+              _qspec6 = _ilu6.spec_from_file_location("qemu_launch_6b", "scripts/qemu-launch.py")
+              _ql6 = _ilu6.module_from_spec(_qspec6)
+              _qspec6.loader.exec_module(_ql6)
+              proc = _ql6.start_guesthouse_daemon(
+                  daemon_bin=daemon_bin,
+                  run_dir=run_dir,
+                  gh_run_dir=gh_run,
+                  store_dir=store_dir,
+                  ram_bytes=256 * 1024**2,
+                  ram_label="256M",
+                  drop_privs=False,
+                  pin_cpus=False,
+                  timeout=10.0,
+                  capture_output=True,
+              )
+              try:
+                  frames_sock = gh_run / "frames.sock"
+                  assert (gh_run / "vgpu.sock").exists() and (gh_run / "global.sock").exists()
+                  print("OK [6B.1] ÉLŐ memfd FD 12/13 handover (qemu-launch.py start_guesthouse_daemon) — vgpu.sock & global.sock aktív!")
+                  for _ in range(40):
+                      if frames_sock.exists():
+                          break
+                      time.sleep(0.05)
+
+                  if frames_sock.exists():
+                      mode = oct(frames_sock.stat().st_mode & 0o777)
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                      s.settimeout(1.0)
+                      s.connect(str(frames_sock))
+                      time.sleep(0.1)
+                      s.close()
+                      assert proc.poll() is None, "guesthouse-daemon leállt a frames.sock SEQPACKET csatlakozás után!"
+                      print(f"OK [6B.2] frames.sock aktív (mode={mode}) és SOCK_SEQPACKET csatlakozás sikeres!")
+                  else:
+                      print("Info [6B.2] stand-in módban a frames.sock aktív vendégkijelzőkor nyílik meg.")
+              finally:
+                  proc.send_signal(signal.SIGTERM)
+                  try:
+                      proc.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait()
+                  for fd in (12, 13):
+                      try:
+                          os.close(fd)
+                      except OSError:
+                          pass
+
+          for w in warnings:
+              print(f"::warning::{w}")
+          print("OK Guesthouse Main teljes interop audit sikeres!")
+          PY
+
+      - name: Upload upstream fake_frames binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: guesthouse-fake-frames
+          path: _guesthouse/target/debug/examples/fake_frames
+
+  wayland-e2e:
+    needs: [build, guesthouse-upstream]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Symbiont V6
+        uses: actions/checkout@v4
+
+      - name: Download Symbiont Wayland Viewer binary
+        uses: actions/download-artifact@v4
+        with:
+          name: symbiont-binaries
+          pattern: "**/symbiont-wayland-viewer"
+          path: .
+
+      - name: Download upstream fake_frames binary
+        uses: actions/download-artifact@v4
+        with:
+          name: guesthouse-fake-frames
+          path: _guesthouse/target/debug/examples
+
+      - name: Ensure downloaded binaries executable
+        run: |
+          set -euo pipefail
+          chmod +x viewer/target/release/symbiont-wayland-viewer _guesthouse/target/debug/examples/fake_frames
+
+      - name: Install Headless Wayland (Weston, Sway, wl-clipboard, wtype) dependencies
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          for attempt in 1 2 3; do
+            sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+              weston sway wl-clipboard wtype; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 100
+            echo "Info: apt-get hálózati hiba (próba ${attempt}/3), újrapróbálás 5s múlva..."
+            sleep 5
+          done
+
+      - name: Live Headless Weston GHFR v2 & Headless Sway Wayland E2E (mouse, scroll, kbd, 2-way clipboard, resize, close)
+        run: |
+          set -euo pipefail
           python3 - <<'PY'
           import os, pathlib, signal, socket, struct, subprocess, sys, tempfile, time
 
@@ -468,41 +907,6 @@ jobs:
                       except subprocess.TimeoutExpired: v_srgb.kill(); _sout, _ = v_srgb.communicate()
                       assert "panicked" not in _sout.lower(), f"--desktop --srgb panic:\n{_sout}"
                       srv_srgb.close()
-                  # 9c. Élő Rust viewer -> AF_VSOCK 5001 kimenő InputPacket drót-teszt (DisplayResize + DisplayClose + DragDropPath)
-                  subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
-                  if pathlib.Path("/sys/module/vsock_loopback").exists():
-                      import threading as _th9
-                      _v5001_rx = bytearray()
-                      _v5001_srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-                      _v5001_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                      _v5001_srv.bind((socket.VMADDR_CID_ANY, 15001)); _v5001_srv.listen(2); _v5001_srv.settimeout(10.0)
-                      def _acc_5001():
-                          try:
-                              _c5, _ = _v5001_srv.accept(); _c5.settimeout(3.0)
-                              with _c5:
-                                  while True:
-                                      _ch = _c5.recv(4096)
-                                      if not _ch: break
-                                      _v5001_rx.extend(_ch)
-                          except OSError:
-                              pass
-                      _t5001 = _th9.Thread(target=_acc_5001, daemon=True); _t5001.start()
-                      try:
-                          _e5001 = os.environ.copy()
-                          _e5001.update({"SYMBIONT_VSOCK_CID": "1", "SYMBIONT_VSOCK_INPUT_PORT": "15001"})
-                          _r5001 = subprocess.run(["cargo", "test", "--manifest-path", "viewer/Cargo.toml", "symbiont_vsock_wire_tests::test_vsock_input_wire", "--", "--exact"], env=_e5001, capture_output=True, text=True, timeout=60)
-                          assert _r5001.returncode == 0 and "1 passed" in _r5001.stdout, f"test_vsock_input_wire hiba:\n{_r5001.stdout}\n{_r5001.stderr}"
-                      finally:
-                          _t5001.join(timeout=5.0); _v5001_srv.close()
-                      _exp_dnd = rb"Z:\a.psd"
-                      assert len(_v5001_rx) == 64 * 3 + len(_exp_dnd), f"Hibás 5001 wire hossz: {len(_v5001_rx)}"
-                      _p1 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 0)
-                      _p2 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 64)
-                      _p3 = struct.unpack_from("<BBBBHHii5dQ", _v5001_rx, 128)
-                      assert _p1[0] == 12 and _p1[1] == 2 and _p1[8] == 1920.0 and _p1[9] == 1080.0, f"5001 DisplayResize hiba: {_p1}"
-                      assert _p2[0] == 15 and _p2[1] == 2 and _p2[4] == 2, f"5001 DisplayClose hiba: {_p2}"
-                      assert _p3[0] == 13 and _p3[1] == 1 and _p3[6] == len(_exp_dnd) and bytes(_v5001_rx[192:]) == _exp_dnd, f"5001 DragDropPath hiba: {_p3}"
-                      print("OK Élő Rust viewer -> AF_VSOCK (15001) kimenő InputPacket (Resize + Close + DragDropPath) drót-teszt zöld!")
               finally:
                   weston.send_signal(signal.SIGTERM); weston.wait(timeout=3)
           # 9d. Élő Headless Sway Wayland E2E teszt a release symbiont-wayland-viewer binárison
@@ -752,6 +1156,13 @@ jobs:
                               _vp_wm(5, 2, struct.pack("<III", _vp_ts[0], int(btn), int(state)))
                               + _vp_wm(5, 4)
                           )
+                      def _vp_scroll(axis_id, val_px):
+                          _vp_ts[0] += 10
+                          vp_wl_sock.sendall(
+                              _vp_wm(5, 5, struct.pack("<I", 0))
+                              + _vp_wm(5, 3, struct.pack("<IIi", _vp_ts[0], int(axis_id), int(val_px * 256)))
+                              + _vp_wm(5, 4)
+                          )
 
                       if has_vloop:
                           # Lazy AF_VSOCK 15001 kapcsolat felébresztése (az első csomag elindítja a háttér connectet)
@@ -788,13 +1199,40 @@ jobs:
                                   break
                               time.sleep(0.05)
 
-                          # 3. Valódi Wayland clipboard (wl-copy + visszafókusz -> wl_data_device.selection -> ClipboardSync)
+                          # 2b. Valódi Wayland görgetés (zwlr_virtual_pointer_v1 axis -> MouseScroll type=4)
+                          _vp_scroll(0, 15)
+                          for _ in range(40):
+                              if any(h[0] == 4 and (abs(h[8]) > 0.0 or abs(h[9]) > 0.0) for h, _ in parsed_pkts):
+                                  break
+                              time.sleep(0.05)
+
+                          # 3. Valódi Wayland clipboard (Host->Guest: wl-copy -> ClipboardSync, Guest->Host: CLIPBOARD_SET -> wl-paste)
                           wl_clip = subprocess.Popen(["wl-copy", "--foreground", "--type", "text/plain", "SymbiontSwayClip"], env=senv)
                           time.sleep(0.2)
                           _swaymsg('[app_id="adobe-photoshop"] focus')
                           for _ in range(60):
                               if any(h[0] == 14 and p == b"SymbiontSwayClip" for h, p in parsed_pkts): break
                               time.sleep(0.05)
+                          wl_clip.terminate()
+                          try: wl_clip.wait(timeout=2)
+                          except subprocess.TimeoutExpired: wl_clip.kill(); wl_clip.wait()
+                          wl_clip = None
+                          # Friss wlroots input serial a viewernek a set_selection()-höz
+                          _vp_btn(0x110, 1); time.sleep(0.03); _vp_btn(0x110, 0); time.sleep(0.05)
+                          import base64 as _b64sw
+                          _g2h_b64 = _b64sw.b64encode(b"SymbiontGuestToHostClip").decode("ascii")
+                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _sc_cl:
+                              _sc_cl.settimeout(2.0); _sc_cl.connect(str(svsock))
+                              _sc_cl.sendall(f"CLIPBOARD_SET {_g2h_b64}\n".encode("ascii"))
+                          time.sleep(0.15)
+                          _wp_out = ""
+                          for _ in range(20):
+                              _wpr = subprocess.run(["wl-paste", "--no-newline", "--type", "text/plain"], env=senv, capture_output=True, text=True, timeout=3)
+                              if _wpr.returncode == 0 and _wpr.stdout == "SymbiontGuestToHostClip":
+                                  _wp_out = _wpr.stdout
+                                  break
+                              time.sleep(0.05)
+                          assert _wp_out == "SymbiontGuestToHostClip", f"Guest->Host CLIPBOARD_SET -> wl-paste hiba: {_wp_out!r}"
 
                           # 4. Valódi Wayland átméretezés (803x601 -> 200ms debounce + 4B align -> 800x600)
                           _swaymsg('[app_id="adobe-photoshop"] resize set width 803 px height 601 px')
@@ -812,6 +1250,7 @@ jobs:
                           assert 1 in ets, f"Hiányzó MouseMoveAbs(1) Sway-ből: {ets}, rect={rect}"
                           assert any(h[0] == 3 and h[4] == 0x110 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 3 and h[4] == 0x110 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó MouseButton(3) down/up: {parsed_pkts}"
                           assert any(h[0] == 5 and h[4] > 0 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 5 and h[4] > 0 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó KeyboardKey(5) down/up: {parsed_pkts}"
+                          assert any(h[0] == 4 and (abs(h[8]) > 0.0 or abs(h[9]) > 0.0) for h, _ in parsed_pkts), f"Hiányzó MouseScroll(4) Sway-ből: {parsed_pkts}"
                           assert any(h[0] == 14 and p == b"SymbiontSwayClip" for h, p in parsed_pkts), f"Hiányzó ClipboardSync(14): {parsed_pkts}"
                           assert any(h[0] == 12 and h[8] == 800.0 and h[9] == 600.0 for h, _ in parsed_pkts), f"Hiányzó 4B-aligned DisplayResize(12, 800x600): {[(h[0], h[8], h[9]) for h, _ in parsed_pkts if h[0] == 12]}"
                           assert any(h[0] == 15 and h[4] == 1 for h, _ in parsed_pkts), f"Hiányzó DisplayClose(15, code=1): {parsed_pkts}"
@@ -849,22 +1288,126 @@ jobs:
                   except subprocess.TimeoutExpired: sway.kill(); sway.wait()
           PY
 
-      - name: Publish SymbiontGuestCore.exe (.NET 8 win-x64 self-contained)
+      - name: Live upstream Guesthouse fake_frames <-> Symbiont Wayland Viewer wire test
         run: |
-          dotnet publish guest/SymbiontGuestCore.csproj \
-            -c Release -r win-x64 --self-contained true \
-            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o out/guest
-          file viewer/target/release/symbiont-wayland-viewer | grep -q "ELF 64-bit"
-          file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
+          set -euo pipefail
+          test -x _guesthouse/target/debug/examples/fake_frames
+          python3 - <<'PY'
+          import os, pathlib, signal, socket, subprocess, sys, tempfile, time
 
-      - name: Collect & upload symbiont-binaries artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: symbiont-binaries
-          path: |
-            out/guest/SymbiontGuestCore.exe
-            viewer/target/release/symbiont-wayland-viewer
-            input_packet_fixture.bin
+          ff_bin = pathlib.Path("_guesthouse/target/debug/examples/fake_frames").resolve()
+          viewer_bin = pathlib.Path("viewer/target/release/symbiont-wayland-viewer").resolve()
+          assert ff_bin.is_file(), f"Hiányzó fake_frames bináris: {ff_bin}"
+          assert viewer_bin.is_file(), f"Hiányzó viewer bináris: {viewer_bin}"
+
+          with tempfile.TemporaryDirectory(prefix="symbiont-upstream-wire-") as tmp:
+              tdir = pathlib.Path(tmp)
+              xdg_dir, run_dir = tdir / "xdg", tdir / "symbiont"
+              gh_run = run_dir / "run"
+              xdg_dir.mkdir(parents=True); gh_run.mkdir(parents=True)
+              os.chmod(xdg_dir, 0o700)
+
+              wenv = os.environ.copy()
+              wenv["XDG_RUNTIME_DIR"] = str(xdg_dir)
+              weston = subprocess.Popen(["weston", "--backend=headless-backend.so", "--socket=wayland-gh0", "--idle-time=0"], env=wenv)
+              try:
+                  for _ in range(60):
+                      if (xdg_dir / "wayland-gh0").exists(): break
+                      time.sleep(0.05)
+
+                  gh_real = tdir / "gh_real"; gh_real.mkdir()
+                  ff = subprocess.Popen([str(ff_bin), str(gh_real), "30"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  try:
+                      frames_sock = gh_real / "frames.sock"
+                      for _ in range(100):
+                          if ff.poll() is not None:
+                              raise RuntimeError(f"fake_frames leállt indításkor: {ff.stdout.read() if ff.stdout else ''}")
+                          if frames_sock.exists(): break
+                          time.sleep(0.05)
+                      assert frames_sock.exists(), "upstream fake_frames nem hozta létre a frames.sock-ot!"
+                      import array, select, struct, threading
+                      px_stop, f2v, v2f = threading.Event(), {}, {}
+                      px_srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                      px_srv.bind(str(gh_run / "frames.sock")); px_srv.listen(2); px_srv.settimeout(0.2)
+                      def _proxy():
+                          cli = up = None
+                          try:
+                              while not px_stop.is_set():
+                                  try: cli, _ = px_srv.accept(); break
+                                  except socket.timeout: continue
+                              if not cli: return
+                              up = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                              up.connect(str(frames_sock))
+                              while not px_stop.is_set():
+                                  r, _, _ = select.select([cli, up], [], [], 0.1)
+                                  for sk in r:
+                                      data, anc, _, _ = sk.recvmsg(262144, socket.CMSG_SPACE(256))
+                                      fds = []
+                                      for lv, tp, cd in anc:
+                                          if lv == socket.SOL_SOCKET and tp == socket.SCM_RIGHTS:
+                                              ar = array.array("i"); ar.frombytes(cd[:len(cd) - len(cd) % ar.itemsize]); fds.extend(ar)
+                                      try:
+                                          if not data: return
+                                          if len(data) >= 8 and data[:4] == b"GHFR":
+                                              k = struct.unpack_from("<H", data, 6)[0]
+                                              d = v2f if sk is cli else f2v; d[k] = d.get(k, 0) + 1
+                                          (up if sk is cli else cli).sendmsg([data], anc)
+                                      finally:
+                                          for fd in fds:
+                                              try: os.close(fd)
+                                              except OSError: pass
+                          except OSError:
+                              pass
+                          finally:
+                              for sk in (cli, up):
+                                  if sk:
+                                      try: sk.close()
+                                      except OSError: pass
+                      px_thr = threading.Thread(target=_proxy, daemon=True); px_thr.start()
+
+                      venv = wenv.copy()
+                      venv["WAYLAND_DISPLAY"] = "wayland-gh0"
+                      venv["SYMBIONT_RUN_DIR"] = str(run_dir); venv["RUST_LOG"] = "debug"
+                      viewer = subprocess.Popen([str(viewer_bin)], env=venv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                      try:
+                          vsock = run_dir / "viewer.sock"
+                          for _ in range(60):
+                              if viewer.poll() is not None:
+                                  raise RuntimeError(f"viewer leállt upstream fake_frames-en: {viewer.stdout.read() if viewer.stdout else ''}")
+                              if vsock.exists(): break
+                              time.sleep(0.05)
+                          assert vsock.exists(), "viewer.sock nem jött létre!"
+                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                              vs.settimeout(2.0)
+                              vs.connect(str(vsock))
+                              vs.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
+                          time.sleep(1.0)
+                          assert v2f.get(1, 0) >= 1 and f2v.get(2, 0) >= 1 and f2v.get(3, 0) >= 3 and v2f.get(4, 0) >= 3, f"Hiányos GHFR v2 wire forgalom: f2v={f2v}, v2f={v2f}"
+                          print(f"Info [fake_frames wire] f2v={f2v}, v2f={v2f}")
+                          assert ff.poll() is None, "upstream fake_frames leállt élő frame-küldés közben!"
+                          assert viewer.poll() is None, "symbiont-wayland-viewer leállt upstream fake_frames élő forgalom közben!"
+                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                              vs.settimeout(2.0); vs.connect(str(vsock)); vs.sendall(b"CLOSE_HEAD 1\n")
+                          time.sleep(0.2)
+                          assert viewer.poll() in (None, 0), f"viewer hibával állt le CLOSE_HEAD 1 után (rc={viewer.poll()})!"
+                          print("OK Élő upstream Guesthouse fake_frames (30 FPS GHFR v2 Ring+Frame) <-> symbiont-wayland-viewer zöld!")
+                      finally:
+                          viewer.send_signal(signal.SIGTERM)
+                          try:
+                              vout, _ = viewer.communicate(timeout=3)
+                          except subprocess.TimeoutExpired:
+                              viewer.kill(); vout, _ = viewer.communicate()
+                          assert "panicked" not in vout.lower(), f"viewer panic upstream forgalmon:\n{vout}"
+                  finally:
+                      px_stop.set(); px_srv.close(); px_thr.join(timeout=2)
+                      ff.send_signal(signal.SIGTERM)
+                      try: ff.wait(timeout=3)
+                      except subprocess.TimeoutExpired: ff.kill(); ff.wait()
+              finally:
+                  weston.send_signal(signal.SIGTERM)
+                  try: weston.wait(timeout=3)
+                  except subprocess.TimeoutExpired: weston.kill(); weston.wait()
+          PY
 
   storage-and-daemon:
     runs-on: ubuntu-latest
@@ -872,6 +1415,12 @@ jobs:
     steps:
       - name: Checkout Symbiont V6
         uses: actions/checkout@v4
+
+      - name: Cache compiled zpaqfranz binary
+        uses: actions/cache@v4
+        with:
+          path: /tmp/zpaqfranz-cache
+          key: zpaqfranz-v1-${{ runner.os }}
 
       - name: Install ZRAM, ZFS, ZPAQ, media & daemon test dependencies
         timeout-minutes: 6
@@ -926,8 +1475,14 @@ jobs:
 
           # 3B. Valódi loopback ZFS + symbiont-zfs-sync.sh + symbiont-tiering-gc.sh + restore
           sudo modprobe zfs
-          git clone --depth 1 https://github.com/fcorbelli/zpaqfranz.git /tmp/zpaqfranz_src
-          make -C /tmp/zpaqfranz_src ENABLE_SFTP=no && cp /tmp/zpaqfranz_src/zpaqfranz /tmp/zpaqfranz
+          if [[ -x /tmp/zpaqfranz-cache/zpaqfranz ]]; then
+            echo "OK zpaqfranz cache hit (/tmp/zpaqfranz-cache/zpaqfranz)"
+            cp /tmp/zpaqfranz-cache/zpaqfranz /tmp/zpaqfranz
+          else
+            git clone --depth 1 https://github.com/fcorbelli/zpaqfranz.git /tmp/zpaqfranz_src
+            make -C /tmp/zpaqfranz_src ENABLE_SFTP=no && cp /tmp/zpaqfranz_src/zpaqfranz /tmp/zpaqfranz
+            mkdir -p /tmp/zpaqfranz-cache && cp /tmp/zpaqfranz /tmp/zpaqfranz-cache/zpaqfranz
+          fi
           sudo install -m 0755 /tmp/zpaqfranz /usr/local/bin/zpaqfranz
 
           sudo install -m 0755 scripts/symbiont-zfs-sync.sh /usr/local/bin/symbiont-zfs-sync.sh
@@ -1302,6 +1857,39 @@ jobs:
                   assert not any("logo_alpha.mov" in ln for ln in ff_lines), f"Alpha master nem mehet ffmpeg-re: {ff_args}"
                   assert not any("corrupt_probe.mov" in ln for ln in ff_lines), f"Korrupt klip nem érheti el az ffmpeg-et: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
+                  # Valódi ffmpeg (libx265 10-bit) flag- és konténer-validáció a watcher által összeállított paramétereken
+                  import shlex as _shx4
+                  for _case_src, _case_fix, _exp_pix10, _check_bt709 in (
+                      ("edit_422.mov", fix_dir / "edit_422.mov", "yuv420p10le", True),
+                      ("grade_444.mov", fix_dir / "grade_444.mov", "yuv444p10le", False),
+                  ):
+                      _logged_ln = next(ln for ln in ff_lines if _case_src in ln)
+                      _toks = _shx4.split(_logged_ln)
+                      _real_args, _idx = [], 0
+                      while _idx < len(_toks):
+                          _tk = _toks[_idx]
+                          if _tk == "-i" and _idx + 1 < len(_toks):
+                              _real_args.extend(["-i", str(_case_fix)]); _idx += 2
+                          elif _tk == "-c:v" and _idx + 1 < len(_toks) and _toks[_idx + 1] == "hevc_nvenc":
+                              _real_args.extend(["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-crf", "28"]); _idx += 2
+                          elif _tk in ("-preset", "-tune", "-profile:v", "-cq", "-spatial-aq", "-temporal-aq", "-b_ref_mode") and _idx + 1 < len(_toks):
+                              _idx += 2
+                          elif _tk == "-pix_fmt" and _idx + 1 < len(_toks):
+                              _real_args.extend(["-pix_fmt", "yuv420p10le" if _toks[_idx + 1] == "p010le" else _toks[_idx + 1]]); _idx += 2
+                          else:
+                              _real_args.append(_tk); _idx += 1
+                      _real_mp4 = tdir / f"real_{_case_src}.mp4"
+                      _real_args[-1] = str(_real_mp4)
+                      _rf = subprocess.run([real_ffmpeg, *_real_args], capture_output=True, text=True)
+                      assert _rf.returncode == 0, f"Valódi ffmpeg elutasította a watcher flagjeit ({_case_src}): {_rf.stderr}\ncmd={_real_args}"
+                      _rp = subprocess.check_output(
+                          [real_ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_primaries,color_transfer,color_space", "-of", "default=noprint_wrappers=1", str(_real_mp4)],
+                          text=True,
+                      )
+                      assert "codec_name=hevc" in _rp and "codec_tag_string=hvc1" in _rp and f"pix_fmt={_exp_pix10}" in _rp, f"Valódi MP4 ffprobe hiba ({_case_src}):\n{_rp}"
+                      if _check_bt709:
+                          for _ct in ("color_primaries=bt709", "color_transfer=bt709", "color_space=bt709"):
+                              assert _ct in _rp, f"Valódi MP4 bt709 color-tag elveszett ({_ct}):\n{_rp}"
                   for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov, mxf_clip, corrupt_mov):
                       assert not _done_src.exists(), f"Feldolgozott forrás még a queue-ban maradt: {_done_src}"
                   fm = qdir / "fail_422.mov"; _sh4.copy2(fix_dir / "edit_422.mov", fm); dl = time.monotonic() + 45.0
@@ -3125,12 +3713,19 @@ jobs:
                       if use_vsock:
                           vs_c = mg_dir / "vsock_probe.c"
                           vs_c.write_text(
-                              "#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
-                              "#include <sys/socket.h>\n#include <linux/vm_sockets.h>\n"
-                              "int main(void){\n"
+                              "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <string.h>\n#include <unistd.h>\n"
+                              "#include <sys/socket.h>\n#include <sys/time.h>\n#include <linux/vm_sockets.h>\n"
+                              "int main(int argc, char** argv){\n"
+                              "  unsigned int port = (argc > 1) ? (unsigned int)atoi(argv[1]) : 15055u;\n"
                               '  int fd=socket(AF_VSOCK,SOCK_STREAM,0); if(fd<0){perror("sock");return 1;}\n'
-                              "  struct sockaddr_vm a; memset(&a,0,sizeof(a)); a.svm_family=AF_VSOCK; a.svm_cid=2; a.svm_port=15055;\n"
+                              "  struct timeval tv; tv.tv_sec=6; tv.tv_usec=0; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));\n"
+                              "  struct sockaddr_vm a; memset(&a,0,sizeof(a)); a.svm_family=AF_VSOCK; a.svm_cid=2; a.svm_port=port;\n"
                               '  if(connect(fd,(struct sockaddr*)&a,sizeof(a))<0){perror("conn");return 2;}\n'
+                              "  if(argc > 2){\n"
+                              "    uint64_t val = strtoull(argv[2], NULL, 10);\n"
+                              "    if(write(fd,&val,8)!=8) return 3;\n"
+                              "    char b[8]; ssize_t _r=read(fd,b,sizeof(b)); (void)_r; close(fd); return 0;\n"
+                              "  }\n"
                               '  const char* m="SYMBIONT_VHOST_VSOCK_OK\\n"; if(write(fd,m,strlen(m))<0)return 3;\n'
                               '  char buf[32]={0}; ssize_t n=read(fd,buf,sizeof(buf)-1);\n'
                               '  close(fd); return (n>0 && strstr(buf,"PONG"))?0:4;\n}\n',
@@ -3195,6 +3790,9 @@ jobs:
                           "echo SYMBIONT_MG_NET_OK",
                           *(["/bin/vsock_probe && echo SYMBIONT_MG_VSOCK_OK"] if use_vsock else []),
                           "echo SYMBIONT_MG_READY",
+                          "i=0; while [ ! -f /mnt/render_cache/host_shrink_done ] && [ $i -lt 300 ]; do /bin/busybox sleep 0.1; i=$((i+1)); done",
+                          "[ -f /mnt/render_cache/host_shrink_done ] || { echo SHRINK_SYNC_TIMEOUT; /bin/busybox poweroff -f; }",
+                          *(["/bin/vsock_probe 15053 100663296 && echo SYMBIONT_MG_DAEMON_MEM_SENT"] if use_vsock else []),
                           "i=0; while [ ! -f /mnt/render_cache/host_balloon_done ] && [ $i -lt 300 ]; do /bin/busybox sleep 0.1; i=$((i+1)); done",
                           "[ -f /mnt/render_cache/host_balloon_done ] || { echo BALLOON_SYNC_TIMEOUT; /bin/busybox poweroff -f; }",
                           "echo SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK",
@@ -3270,6 +3868,7 @@ jobs:
                               mg_vfs_args.extend(["-chardev", f"socket,id=mg-{sock_tag},path={sock}", "-device", f"vhost-user-fs-pci,chardev=mg-{sock_tag},tag={fs_tag},queue-size=1024"])
 
                           mg_qmp = mg_dir / "mg-qmp.sock"
+                          mg_qmp_obs = mg_dir / "mg-qmp-obs.sock"
                           mg_cmd = [
                               "qemu-system-x86_64",
                               "-machine", f"q35,accel={mg_accel},memory-backend=ram0",
@@ -3282,6 +3881,7 @@ jobs:
                               "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
                               *(["-device", "vhost-vsock-pci,id=vsock0,guest-cid=3"] if use_vsock else []),
                               "-qmp", f"unix:{mg_qmp},server=on,wait=off",
+                              "-qmp", f"unix:{mg_qmp_obs},server=on,wait=off",
                               "-kernel", str(kcopy), "-initrd", str(initrd_gz),
                               "-append", "console=ttyS0 panic=1 quiet rdinit=/init",
                               "-serial", "stdio", "-display", "none", "-no-reboot", *mg_vfs_args,
@@ -3297,29 +3897,77 @@ jobs:
                           rt_mg = _th13.Thread(target=_read_mg, daemon=True); rt_mg.start()
                           try:
                               assert ready_ev.wait(timeout=75.0), f"Micro-guest nem érte el a READY állapotot:\n{''.join(mg_out_lines[-60:])}"
+                              import asyncio as _aio_mg
+                              _prev_mg_rd = os.environ.get("SYMBIONT_RUN_DIR")
+                              os.environ["SYMBIONT_RUN_DIR"] = str(mg_dir)
+                              _dspec_mg = importlib.util.spec_from_file_location("symbiont_host_daemon_mg", "daemon/symbiont-host-daemon.py")
+                              _dmod_mg = importlib.util.module_from_spec(_dspec_mg); _dspec_mg.loader.exec_module(_dmod_mg)
+                              _dmod_mg.QMP_SOCK = mg_qmp
+                              _dmod_mg.VSOCK_PORT_MEM = 15053
+                              _dmod_mg.BASE_RAM_BYTES = 320 * 1024 * 1024
+                              _dmod_mg.MAX_RAM_BYTES = 512 * 1024 * 1024
+                              _dmod_mg.STEP_BYTES = 32 * 1024 * 1024
+                              _dmod_mg.LOW_FREE_TRIGGER = 160 * 1024 * 1024
+                              _dmod_mg.TARGET_CUSHION = 224 * 1024 * 1024
+                              _dmod_mg.SHRINK_TRIGGER = 288 * 1024 * 1024
+                              _dmod_mg.EXPAND_COOLDOWN_SEC = 0.05
+
                               _mbuf = bytearray()
                               with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _qs:
-                                  _qs.settimeout(5.0); _qs.connect(str(mg_qmp))
+                                  _qs.settimeout(5.0); _qs.connect(str(mg_qmp_obs))
                                   ql.qmp_recv(_qs, _mbuf)
                                   assert "return" in ql.qmp_exec(_qs, _mbuf, {"execute": "qmp_capabilities"})
                                   b0 = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
-                                  ql.qmp_exec(_qs, _mbuf, {"execute": "balloon", "arguments": {"value": 320 * 1024 * 1024}})
-                                  b_low = b0
-                                  for _ in range(80):
-                                      b_low = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
-                                      if b_low <= 368 * 1024 * 1024:
-                                          break
-                                      time.sleep(0.1)
-                                  assert b_low <= 368 * 1024 * 1024, f"Élő guest virtio-balloon nem zsugorodott (b0={b0}, b_low={b_low})"
-                                  ql.qmp_exec(_qs, _mbuf, {"execute": "balloon", "arguments": {"value": 448 * 1024 * 1024}})
-                                  b_hi = b_low
-                                  for _ in range(80):
-                                      b_hi = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
-                                      if b_hi >= 416 * 1024 * 1024:
-                                          break
-                                      time.sleep(0.1)
-                                  assert b_hi >= 416 * 1024 * 1024, f"Élő guest virtio-balloon nem nőtt vissza (b_low={b_low}, b_hi={b_hi})"
-                                  print(f"OK [micro-guest] Élő QMP balloon: {b0//1048576}M -> {b_low//1048576}M -> {b_hi//1048576}M")
+
+                                  async def _run_live_daemon_mg():
+                                      dm = _dmod_mg.SymbiontHostDaemon()
+                                      dm.set_ring0_c6_disable = lambda _: None
+                                      dm.set_compute_slices_cpus = lambda _: None
+                                      assert await dm.connect_qmp() is True, "SYMBIONT_DAEMON_LIVE_MICROGUEST: daemon.connect_qmp() sikertelen!"
+                                      dm.target_ram_bytes = 512 * 1024 * 1024
+                                      await dm.set_balloon_bytes(320 * 1024 * 1024, wait_ack=False)
+                                      b_low = b0
+                                      for _ in range(80):
+                                          b_low = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
+                                          if b_low <= 368 * 1024 * 1024:
+                                              break
+                                          await _aio_mg.sleep(0.1)
+                                      assert b_low <= 368 * 1024 * 1024, f"Élő guest virtio-balloon nem zsugorodott (b0={b0}, b_low={b_low})"
+
+                                      vs_task = _aio_mg.create_task(dm.start_vsock_mem_server()) if use_vsock else None
+                                      sc_task = _aio_mg.create_task(dm.scaler_loop())
+                                      try:
+                                          await _aio_mg.sleep(0.1)
+                                          (mg_dir / "share-render_cache" / "host_shrink_done").write_text("OK\n", encoding="utf-8")
+                                          if not use_vsock:
+                                              dm.mem_connected = True
+                                              dm.guest_free_bytes = 96 * 1024 * 1024
+                                              dm.mem_event.set()
+                                          b_hi = b_low
+                                          for _ in range(100):
+                                              b_hi = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
+                                              if dm.target_ram_bytes >= 416 * 1024 * 1024 and b_hi >= 416 * 1024 * 1024:
+                                                  break
+                                              await _aio_mg.sleep(0.1)
+                                          assert dm.target_ram_bytes >= 416 * 1024 * 1024 and b_hi >= 416 * 1024 * 1024, (
+                                              f"SYMBIONT_DAEMON_LIVE_MICROGUEST: 64Hz scaler_loop nem növelte vissza a live guest RAM-ot "
+                                              f"(guest_free={dm.guest_free_bytes}, target={dm.target_ram_bytes}, b_hi={b_hi})"
+                                          )
+                                          print(f"OK [micro-guest] SYMBIONT_DAEMON_LIVE_MICROGUEST (daemon 64Hz scaler + vhost-vsock={use_vsock}): {b0//1048576}M -> {b_low//1048576}M -> {b_hi//1048576}M")
+                                      finally:
+                                          for _tk in (sc_task, vs_task):
+                                              if _tk:
+                                                  _tk.cancel()
+                                                  try: await _tk
+                                                  except (_aio_mg.CancelledError, OSError): pass
+                                          if getattr(dm, "qmp_writer", None):
+                                              dm.qmp_writer.close()
+
+                                  try:
+                                      _aio_mg.run(_aio_mg.wait_for(_run_live_daemon_mg(), timeout=30.0))
+                                  finally:
+                                      if _prev_mg_rd is None: os.environ.pop("SYMBIONT_RUN_DIR", None)
+                                      else: os.environ["SYMBIONT_RUN_DIR"] = _prev_mg_rd
                               (mg_dir / "share-render_cache" / "host_balloon_done").write_text("OK\n", encoding="utf-8")
                               mg_p.wait(timeout=30)
                               rt_mg.join(timeout=5)
@@ -3359,461 +4007,6 @@ jobs:
                   except OSError: pass
           EOF
 
-  guesthouse-interop:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout Symbiont V6
-        uses: actions/checkout@v4
-
-      - name: Download Symbiont Wayland Viewer binary
-        uses: actions/download-artifact@v4
-        with:
-          name: symbiont-binaries
-          pattern: "**/symbiont-wayland-viewer"
-          path: .
-      - name: Ensure viewer binary executable
-        run: |
-          set -euo pipefail
-          test -f viewer/target/release/symbiont-wayland-viewer
-          chmod +x viewer/target/release/symbiont-wayland-viewer
-
-      - name: Checkout upstream Guesthouse (shallow)
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          REF_TARGET="${{ inputs.guesthouse_ref }}"
-          [[ -z "$REF_TARGET" ]] && REF_TARGET="$GUESTHOUSE_BRANCH"
-          rm -rf _guesthouse
-          git init -q _guesthouse && git -C _guesthouse remote add origin "$GUESTHOUSE_REPO"
-          git -C _guesthouse fetch --depth 1 origin "$REF_TARGET" && git -C _guesthouse checkout -q FETCH_HEAD
-          echo "Guesthouse HEAD (${REF_TARGET}): $(git -C _guesthouse rev-parse --short HEAD)"
-
-      - name: Cache Rust dependencies (guesthouse)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: _guesthouse
-          prefix-key: guesthouse-v1
-
-      - name: Install upstream Guesthouse build, C++ VDD & Weston dependencies
-        timeout-minutes: 6
-        run: |
-          set -euo pipefail
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
-          for attempt in 1 2 3; do
-            sudo apt-get "${APT_OPTS[@]}" update -qq || true
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
-              pkg-config build-essential g++ libwayland-dev libdrm-dev libclang-dev weston; then
-              break
-            fi
-            [[ "$attempt" -lt 3 ]] || exit 100
-            echo "Info: apt-get hálózati hiba (próba ${attempt}/3), újrapróbálás 5s múlva..."
-            sleep 5
-          done
-
-      - name: Test & build upstream Guesthouse (ruxnlabs/guesthouse main)
-        run: |
-          set -euo pipefail
-          test -d _guesthouse/.git
-
-          python3 - <<'PY'
-          import json, subprocess, sys
-
-          meta = json.loads(subprocess.check_output(
-              ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "_guesthouse/Cargo.toml"],
-              text=True
-          ))
-          pkgs = {p["name"]: p for p in meta["packages"]}
-          print("Guesthouse workspace csomagok:", sorted(pkgs.keys()))
-
-          # 5A. frame-socket crate unit + integrációs tesztek
-          for name in pkgs:
-              if "frame-socket" in name:
-                  print(f"=== Running cargo test -p {name} ===")
-                  subprocess.run(["cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml", "-p", name], check=True)
-
-          # 5B. daemon tesztek (stand-in + nvidia FakeRm) és bináris build
-          daemon_pkg = next((n for n in pkgs if "daemon" in n), None)
-          if not daemon_pkg:
-              print("::error::Nem található daemon csomag a Guesthouse workspace-ben!")
-              sys.exit(1)
-
-          feats = pkgs[daemon_pkg].get("features", {})
-          print(f"Daemon csomag: {daemon_pkg}, features: {sorted(feats.keys())}")
-
-          assert "nvidia" in feats, f"Hiányzó nvidia feature a {daemon_pkg} csomagból!"
-          if "nvidia" in feats:
-              print(f"=== Running cargo test -p {daemon_pkg} --features nvidia (FakeRm) ===")
-              subprocess.run([
-                  "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
-                  "-p", daemon_pkg, "--features", "nvidia"
-              ], check=True)
-              print(f"=== Building {daemon_pkg} --release --features nvidia (guesthouse-import.sh kapu) ===")
-              subprocess.run([
-                  "cargo", "build", "--release", "--manifest-path", "_guesthouse/Cargo.toml",
-                  "-p", daemon_pkg, "--features", "nvidia"
-              ], check=True)
-
-          assert "stand-in" in feats, f"Hiányzó stand-in feature a {daemon_pkg} csomagból!"
-          if "stand-in" in feats:
-              si_feats = ",".join([f for f in feats.get("default", []) if "nvidia" not in f] + ["stand-in"])
-              print(f"=== Running cargo test -p {daemon_pkg} --no-default-features --features {si_feats} ===")
-              subprocess.run([
-                  "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
-                  "-p", daemon_pkg, "--no-default-features", "--features", si_feats
-              ], check=True)
-              print(f"=== Building {daemon_pkg} (--no-default-features --features {si_feats}) élő handover teszthez ===")
-              subprocess.run([
-                  "cargo", "build", "--manifest-path", "_guesthouse/Cargo.toml",
-                  "-p", daemon_pkg, "--no-default-features", "--features", si_feats
-              ], check=True)
-          PY
-
-      - name: Compile & run upstream Guesthouse Windows Display C++ unit tests on Linux
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import pathlib, re, subprocess, sys
-
-          gh = pathlib.Path("_guesthouse")
-          test_files = sorted(gh.rglob("*_test.cpp"))
-          if not test_files:
-              print("::error::Nincs *_test.cpp fájl az upstream Guesthouse repóban!")
-              sys.exit(1)
-
-          for tf in test_files:
-              drv_root = tf.parent.parent
-              inc_dirs = sorted({tf.parent, drv_root} | {p.parent for p in drv_root.rglob("*.h")})
-              tf_txt = tf.read_text(encoding="utf-8", errors="ignore")
-              extra = []
-              for inc in re.findall(r'#include\s+"([^"]+\.h)"', tf_txt):
-                  cand = (tf.parent / inc).resolve().with_suffix(".cpp")
-                  if cand.is_file() and str(cand) not in extra:
-                      extra.append(str(cand))
-              cmd = ["g++", "-std=c++20", "-O2", "-Wall", str(tf), *extra]
-              for d in inc_dirs:
-                  cmd.extend(["-I", str(d)])
-              out_bin = pathlib.Path("/tmp") / tf.stem
-              cmd.extend(["-o", str(out_bin)])
-              print(f"=== Compiling C++ test: {tf.relative_to(gh)} (extra={len(extra)}) ===")
-              res = subprocess.run(cmd, capture_output=True, text=True)
-              if res.returncode != 0:
-                  print(res.stderr)
-                  print(f"::error::C++ teszt fordítása sikertelen ({tf.name})")
-                  sys.exit(1)
-              print(f"=== Running {out_bin.name} ===")
-              subprocess.run([str(out_bin)], check=True)
-              print(f"OK {tf.name} PASS")
-          PY
-
-      - name: Cross-repo contract audit & LIVE memfd handover + frames.sock SEQPACKET test
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os, pathlib, re, signal, socket, subprocess, sys, tempfile, time
-
-          gh = pathlib.Path("_guesthouse")
-          errors, warnings = [], []
-
-          def read(p):
-              return pathlib.Path(p).read_text(encoding="utf-8", errors="ignore") if pathlib.Path(p).is_file() else ""
-
-          def scan(exts):
-              return {
-                  str(p.relative_to(gh)): p.read_text(encoding="utf-8", errors="ignore")
-                  for p in gh.rglob("*")
-                  if p.is_file() and p.suffix in exts and ".git" not in p.parts and "target" not in p.parts
-              }
-
-          gh_rs = scan({".rs"})
-          gh_cpp = scan({".c", ".cc", ".cpp", ".h", ".hpp"})
-          gh_all_rs = "\n".join(gh_rs.values())
-          gh_all_cpp = "\n".join(gh_cpp.values())
-
-          viewer_rs = read("viewer/src/main.rs")
-          guest_cs = read("guest/SymbiontGuestCore.cs")
-          guest_ps1 = read("guest/guest-setup.ps1")
-          qemu_py = read("scripts/qemu-launch.py")
-
-          # --- 6A. Statikus kereszt-repo szerződés ellenőrzés ---
-          fs_txt = "\n".join(v for k, v in gh_rs.items() if "frame-socket" in k)
-          if not fs_txt:
-              errors.append("frame-socket crate nem található a Guesthouse main branchen!")
-          else:
-              m_ver = re.search(r'(?:pub\s+)?const\s+VERSION\s*:\s*\w+\s*=\s*(\d+)', fs_txt)
-              if not m_ver:
-                  errors.append("Guesthouse frame-socket VERSION konstans nem található!")
-              elif m_ver.group(1) != "2":
-                  errors.append(f"Guesthouse frame-socket VERSION={m_ver.group(1)} (Symbiont viewer GHFR v2-re készült!)")
-              if '"frames.sock"' not in fs_txt:
-                  errors.append("Guesthouse frame-socket SOCKET_NAME már nem 'frames.sock'!")
-              if "GHFR" in fs_txt and "GHFR" not in viewer_rs:
-                  errors.append("viewer/src/main.rs nem tartalmazza a GHFR magic-et!")
-              for sym in ("Hello", "Ring", "Frame", "Release", "Light", "CursorWanted", "CursorShape", "CursorMove"):
-                  if sym not in fs_txt:
-                      errors.append(f"Guesthouse frame-socket üzenettípus megváltozott: {sym}")
-
-              gh_kinds = dict(re.findall(r'const\s+(?:KIND_)?(HELLO|RING|FRAME|RELEASE|LIGHT|CURSOR_WANTED|CURSOR_SHAPE|CURSOR_MOVE)\s*:\s*u\d+\s*=\s*(\d+)', fs_txt))
-              vw_kinds = dict(re.findall(r'const\s+GH_MSG_([A-Z_]+)\s*:\s*u\d+\s*=\s*(\d+)', viewer_rs))
-              shared_kinds = set(gh_kinds) & set(vw_kinds)
-              if len(shared_kinds) < 7:
-                  errors.append(f"GHFR wire kind definíciók hiányosak (gh={len(gh_kinds)}, vw={len(vw_kinds)}, közös={len(shared_kinds)})")
-              for name in shared_kinds:
-                  if vw_kinds[name] != gh_kinds[name]:
-                      errors.append(f"GHFR wire kind eltérés ({name}): Guesthouse={gh_kinds[name]} vs viewer={vw_kinds[name]}")
-              print(f"OK [6A.1] frame-socket GHFR v2 wire kind egyezik ({len(shared_kinds)} típus ellenőrizve)")
-
-          if "0x34325258" not in viewer_rs and "XR24" not in viewer_rs:
-              errors.append("viewer/src/main.rs nem tartalmazza a FOURCC_XR24 formátumot!")
-
-          handover_txt = "\n".join(v for k, v in gh_rs.items() if "handover" in k)
-          if handover_txt:
-              if '"iomem"' not in handover_txt or '"ram"' not in handover_txt:
-                  errors.append("Guesthouse handover.rs memfd szavak megváltoztak (elvárt: iomem, ram)")
-              if "12" not in handover_txt or "13" not in handover_txt:
-                  errors.append("Guesthouse handover.rs FD számok megváltoztak (elvárt: 12, 13)")
-              print("OK [6A.2] memfd handover FD 12/13 (gpupv-iomem / gpupv-ram) egyezik")
-          else:
-              errors.append("handover.rs nem található az upstream Guesthouse repóban!")
-
-          nv_txt = "\n".join(v for k, v in gh_rs.items() if "nvidia" in k.lower())
-          if nv_txt:
-              for br in ("615", "620", "617"):
-                  if not re.search(rf'\b{br}\b', nv_txt):
-                      errors.append(f"Guesthouse backend-nvidia már nem hivatkozik a {br} branch-re (frissítsd a Symbiont driver gate-eket!)")
-              if not re.search(r'(?i)turing|tu104|0x160', nv_txt):
-                  errors.append("Turing/TU104 hivatkozás nem látszik a backend-nvidia kódban")
-              print("OK [6A.3] backend-nvidia branch gate ellenőrzve")
-
-          vm_args_txt = "\n".join(v for k, v in gh_rs.items() if "vm_args" in k)
-          if vm_args_txt:
-              for dev in ("vmbus-bridge", "gpupv-global", "gpupv-vgpu", "gpupv-render", "id=gpio", "chardev=gpg", "chardev=gpv"):
-                  if dev not in vm_args_txt:
-                      errors.append(f"Upstream Guesthouse vm_args már nem tartalmazza: {dev} (ellenőrizd a qemu-launch.py / guesthouse-import.sh flageket!)")
-              print("OK [6A.3b] Upstream vm_args QEMU GPU-PV/VMBus eszköz- és ID-szerződés egyezik")
-          for tok in ("GUESTHOUSE_STORE", "GUESTHOUSE_SLOT", "GUESTHOUSE_RAM", "vgpu.sock", "global.sock"):
-              if tok in qemu_py and tok not in gh_all_rs:
-                  errors.append(f"qemu-launch.py használja: '{tok}', de upstream Guesthouse Rust kódban nem található")
-
-          if gh_all_cpp:
-              if "DA9F8C2B" not in gh_all_cpp.upper() or "0XDA9F8C2B" not in guest_cs.upper():
-                  errors.append("GUID_DEVINTERFACE_ZAKO_VDD_CONTROL hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
-              if "XORCURSORSUPPORTLEVEL" not in gh_all_cpp or 'XORCURSORSUPPORTLEVEL" -Value 0' not in guest_ps1:
-                  errors.append("XORCURSORSUPPORTLEVEL=0 szerződés hiányzik vagy eltér (upstream C++ <-> guest-setup.ps1)")
-              if "SETMODES" not in gh_all_cpp or "SETMODES" not in guest_cs:
-                  errors.append("SETMODES VDD vezérlőparancs hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
-              print("OK [6A.4] Windows GuesthouseDisplay VDD/Kurzor szerződés egyezik")
-          else:
-              errors.append("C/C++ Windows display driver forrásfájlok nem találhatók az upstream Guesthouse repóban!")
-
-          if errors:
-              for e in errors:
-                  print(f"::error::{e}")
-              sys.exit(1)
-
-          # --- 6B. ÉLŐ memfd FD 12/13 handover + guesthouse-daemon indítás + frames.sock SEQPACKET teszt ---
-          daemon_bin = gh / "target/debug/guesthouse-daemon"
-          if not daemon_bin.is_file():
-              print("::error::A stand-in guesthouse-daemon bináris nem épült meg!")
-              sys.exit(1)
-
-          with tempfile.TemporaryDirectory(prefix="symbiont-gh-interop-") as tmp:
-              tmp_path = pathlib.Path(tmp)
-              run_dir = tmp_path / "run_root"
-              gh_run = run_dir / "run"
-              store_dir = tmp_path / "store"
-              (store_dir / "setup").mkdir(parents=True)
-              gh_run.mkdir(parents=True)
-              setup_rs = gh_rs.get("crates/daemon/src/setup.rs", "")
-              inf_m = re.search(r'INF_NAME\s*:\s*&str\s*=\s*"([^"]+)"', gh_all_rs)
-              inf_name = inf_m.group(1) if inf_m else "nv_dispig.inf"
-              drv_dir = store_dir / "driver"
-              drv_dir.mkdir(parents=True, exist_ok=True)
-              (drv_dir / inf_name).write_text("[Version]\nDriverVer = 01/01/2026, 32.0.16.1700\n", encoding="utf-8")
-              setup_obj = {"version": 1, "driver_folder": str(drv_dir)}
-              for key in re.findall(r'number\("([^"]+)"\)', setup_rs):
-                  setup_obj[key] = {"vendor": 0x10DE, "device": 0x1E87, "revision": 0xA1}.get(key, 1)
-              for key in re.findall(r'setup\["([^"]+)"\]\.as_str', setup_rs):
-                  setup_obj.setdefault(key, "0000:01:00.0" if "pci" in key or "addr" in key else str(drv_dir))
-              (store_dir / "setup/setup.json").write_text(json.dumps(setup_obj), encoding="utf-8")
-              print("Info [6B] Mock setup.json:", setup_obj)
-
-              import importlib.util as _ilu6
-              _qspec6 = _ilu6.spec_from_file_location("qemu_launch_6b", "scripts/qemu-launch.py")
-              _ql6 = _ilu6.module_from_spec(_qspec6)
-              _qspec6.loader.exec_module(_ql6)
-              proc = _ql6.start_guesthouse_daemon(
-                  daemon_bin=daemon_bin,
-                  run_dir=run_dir,
-                  gh_run_dir=gh_run,
-                  store_dir=store_dir,
-                  ram_bytes=256 * 1024**2,
-                  ram_label="256M",
-                  drop_privs=False,
-                  pin_cpus=False,
-                  timeout=10.0,
-                  capture_output=True,
-              )
-              try:
-                  frames_sock = gh_run / "frames.sock"
-                  assert (gh_run / "vgpu.sock").exists() and (gh_run / "global.sock").exists()
-                  print("OK [6B.1] ÉLŐ memfd FD 12/13 handover (qemu-launch.py start_guesthouse_daemon) — vgpu.sock & global.sock aktív!")
-                  for _ in range(40):
-                      if frames_sock.exists():
-                          break
-                      time.sleep(0.05)
-
-                  if frames_sock.exists():
-                      mode = oct(frames_sock.stat().st_mode & 0o777)
-                      s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                      s.settimeout(1.0)
-                      s.connect(str(frames_sock))
-                      time.sleep(0.1)
-                      s.close()
-                      assert proc.poll() is None, "guesthouse-daemon leállt a frames.sock SEQPACKET csatlakozás után!"
-                      print(f"OK [6B.2] frames.sock aktív (mode={mode}) és SOCK_SEQPACKET csatlakozás sikeres!")
-                  else:
-                      print("Info [6B.2] stand-in módban a frames.sock aktív vendégkijelzőkor nyílik meg.")
-              finally:
-                  proc.send_signal(signal.SIGTERM)
-                  try:
-                      proc.wait(timeout=5)
-                  except subprocess.TimeoutExpired:
-                      proc.kill()
-                      proc.wait()
-                  for fd in (12, 13):
-                      try:
-                          os.close(fd)
-                      except OSError:
-                          pass
-
-          for w in warnings:
-              print(f"::warning::{w}")
-          print("OK Guesthouse Main teljes interop audit sikeres!")
-          PY
-
-      - name: Live upstream Guesthouse fake_frames <-> Symbiont Wayland Viewer wire test
-        run: |
-          set -euo pipefail
-          cargo build --manifest-path _guesthouse/Cargo.toml -p guesthouse-daemon --example fake_frames --features nvidia
-          python3 - <<'PY'
-          import os, pathlib, signal, socket, subprocess, sys, tempfile, time
-
-          ff_bin = pathlib.Path("_guesthouse/target/debug/examples/fake_frames").resolve()
-          viewer_bin = pathlib.Path("viewer/target/release/symbiont-wayland-viewer").resolve()
-          assert ff_bin.is_file(), f"Hiányzó fake_frames bináris: {ff_bin}"
-          assert viewer_bin.is_file(), f"Hiányzó viewer bináris: {viewer_bin}"
-
-          with tempfile.TemporaryDirectory(prefix="symbiont-upstream-wire-") as tmp:
-              tdir = pathlib.Path(tmp)
-              xdg_dir, run_dir = tdir / "xdg", tdir / "symbiont"
-              gh_run = run_dir / "run"
-              xdg_dir.mkdir(parents=True); gh_run.mkdir(parents=True)
-              os.chmod(xdg_dir, 0o700)
-
-              wenv = os.environ.copy()
-              wenv["XDG_RUNTIME_DIR"] = str(xdg_dir)
-              weston = subprocess.Popen(["weston", "--backend=headless-backend.so", "--socket=wayland-gh0", "--idle-time=0"], env=wenv)
-              try:
-                  for _ in range(60):
-                      if (xdg_dir / "wayland-gh0").exists(): break
-                      time.sleep(0.05)
-
-                  gh_real = tdir / "gh_real"; gh_real.mkdir()
-                  ff = subprocess.Popen([str(ff_bin), str(gh_real), "30"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                  try:
-                      frames_sock = gh_real / "frames.sock"
-                      for _ in range(100):
-                          if ff.poll() is not None:
-                              raise RuntimeError(f"fake_frames leállt indításkor: {ff.stdout.read() if ff.stdout else ''}")
-                          if frames_sock.exists(): break
-                          time.sleep(0.05)
-                      assert frames_sock.exists(), "upstream fake_frames nem hozta létre a frames.sock-ot!"
-                      import array, select, struct, threading
-                      px_stop, f2v, v2f = threading.Event(), {}, {}
-                      px_srv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                      px_srv.bind(str(gh_run / "frames.sock")); px_srv.listen(2); px_srv.settimeout(0.2)
-                      def _proxy():
-                          cli = up = None
-                          try:
-                              while not px_stop.is_set():
-                                  try: cli, _ = px_srv.accept(); break
-                                  except socket.timeout: continue
-                              if not cli: return
-                              up = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                              up.connect(str(frames_sock))
-                              while not px_stop.is_set():
-                                  r, _, _ = select.select([cli, up], [], [], 0.1)
-                                  for sk in r:
-                                      data, anc, _, _ = sk.recvmsg(262144, socket.CMSG_SPACE(256))
-                                      fds = []
-                                      for lv, tp, cd in anc:
-                                          if lv == socket.SOL_SOCKET and tp == socket.SCM_RIGHTS:
-                                              ar = array.array("i"); ar.frombytes(cd[:len(cd) - len(cd) % ar.itemsize]); fds.extend(ar)
-                                      try:
-                                          if not data: return
-                                          if len(data) >= 8 and data[:4] == b"GHFR":
-                                              k = struct.unpack_from("<H", data, 6)[0]
-                                              d = v2f if sk is cli else f2v; d[k] = d.get(k, 0) + 1
-                                          (up if sk is cli else cli).sendmsg([data], anc)
-                                      finally:
-                                          for fd in fds:
-                                              try: os.close(fd)
-                                              except OSError: pass
-                          except OSError:
-                              pass
-                          finally:
-                              for sk in (cli, up):
-                                  if sk:
-                                      try: sk.close()
-                                      except OSError: pass
-                      px_thr = threading.Thread(target=_proxy, daemon=True); px_thr.start()
-
-                      venv = wenv.copy()
-                      venv["WAYLAND_DISPLAY"] = "wayland-gh0"
-                      venv["SYMBIONT_RUN_DIR"] = str(run_dir); venv["RUST_LOG"] = "debug"
-                      viewer = subprocess.Popen([str(viewer_bin)], env=venv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                      try:
-                          vsock = run_dir / "viewer.sock"
-                          for _ in range(60):
-                              if viewer.poll() is not None:
-                                  raise RuntimeError(f"viewer leállt upstream fake_frames-en: {viewer.stdout.read() if viewer.stdout else ''}")
-                              if vsock.exists(): break
-                              time.sleep(0.05)
-                          assert vsock.exists(), "viewer.sock nem jött létre!"
-                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
-                              vs.settimeout(2.0)
-                              vs.connect(str(vsock))
-                              vs.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
-                          time.sleep(1.0)
-                          assert v2f.get(1, 0) >= 1 and f2v.get(2, 0) >= 1 and f2v.get(3, 0) >= 3 and v2f.get(4, 0) >= 3, f"Hiányos GHFR v2 wire forgalom: f2v={f2v}, v2f={v2f}"
-                          print(f"Info [fake_frames wire] f2v={f2v}, v2f={v2f}")
-                          assert ff.poll() is None, "upstream fake_frames leállt élő frame-küldés közben!"
-                          assert viewer.poll() is None, "symbiont-wayland-viewer leállt upstream fake_frames élő forgalom közben!"
-                          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
-                              vs.settimeout(2.0); vs.connect(str(vsock)); vs.sendall(b"CLOSE_HEAD 1\n")
-                          time.sleep(0.2)
-                          assert viewer.poll() in (None, 0), f"viewer hibával állt le CLOSE_HEAD 1 után (rc={viewer.poll()})!"
-                          print("OK Élő upstream Guesthouse fake_frames (30 FPS GHFR v2 Ring+Frame) <-> symbiont-wayland-viewer zöld!")
-                      finally:
-                          viewer.send_signal(signal.SIGTERM)
-                          try:
-                              vout, _ = viewer.communicate(timeout=3)
-                          except subprocess.TimeoutExpired:
-                              viewer.kill(); vout, _ = viewer.communicate()
-                          assert "panicked" not in vout.lower(), f"viewer panic upstream forgalmon:\n{vout}"
-                  finally:
-                      px_stop.set(); px_srv.close(); px_thr.join(timeout=2)
-                      ff.send_signal(signal.SIGTERM)
-                      try: ff.wait(timeout=3)
-                      except subprocess.TimeoutExpired: ff.kill(); ff.wait()
-              finally:
-                  weston.send_signal(signal.SIGTERM)
-                  try: weston.wait(timeout=3)
-                  except subprocess.TimeoutExpired: weston.kill(); weston.wait()
-          PY
-
   windows-guest-audit:
     needs: build
     runs-on: windows-latest
@@ -3834,6 +4027,15 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+
+      - name: Cache NuGet & PSScriptAnalyzer
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.nuget/packages
+            ~/Documents/PowerShell/Modules/PSScriptAnalyzer
+          key: win-deps-v1-${{ runner.os }}-${{ hashFiles('guest/*.csproj') }}
+          restore-keys: win-deps-v1-${{ runner.os }}-
 
       - name: Native Windows build, ABI, Multi-Head Reflow & PT_PEN math tests
         shell: pwsh
@@ -4291,7 +4493,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          }
           $findings = Invoke-ScriptAnalyzer -Path guest/guest-setup.ps1 -Severity Error
           if ($findings) {
             $findings | Format-Table -AutoSize
@@ -4649,10 +4853,37 @@ jobs:
               if subprocess.run(["pacman", "-Si", pkg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
                   (missing_core if pkg in cachy_core else missing_other).append(pkg)
           assert not missing_core, f"Kritikus CachyOS kernel/ZFS csomag hiányzik az élő [cachyos] repóból: {missing_core}"
-          if missing_other:
-              print(f"::warning::Nem található pacstrap csomag (ellenőrizd a nevet): {missing_other}")
-          else:
-              print(f"OK [CachyOS-5] Mind a {len(pkgs)} pacstrap csomag (beleértve linux-cachyos-zfs + zfs-utils) létezik az élő [cachyos]+[core]+[extra] repókban!")
+          assert not missing_other, f"Hiányzó pacstrap csomag az élő [cachyos]+[core]+[extra] repókból: {missing_other}"
+          print(f"OK [CachyOS-5] Mind a {len(pkgs)} pacstrap csomag (beleértve linux-cachyos-zfs + zfs-utils) létezik az élő [cachyos]+[core]+[extra] repókban!")
+
+          # 5b. Valódi bootstrap.sh mkinitcpio.conf sed transzformáció & hook-ellenőrzés (systemd -> udev+zfs & sd-zfs ág)
+          m_mk = re.search(r"# MKINITCPIO:.*?\nfi\n", bs, re.S)
+          assert m_mk, "bootstrap.sh: MKINITCPIO sed blokk nem található!"
+          for _mk_case, _has_sdzfs in (("udev_fallback", False), ("sd_zfs", True)):
+              with tempfile.TemporaryDirectory() as _mkt:
+                  _mk_root = pathlib.Path(_mkt)
+                  (_mk_root / "etc").mkdir(parents=True)
+                  shutil.copy2("/etc/mkinitcpio.conf", _mk_root / "etc/mkinitcpio.conf")
+                  if _has_sdzfs:
+                      (_mk_root / "usr/lib/initcpio/install").mkdir(parents=True)
+                      (_mk_root / "usr/lib/initcpio/install/sd-zfs").write_text("", encoding="utf-8")
+                  _mk_sh = f'TARGET="{_mk_root}"\n' + m_mk.group(0)
+                  subprocess.run(["bash", "-euo", "pipefail", "-c", _mk_sh], check=True)
+                  _out_mk = subprocess.check_output(
+                      ["bash", "-euo", "pipefail", "-c", f'source "{_mk_root}/etc/mkinitcpio.conf"; echo "MODS=${{MODULES[*]}}"; echo "HOOKS=${{HOOKS[*]}}"'],
+                      text=True,
+                  )
+                  _mods = next(l.split("=", 1)[1].split() for l in _out_mk.splitlines() if l.startswith("MODS="))
+                  _hooks = next(l.split("=", 1)[1].split() for l in _out_mk.splitlines() if l.startswith("HOOKS="))
+                  for _rm in ("mpt3sas", "nvme", "nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"):
+                      assert _rm in _mods, f"mkinitcpio ({_mk_case}) hiányzó early module: {_rm} -> {_mods}"
+                  assert "fsck" not in _hooks, f"mkinitcpio ({_mk_case}) fsck hook nem törlődött: {_hooks}"
+                  _exp_zh = "sd-zfs" if _has_sdzfs else "zfs"
+                  assert _exp_zh in _hooks and _hooks.index("block") < _hooks.index(_exp_zh), f"mkinitcpio ({_mk_case}) hibás ZFS hook sorrend: {_hooks}"
+                  for _hk in _hooks:
+                      if _hk not in ("zfs", "sd-zfs"):
+                          assert (pathlib.Path("/usr/lib/initcpio/install") / _hk).is_file(), f"Nem létező Arch mkinitcpio hook: {_hk}"
+          print("OK [CachyOS-5b] Valódi bootstrap.sh mkinitcpio.conf sed + early modules + hook-paritás (udev+zfs & sd-zfs) zöld!")
 
           # 6. Élő CachyOS/Arch nvidia-utils & linux-cachyos-zfs verzió-jelentés a 615/620 Guesthouse gate-hez
           nv_info = subprocess.check_output(["pacman", "-Si", "nvidia-utils"], text=True)

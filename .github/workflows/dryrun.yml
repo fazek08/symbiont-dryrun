@@ -673,7 +673,7 @@ jobs:
               fix_dir.mkdir()
               # Valódi 1-frame ProRes 422 HQ (bt709), ProRes 4444 alpha, ProRes 4444 no-alpha, DNxHR HQX MXF
               gen_specs = [
-                  ("edit_422.mov", ["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.04:r=25", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", "-movflags", "+write_colr"], ("yuv422p10le",)),
+                  ("edit_422.mov", ["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.04:r=25", "-vf", "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", "-bsf:v", "prores_metadata=color_primaries=bt709:color_trc=bt709:colorspace=bt709", "-movflags", "+write_colr"], ("yuv422p10le",)),
                   ("logo_alpha.mov", ["-f", "lavfi", "-i", "color=c=red@0.5:s=320x180:d=0.04:r=25,format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"], ("yuva444p10le", "yuva444p12le")),
                   ("grade_444.mov", ["-f", "lavfi", "-i", "color=c=green:s=320x180:d=0.04:r=25,format=yuv444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "0", "-pix_fmt", "yuv444p10le"], ("yuv444p10le", "yuv444p12le")),
                   ("camera_clip.mxf", ["-f", "lavfi", "-i", "color=c=yellow:s=1920x1080:d=0.04:r=25", "-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le", "-f", "mxf"], ("yuv422p10le",)),
@@ -686,6 +686,13 @@ jobs:
                       text=True,
                   ).strip()
                   assert probe in exp_pix, f"Fixture {fname} pix_fmt eltérés: {probe} not in {exp_pix}"
+                  if fname == "edit_422.mov":
+                      cprobe = subprocess.check_output(
+                          [real_ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_primaries,color_transfer,color_space,color_range", "-of", "default=noprint_wrappers=1", str(out_p)],
+                          text=True,
+                      )
+                      for ctag in ("color_primaries=bt709", "color_transfer=bt709", "color_space=bt709"):
+                          assert ctag in cprobe, f"edit_422.mov fixture ffprobe color-tag hiányzik ({ctag}):\n{cprobe}"
 
               # Csak az NVENC encode ffmpeg marad mock (a valódi ffprobe fut a PATH-ból!)
               ffmpeg = fake_bin / "ffmpeg"

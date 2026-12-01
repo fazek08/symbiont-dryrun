@@ -74,7 +74,7 @@ transcode_file() {
     done
 
     local stream_info
-    if ! stream_info="$(ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt,color_primaries,color_trc,colorspace,color_range -of default=noprint_wrappers=1 "$src" 2>/dev/null)"; then
+    if ! stream_info="$(ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt,color_primaries,color_transfer,color_space,color_range -of default=noprint_wrappers=1 "$src" 2>/dev/null)"; then
         mv -f "$src" "${FAILED_DIR}/${fname}" 2>/dev/null || true
         return 0
     fi
@@ -82,8 +82,8 @@ transcode_file() {
     local pix_fmt color_primaries color_trc colorspace color_range
     pix_fmt="$(awk -F= '$1=="pix_fmt"{print $2}' <<< "$stream_info" | head -n 1)"
     color_primaries="$(awk -F= '$1=="color_primaries"{print $2}' <<< "$stream_info" | head -n 1)"
-    color_trc="$(awk -F= '$1=="color_trc"{print $2}' <<< "$stream_info" | head -n 1)"
-    colorspace="$(awk -F= '$1=="colorspace"{print $2}' <<< "$stream_info" | head -n 1)"
+    color_trc="$(awk -F= '$1=="color_transfer"{print $2}' <<< "$stream_info" | head -n 1)"
+    colorspace="$(awk -F= '$1=="color_space"{print $2}' <<< "$stream_info" | head -n 1)"
     color_range="$(awk -F= '$1=="color_range"{print $2}' <<< "$stream_info" | head -n 1)"
     pix_fmt="${pix_fmt:-yuv422p10le}"
 

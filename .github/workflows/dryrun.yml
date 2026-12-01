@@ -2967,8 +2967,11 @@ jobs:
                   )
                   mk_shim(bbin, "lsblk", f'if [[ "$*" == *TRAN* ]]; then printf "{tran_lines}\\n"; else printf "{rota_lines}\\n"; fi')
 
-                  # Valódi udevadm settle (--timeout=5) + -partN symlink szinkron (csak ha még hiányzik a partíció-symlink)
+                  # Valódi udevadm settle (--timeout=5) + -partN symlink szinkron re-entrancy guarddal
+                  # (Ubuntu libparted udevadm-settle.patch a partprobe-ból visszahívja a PATH-beli udevadm-ot -> partprobe TILOS innen!)
                   mk_shim(bbin, "udevadm", (
+                      '[[ -n "${_SYMB_UDEV_GUARD:-}" ]] && exit 0\n'
+                      'export _SYMB_UDEV_GUARD=1\n'
                       'if [[ "${1:-}" == "settle" ]]; then\n'
                       '  [[ -x /usr/bin/udevadm ]] && /usr/bin/udevadm settle --timeout=5 || true\n'
                       'else\n'
@@ -2976,9 +2979,8 @@ jobs:
                       'fi\n'
                       f'for link in {bbyid}/*; do\n'
                       '  [[ -L "$link" && ! "$link" =~ -part[0-9]+$ ]] || continue\n'
-                      '  [[ -e "${link}-part1" ]] && continue\n'
                       '  real="$(readlink -f "$link")"\n'
-                      '  partprobe "$real" 2>/dev/null || partx -u "$real" 2>/dev/null || true\n'
+                      '  [[ -b "${real}p1" ]] || blockdev --rereadpt "$real" 2>/dev/null || partx -u "$real" 2>/dev/null || true\n'
                       '  for p in "${real}"p*; do\n'
                       '    [[ -b "$p" ]] || continue\n'
                       '    pn="${p#${real}p}"\n'

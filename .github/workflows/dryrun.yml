@@ -2435,6 +2435,7 @@ jobs:
                   senv["SYMBIONT_RUN_DIR"] = str(srun)
                   senv["SYMBIONT_VSOCK_CID"] = "1"
                   senv["SYMBIONT_VSOCK_INPUT_PORT"] = "15001"
+                  senv["SYMBIONT_ALLOW_SHM_FALLBACK"] = "1"
 
                   focus_events = []
                   focus_stop = _thsw.Event()

@@ -1877,7 +1877,9 @@ impl ViewerApp {
 
                 self.sync_source_geometry_on_frame(width, height);
 
-                if self.dmabuf.is_none() {
+                let allow_shm_fallback = self.dmabuf.is_none()
+                    && std::env::var("SYMBIONT_ALLOW_SHM_FALLBACK").as_deref() == Ok("1");
+                if self.dmabuf.is_none() && !allow_shm_fallback {
                     send_gh_release(raw_fd, generation, slot);
                     return Some(());
                 }
@@ -1913,26 +1915,46 @@ impl ViewerApp {
                             {
                                 self.retire_or_destroy_buffer(old_buf);
                             }
-                            let Some(ref dmabuf_global) = self.dmabuf else {
+                            let created = if let Some(ref dmabuf_global) = self.dmabuf {
+                                let params = dmabuf_global.create_params(&self.qh, ());
+                                params.add(
+                                    self.ring.fds[slot as usize].as_fd(),
+                                    0,
+                                    offset as u32,
+                                    stride,
+                                    (modifier >> 32) as u32,
+                                    (modifier & 0xFFFFFFFF) as u32,
+                                );
+                                params.create_immed(
+                                    width as i32,
+                                    height as i32,
+                                    fourcc,
+                                    Flags::empty(),
+                                    &self.qh,
+                                    (),
+                                )
+                            } else if allow_shm_fallback {
+                                let pool_size = (offset as i32).saturating_add((stride as i32).saturating_mul(height as i32));
+                                let pool = self.shm_state.wl_shm().create_pool(
+                                    self.ring.fds[slot as usize].as_fd(),
+                                    pool_size.max(4),
+                                    &self.qh,
+                                    (),
+                                );
+                                let buf = pool.create_buffer(
+                                    offset as i32,
+                                    width as i32,
+                                    height as i32,
+                                    stride as i32,
+                                    wl_shm::Format::Xrgb8888,
+                                    &self.qh,
+                                    (),
+                                );
+                                pool.destroy();
+                                buf
+                            } else {
                                 continue;
                             };
-                            let params = dmabuf_global.create_params(&self.qh, ());
-                            params.add(
-                                self.ring.fds[slot as usize].as_fd(),
-                                0,
-                                offset as u32,
-                                stride,
-                                (modifier >> 32) as u32,
-                                (modifier & 0xFFFFFFFF) as u32,
-                            );
-                            let created = params.create_immed(
-                                width as i32,
-                                height as i32,
-                                fourcc,
-                                Flags::empty(),
-                                &self.qh,
-                                (),
-                            );
                             self.ring.slot_wl_buffers.insert(
                                 key,
                                 (width, height, stride, offset, fourcc, modifier, created.clone()),

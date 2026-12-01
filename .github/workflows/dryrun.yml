@@ -673,7 +673,7 @@ jobs:
               fix_dir.mkdir()
               # Valódi 1-frame ProRes 422 HQ (bt709), ProRes 4444 alpha, ProRes 4444 no-alpha, DNxHR HQX MXF
               gen_specs = [
-                  ("edit_422.mov", ["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.04:r=25", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"], ("yuv422p10le",)),
+                  ("edit_422.mov", ["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.04:r=25", "-c:v", "prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", "-movflags", "+write_colr"], ("yuv422p10le",)),
                   ("logo_alpha.mov", ["-f", "lavfi", "-i", "color=c=red@0.5:s=320x180:d=0.04:r=25,format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"], ("yuva444p10le", "yuva444p12le")),
                   ("grade_444.mov", ["-f", "lavfi", "-i", "color=c=green:s=320x180:d=0.04:r=25,format=yuv444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "0", "-pix_fmt", "yuv444p10le"], ("yuv444p10le", "yuv444p12le")),
                   ("camera_clip.mxf", ["-f", "lavfi", "-i", "color=c=yellow:s=1920x1080:d=0.04:r=25", "-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le", "-f", "mxf"], ("yuv422p10le",)),
@@ -754,12 +754,12 @@ jobs:
                   assert any(
                       "edit_422.mov" in ln and "-profile:v main10" in ln
                       and "-color_primaries bt709" in ln and "-color_trc bt709" in ln
-                      and "-colorspace bt709" in ln and "-color_range tv" in ln
+                      and "-colorspace bt709" in ln
                       for ln in ff_lines
                   ), f"edit_422 main10 vagy bt709 color-tag hiányzik: {ff_args}"
                   assert any("grade_444.mov" in ln and "-profile:v rext" in ln for ln in ff_lines), f"grade_444 nem rext: {ff_args}"
                   assert any("Kliens Vágás 01.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"Kliens Vágás 01 nem main10: {ff_args}"
-                  assert any("camera_clip.mxf" in ln and "-profile:v main10" in ln for ln in ff_lines), f"camera_clip.mxf nem main10: {ff_args}"
+                  assert any("camera_clip.mxf" in ln and "-profile:v main10" in ln and "-color_range tv" in ln for ln in ff_lines), f"camera_clip.mxf main10 vagy color_range tv hiányzik: {ff_args}"
                   assert not any("logo_alpha.mov" in ln for ln in ff_lines), f"Alpha master nem mehet ffmpeg-re: {ff_args}"
                   assert not any("corrupt_probe.mov" in ln for ln in ff_lines), f"Korrupt klip nem érheti el az ffmpeg-et: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
@@ -4383,13 +4383,17 @@ jobs:
               if not bp.exists():
                   bp.parent.mkdir(parents=True, exist_ok=True)
                   bp.symlink_to("/usr/bin/true")
+          xdg_rt = pathlib.Path("/tmp/xdg-rt")
+          xdg_rt.mkdir(mode=0o700, exist_ok=True)
+          pathlib.Path("/root/ComfyUI").mkdir(parents=True, exist_ok=True)
+          sa_env = {**os.environ, "XDG_RUNTIME_DIR": str(xdg_rt), "HOME": "/root", "USER": "root"}
           for p in sorted(pathlib.Path("/src/configs").glob("*")):
               if p.suffix not in (".service", ".timer", ".socket"):
                   continue
               if p.name in user_units:
-                  subprocess.run(["systemd-analyze", "--user", "verify", str(usr_dir / p.name)], check=True)
+                  subprocess.run(["systemd-analyze", "--user", "verify", str(usr_dir / p.name)], env=sa_env, check=True)
               else:
-                  subprocess.run(["systemd-analyze", "verify", str(sys_dir / p.name)], check=True)
+                  subprocess.run(["systemd-analyze", "verify", str(sys_dir / p.name)], env=sa_env, check=True)
           print("OK [CachyOS-4] systemd-analyze verify minden unitra zöld!")
 
           # 5. 100% pacstrap csomagnév-audit élő [cachyos] + [core] + [extra] repók ellen (NULLA kihagyott csomag!)

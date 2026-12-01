@@ -546,15 +546,7 @@ impl SeatHandler for ViewerApp {
         &mut self.seat_state
     }
     fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: WlSeat) {
-        if self.seat.is_none() {
-            if let Some(ref ddm) = self.clip_dnd.manager {
-                self.clip_dnd.device = Some(ddm.get_data_device(&seat, qh, ()));
-            }
-            self.seat = Some(seat.clone());
-        }
-        if let Some(ref mgr) = self.pen.manager {
-            self.pen.seat = Some(mgr.get_tablet_seat(&seat, qh, ()));
-        }
+        self.attach_seat(&seat, qh);
     }
     fn new_capability(
         &mut self,
@@ -563,6 +555,7 @@ impl SeatHandler for ViewerApp {
         seat: WlSeat,
         capability: Capability,
     ) {
+        self.attach_seat(&seat, qh);
         if capability == Capability::Pointer {
             if let Ok(ptr) = self.seat_state.get_pointer(qh, &seat) {
                 if let Some(ref csm) = self.cursor_shape_manager {
@@ -1439,6 +1432,20 @@ impl ViewerApp {
         }
     }
 
+    pub fn attach_seat(&mut self, seat: &WlSeat, qh: &QueueHandle<Self>) {
+        if self.seat.is_none() {
+            if let Some(ref ddm) = self.clip_dnd.manager {
+                self.clip_dnd.device = Some(ddm.get_data_device(seat, qh, ()));
+            }
+            self.seat = Some(seat.clone());
+        }
+        if self.pen.seat.is_none() {
+            if let Some(ref mgr) = self.pen.manager {
+                self.pen.seat = Some(mgr.get_tablet_seat(seat, qh, ()));
+            }
+        }
+    }
+
     pub fn create_display_window(
         &mut self,
         display_id: u32,
@@ -2237,6 +2244,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         running: true,
         qh,
     };
+
+    let initial_seats: Vec<WlSeat> = app.seat_state.seats().collect();
+    let init_qh = app.qh.clone();
+    for seat in &initial_seats {
+        app.attach_seat(seat, &init_qh);
+    }
 
     app.ensure_input_stream();
 

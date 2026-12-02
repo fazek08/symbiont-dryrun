@@ -53,18 +53,6 @@ jobs:
           rustup component add clippy
           command -v mold >/dev/null 2>&1 && echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV" || true
 
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "8.0.x"
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: linux-nuget-v1-${{ hashFiles('guest/*.csproj') }}
-          restore-keys: linux-nuget-v1-
-
       - name: Static syntax, ShellCheck, Clippy, PowerShell AST, MSR/SMT, XML & Contract audit
         run: |
           set -euo pipefail
@@ -351,22 +339,49 @@ jobs:
               print("OK Élő Rust viewer -> AF_VSOCK (15001) kimenő InputPacket (Resize + Close + DragDropPath) drót-teszt zöld!")
           PY
 
-      - name: Publish SymbiontGuestCore.exe (.NET 8 win-x64 self-contained)
+      - name: Verify viewer ELF binary
         run: |
-          dotnet publish guest/SymbiontGuestCore.csproj \
-            -c Release -r win-x64 --self-contained true \
-            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o out/guest
           file viewer/target/release/symbiont-wayland-viewer | grep -q "ELF 64-bit"
-          file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
 
       - name: Collect & upload symbiont-binaries artifact
         uses: actions/upload-artifact@v4
         with:
           name: symbiont-binaries
           path: |
-            out/guest/SymbiontGuestCore.exe
             viewer/target/release/symbiont-wayland-viewer
             input_packet_fixture.bin
+
+  guest-exe-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Symbiont V6
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: linux-nuget-v1-${{ hashFiles('guest/*.csproj') }}
+          restore-keys: linux-nuget-v1-
+
+      - name: Publish SymbiontGuestCore.exe (.NET 8 win-x64 self-contained)
+        run: |
+          dotnet publish guest/SymbiontGuestCore.csproj \
+            -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o out/guest
+          file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
+
+      - name: Upload symbiont-guest-exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbiont-guest-exe
+          path: out/guest/SymbiontGuestCore.exe
 
   guesthouse-upstream:
     runs-on: ubuntu-latest
@@ -1502,14 +1517,14 @@ jobs:
           trap cleanup_zfs EXIT
 
           for img in n1 n2; do
-            truncate -s 768M "${TMP_ZFS}/${img}.img"
+            truncate -s 384M "${TMP_ZFS}/${img}.img"
           done
           for img in sp1 sp2; do
             truncate -s 64M "${TMP_ZFS}/${img}.img"
           done
           for img in pm1 pm2; do truncate -s 64M "${TMP_ZFS}/${img}.img"; done
           for img in p1 p2 p3; do
-            truncate -s 896M "${TMP_ZFS}/${img}.img"
+            truncate -s 512M "${TMP_ZFS}/${img}.img"
           done
           LO_N1=$(sudo losetup --find --show "${TMP_ZFS}/n1.img")
           LO_N2=$(sudo losetup --find --show "${TMP_ZFS}/n2.img")
@@ -1536,7 +1551,7 @@ jobs:
           sudo zfs create -o recordsize=64k -o compression=zstd-1 -o special_small_blocks=64k nitro/vm_os
           sudo zfs create -o casesensitivity=insensitive -o normalization=formD \
             -o recordsize=1M -o special_small_blocks=128k nitro/creative_projects
-          sudo zfs create -o recordsize=1M -o special_small_blocks=0 nitro/downloads
+          sudo zfs create -o recordsize=1M -o compression=off -o special_small_blocks=0 nitro/downloads
           sudo zfs create -o casesensitivity=insensitive -o normalization=formD -o recordsize=1M -o special_small_blocks=0 pool/creative_assets
           sudo zfs create -o recordsize=1M -o special_small_blocks=0 pool/vault_zpaq
           sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 pool/cold_downloads
@@ -1717,7 +1732,7 @@ jobs:
           echo "KEEP_EXPORT" | sudo tee /nitro/render_cache/export_queue/active.mov >/dev/null
           echo "STALE_CACHE" | sudo tee /nitro/render_cache/old_preview.tmp >/dev/null
           sudo touch -d "10 days ago" /nitro/render_cache/old_preview.tmp /nitro/render_cache/export_queue/active.mov
-          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=1240 status=none
+          sudo dd if=/dev/urandom of=/nitro/downloads/big_payload.bin bs=1M count=640 status=none
           sudo zpool sync nitro
           CAP=$(sudo zpool list -H -o cap nitro | tr -d '%')
           echo "Info [3B] nitro telítettség watermark teszt előtt: ${CAP}%"
@@ -2690,7 +2705,26 @@ jobs:
                   subprocess.run(["sudo", "journalctl", "-u", "symbiont-host-daemon.service", "-n", "30", "--no-pager"], capture_output=True, text=True).stdout
               )
               assert subprocess.run(["sudo", "test", "-S", str(_sd_run / "focus.sock"), "-a", "-S", str(_sd_run / "guest-ctrl.sock")]).returncode == 0, "PID 1 symbiont-host-daemon.service nem hozta létre a socketeket!"
-              print("OK [7E] Élő PID 1 systemd symbiont-host-daemon.service start + socket + clean stop smoke zöld!")
+              _p7e_script = tmp / "probe_7e.py"
+              _p7e_script.write_text(
+                  "import json, pathlib, socket, sys, time\n"
+                  "rd = pathlib.Path(sys.argv[1])\n"
+                  "for cmd in (b'FOCUS_OUT\\n', b'FOCUS_IN\\n'):\n"
+                  "    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:\n"
+                  "        s.settimeout(2.0); s.connect(str(rd / 'focus.sock')); s.sendall(cmd)\n"
+                  "    time.sleep(0.08)\n"
+                  "sf = rd / 'status.json'\n"
+                  "for _ in range(40):\n"
+                  "    if sf.is_file(): break\n"
+                  "    time.sleep(0.05)\n"
+                  "assert sf.is_file(), 'PID 1 daemon nem írta ki a status.json-t!'\n"
+                  "d = json.loads(sf.read_text(encoding='utf-8'))\n"
+                  "assert d.get('state') == 'STOPPED' and d.get('focused') is True and d.get('ram_target_mib') == 8192 and d.get('ram_max_mib') == 49152, d\n",
+                  encoding="utf-8",
+              )
+              _p7e = subprocess.run(["sudo", "python3", str(_p7e_script), str(_sd_run)], capture_output=True, text=True)
+              assert _p7e.returncode == 0, f"PID 1 7E FOCUS_IN -> status.json próba hiba:\n{_p7e.stdout}\n{_p7e.stderr}"
+              print("OK [7E] Élő PID 1 systemd symbiont-host-daemon.service start + socket + FOCUS_IN/status.json + clean stop zöld!")
           finally:
               subprocess.run(["sudo", "systemctl", "stop", "symbiont-host-daemon.service"], check=False)
               subprocess.run(["sudo", "rm", "-rf", str(_sd_sys / "symbiont-host-daemon.service"), str(_sd_d_ov)], check=False)
@@ -3761,6 +3795,13 @@ jobs:
                               "  if(argc > 2){\n"
                               "    uint64_t val = strtoull(argv[2], NULL, 10);\n"
                               "    if(write(fd,&val,8)!=8) return 3;\n"
+                              "    if(argc > 5){\n"
+                              "      for(int i=0;i<200 && access(argv[3],F_OK)!=0;i++) usleep(50000);\n"
+                              "      uint64_t val2 = strtoull(argv[4], NULL, 10);\n"
+                              "      if(write(fd,&val2,8)!=8) return 5;\n"
+                              "      for(int i=0;i<200 && access(argv[5],F_OK)!=0;i++) usleep(50000);\n"
+                              "      close(fd); return 0;\n"
+                              "    }\n"
                               "    char b[8]; ssize_t _r=read(fd,b,sizeof(b)); (void)_r; close(fd); return 0;\n"
                               "  }\n"
                               '  const char* m="SYMBIONT_VHOST_VSOCK_OK\\n"; if(write(fd,m,strlen(m))<0)return 3;\n'
@@ -3829,7 +3870,7 @@ jobs:
                           "echo SYMBIONT_MG_READY",
                           "i=0; while [ ! -f /mnt/render_cache/host_shrink_done ] && [ $i -lt 300 ]; do /bin/busybox sleep 0.1; i=$((i+1)); done",
                           "[ -f /mnt/render_cache/host_shrink_done ] || { echo SHRINK_SYNC_TIMEOUT; /bin/busybox poweroff -f; }",
-                          *(["/bin/vsock_probe 15053 100663296 && echo SYMBIONT_MG_DAEMON_MEM_SENT"] if use_vsock else []),
+                          *(["/bin/vsock_probe 15053 100663296 /mnt/render_cache/host_expand_done 369098752 /mnt/render_cache/host_balloon_done && echo SYMBIONT_MG_DAEMON_MEM_SENT"] if use_vsock else []),
                           "i=0; while [ ! -f /mnt/render_cache/host_balloon_done ] && [ $i -lt 300 ]; do /bin/busybox sleep 0.1; i=$((i+1)); done",
                           "[ -f /mnt/render_cache/host_balloon_done ] || { echo BALLOON_SYNC_TIMEOUT; /bin/busybox poweroff -f; }",
                           "echo SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK",
@@ -3947,6 +3988,7 @@ jobs:
                               _dmod_mg.LOW_FREE_TRIGGER = 160 * 1024 * 1024
                               _dmod_mg.TARGET_CUSHION = 224 * 1024 * 1024
                               _dmod_mg.SHRINK_TRIGGER = 288 * 1024 * 1024
+                              _dmod_mg.SHRINK_HYSTERESIS_SEC = 0.3
                               _dmod_mg.EXPAND_COOLDOWN_SEC = 0.05
 
                               _mbuf = bytearray()
@@ -3983,14 +4025,31 @@ jobs:
                                           b_hi = b_low
                                           for _ in range(100):
                                               b_hi = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
-                                              if dm.target_ram_bytes >= 416 * 1024 * 1024 and b_hi >= 416 * 1024 * 1024:
+                                              if dm.target_ram_bytes >= 448 * 1024 * 1024 and b_hi >= 432 * 1024 * 1024:
                                                   break
                                               await _aio_mg.sleep(0.1)
-                                          assert dm.target_ram_bytes >= 416 * 1024 * 1024 and b_hi >= 416 * 1024 * 1024, (
+                                          assert dm.target_ram_bytes >= 448 * 1024 * 1024 and b_hi >= 432 * 1024 * 1024, (
                                               f"SYMBIONT_DAEMON_LIVE_MICROGUEST: 64Hz scaler_loop nem növelte vissza a live guest RAM-ot "
                                               f"(guest_free={dm.guest_free_bytes}, target={dm.target_ram_bytes}, b_hi={b_hi})"
                                           )
-                                          print(f"OK [micro-guest] SYMBIONT_DAEMON_LIVE_MICROGUEST (daemon 64Hz scaler + vhost-vsock={use_vsock}): {b0//1048576}M -> {b_low//1048576}M -> {b_hi//1048576}M")
+                                          target_hi = dm.target_ram_bytes
+                                          await _aio_mg.sleep(0.35)
+                                          (mg_dir / "share-render_cache" / "host_expand_done").write_text("OK\n", encoding="utf-8")
+                                          if not use_vsock:
+                                              dm.guest_free_bytes = 352 * 1024 * 1024
+                                              dm.mem_event.set()
+                                          b_shrunk = b_hi
+                                          for _ in range(100):
+                                              b_shrunk = ql.qmp_exec(_qs, _mbuf, {"execute": "query-balloon"})["return"]["actual"]
+                                              if dm.target_ram_bytes <= target_hi - 32 * 1024 * 1024 and b_shrunk <= b_hi - 16 * 1024 * 1024:
+                                                  break
+                                              await _aio_mg.sleep(0.1)
+                                          assert dm.target_ram_bytes <= target_hi - 32 * 1024 * 1024 and b_shrunk <= b_hi - 16 * 1024 * 1024, (
+                                              f"SYMBIONT_DAEMON_LIVE_MICROGUEST: 64Hz scaler_loop nem zsugorította vissza a live guest RAM-ot "
+                                              f"(guest_free={dm.guest_free_bytes}, target={dm.target_ram_bytes}/{target_hi}, b_shrunk={b_shrunk}/{b_hi})"
+                                          )
+                                          (mg_dir / "share-render_cache" / "host_balloon_done").write_text("OK\n", encoding="utf-8")
+                                          print(f"OK [micro-guest] SYMBIONT_DAEMON_LIVE_MICROGUEST (daemon 64Hz expand+shrink + vhost-vsock={use_vsock}): {b0//1048576}M -> {b_low//1048576}M -> {b_hi//1048576}M -> {b_shrunk//1048576}M")
                                       finally:
                                           for _tk in (sc_task, vs_task):
                                               if _tk:
@@ -4544,7 +4603,32 @@ jobs:
               byte[] utf16 = System.Text.Encoding.Unicode.GetBytes(setModesCmd + "\0");
               if (utf16.Length < 20 || utf16[utf16.Length - 1] != 0 || utf16[utf16.Length - 2] != 0)
                   throw new Exception("SETMODES UTF-16LE null-terminált payload hibás!");
-              Console.WriteLine($"OK [2D] AppEntry JSON + StagedModes ({modes.Count} mód -> '{setModesCmd}') runtime teszt zöld!");
+              var extractIconFn = progT.GetMethod("ExtractHighResIcon", sbf2d)
+                  ?? throw new Exception("ExtractHighResIcon metódus nem található a Program osztályban!");
+              string probeExe = System.IO.Path.Combine(Environment.SystemDirectory, "notepad.exe");
+              var iconObj = extractIconFn.Invoke(null, new object[] { probeExe });
+              if (iconObj == null) throw new Exception($"ExtractHighResIcon('{probeExe}') null-t adott vissza!");
+              try {
+                  int iw = (int)iconObj.GetType().GetProperty("Width")!.GetValue(iconObj)!;
+                  int ih = (int)iconObj.GetType().GetProperty("Height")!.GetValue(iconObj)!;
+                  if (iw < 16 || ih < 16) throw new Exception($"ExtractHighResIcon érvénytelen méret: {iw}x{ih}");
+              } finally { (iconObj as IDisposable)?.Dispose(); }
+
+              string tmpAppDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "symbiont-2d-apps-" + Guid.NewGuid().ToString("N"));
+              System.IO.Directory.CreateDirectory(tmpAppDir);
+              try {
+                  string tmpJ = System.IO.Path.Combine(tmpAppDir, "apps.json.tmp");
+                  string finJ = System.IO.Path.Combine(tmpAppDir, "apps.json");
+                  System.IO.File.WriteAllText(tmpJ, appJson, System.Text.Encoding.UTF8);
+                  System.IO.File.Move(tmpJ, finJ, overwrite: true);
+                  if (System.IO.File.Exists(tmpJ) || !System.IO.File.Exists(finJ))
+                      throw new Exception("Atomi apps.json.tmp -> apps.json csere sikertelen!");
+                  using var jdoc2 = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(finJ, System.Text.Encoding.UTF8));
+                  if (jdoc2.RootElement[0].GetProperty("slug").GetString() != "ps")
+                      throw new Exception("apps.json visszaolvasás hibás!");
+              } finally { System.IO.Directory.Delete(tmpAppDir, recursive: true); }
+
+              Console.WriteLine($"OK [2D] AppEntry JSON + atomic apps.json + ExtractHighResIcon(notepad.exe) + StagedModes ({modes.Count} mód -> '{setModesCmd}') zöld!");
           }
 
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480), élő 5001/5002/5003 wire és PT_PEN matek tesztek zöldek!");

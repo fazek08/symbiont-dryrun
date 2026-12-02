@@ -2383,7 +2383,7 @@ jobs:
           printf '#!/usr/bin/env bash\nif [[ "$*" == *virtiofsd* ]]; then echo 6; else exit 0; fi\n' > "${TMP_ZFS}/hbin/pgrep"
           printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP_ZFS}/hbin/logger"
           chmod +x "${TMP_ZFS}/hbin"/*
-          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8"); s=s.replace("[[ ! -b \"/dev/zram${idx}\" ]]", f"[[ ! -e \"{sys.argv[1]}/zram${{idx}}\" ]]").replace("/nitro/vm_os/zram_s4_state", sys.argv[2]).replace("/proc/uptime", sys.argv[3]); pathlib.Path(sys.argv[4]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/hzram" "${TMP_ZFS}/hs4" "${TMP_ZFS}/h_uptime" "${TMP_ZFS}/health_real_zfs.sh"
+          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8"); s=s.replace("[[ ! -b \"/dev/zram${idx}\" ]]", "[[ ! -e \"" + sys.argv[1] + "/zram${idx}\" ]]").replace("/nitro/vm_os/zram_s4_state", sys.argv[2]).replace("/proc/uptime", sys.argv[3]); pathlib.Path(sys.argv[4]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/hzram" "${TMP_ZFS}/hs4" "${TMP_ZFS}/h_uptime" "${TMP_ZFS}/health_real_zfs.sh"
           chmod +x "${TMP_ZFS}/health_real_zfs.sh"
           sudo env PATH="${TMP_ZFS}/hbin:${PATH}" bash "${TMP_ZFS}/health_real_zfs.sh"
           sudo zpool offline pool "$LO_P3"

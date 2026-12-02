@@ -2683,13 +2683,13 @@ jobs:
               import time as _t7e
               subprocess.run(["sudo", "systemctl", "start", "symbiont-host-daemon.service"], check=True)
               for _ in range(60):
-                  if (_sd_run / "focus.sock").exists() and (_sd_run / "guest-ctrl.sock").exists():
+                  if subprocess.run(["sudo", "test", "-S", str(_sd_run / "focus.sock"), "-a", "-S", str(_sd_run / "guest-ctrl.sock")]).returncode == 0:
                       break
                   _t7e.sleep(0.05)
               assert subprocess.run(["systemctl", "is-active", "-q", "symbiont-host-daemon.service"]).returncode == 0, (
                   subprocess.run(["sudo", "journalctl", "-u", "symbiont-host-daemon.service", "-n", "30", "--no-pager"], capture_output=True, text=True).stdout
               )
-              assert (_sd_run / "focus.sock").exists() and (_sd_run / "guest-ctrl.sock").exists(), "PID 1 symbiont-host-daemon.service nem hozta létre a socketeket!"
+              assert subprocess.run(["sudo", "test", "-S", str(_sd_run / "focus.sock"), "-a", "-S", str(_sd_run / "guest-ctrl.sock")]).returncode == 0, "PID 1 symbiont-host-daemon.service nem hozta létre a socketeket!"
               print("OK [7E] Élő PID 1 systemd symbiont-host-daemon.service start + socket + clean stop smoke zöld!")
           finally:
               subprocess.run(["sudo", "systemctl", "stop", "symbiont-host-daemon.service"], check=False)

@@ -2663,6 +2663,38 @@ jobs:
               print("OK Minden symbiont-host-daemon.py runtime asyncio teszt zöld!")
 
           asyncio.run(asyncio.wait_for(run_tests(), timeout=30.0))
+
+          # 7E. Élő PID 1 systemd indítási smoke teszt a valódi configs/symbiont-host-daemon.service uniton
+          _sd_run = tmp / "pid1_daemon_run"
+          _sd_run.mkdir(parents=True, exist_ok=True)
+          _sd_sys = pathlib.Path("/run/systemd/system")
+          _sd_d_ov = _sd_sys / "symbiont-host-daemon.service.d"
+          _repo_dm = pathlib.Path("daemon/symbiont-host-daemon.py").resolve()
+          subprocess.run(["sudo", "mkdir", "-p", str(_sd_d_ov)], check=True)
+          subprocess.run(["sudo", "cp", "configs/symbiont-host-daemon.service", str(_sd_sys / "symbiont-host-daemon.service")], check=True)
+          subprocess.run(
+              ["sudo", "tee", str(_sd_d_ov / "ci.conf")],
+              input=f"[Service]\nEnvironment=SYMBIONT_RUN_DIR={_sd_run}\nExecStart=\nExecStart=/usr/bin/python3 {_repo_dm}\n",
+              text=True, check=True, stdout=subprocess.DEVNULL,
+          )
+          subprocess.run(["sudo", "systemctl", "daemon-reload"], check=True)
+          subprocess.run(["sudo", "systemctl", "stop", "symbiont-host-daemon.service"], check=False)
+          try:
+              import time as _t7e
+              subprocess.run(["sudo", "systemctl", "start", "symbiont-host-daemon.service"], check=True)
+              for _ in range(60):
+                  if (_sd_run / "focus.sock").exists() and (_sd_run / "guest-ctrl.sock").exists():
+                      break
+                  _t7e.sleep(0.05)
+              assert subprocess.run(["systemctl", "is-active", "-q", "symbiont-host-daemon.service"]).returncode == 0, (
+                  subprocess.run(["sudo", "journalctl", "-u", "symbiont-host-daemon.service", "-n", "30", "--no-pager"], capture_output=True, text=True).stdout
+              )
+              assert (_sd_run / "focus.sock").exists() and (_sd_run / "guest-ctrl.sock").exists(), "PID 1 symbiont-host-daemon.service nem hozta létre a socketeket!"
+              print("OK [7E] Élő PID 1 systemd symbiont-host-daemon.service start + socket + clean stop smoke zöld!")
+          finally:
+              subprocess.run(["sudo", "systemctl", "stop", "symbiont-host-daemon.service"], check=False)
+              subprocess.run(["sudo", "rm", "-rf", str(_sd_sys / "symbiont-host-daemon.service"), str(_sd_d_ov)], check=False)
+              subprocess.run(["sudo", "systemctl", "daemon-reload"], check=False)
           PY
 
   qemu-rt-and-parity:
@@ -3315,6 +3347,11 @@ jobs:
                   assert "zfs_arc_max=" in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8")
                   assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
                   assert (bmnt / "etc/zfs/zpool.cache").stat().st_size > 0
+                  _gen_rules = sorted((bmnt / "etc/udev/rules.d").glob("*.rules"))
+                  assert _gen_rules, "bootstrap.sh nem generált udev .rules fájlokat az /etc/udev/rules.d/ alá!"
+                  for _rf in _gen_rules:
+                      _rv = subprocess.run(["udevadm", "verify", str(_rf)], capture_output=True, text=True)
+                      assert _rv.returncode == 0, f"Generált udev szabály hibás ({_rf.name}): {_rv.stdout}{_rv.stderr}"
                   ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
                   for req_ch in ("mkinitcpio", "systemctl enable", "zfs"):
                       assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
@@ -4479,9 +4516,35 @@ jobs:
               }
           }
 
-          // 2D. apps.json szerződés-ellenőrzés (SymbiontGuestCore -> symbiont-host-daemon.py sync_windows_apps)
-          foreach (var field in new[] { "slug", "name", "displayId", "exec" }) {
-              if (!gSrc.Contains(field)) throw new Exception($"apps.json mező hiányzik a SymbiontGuestCore.cs-ből: {field}");
+          // 2D. Valódi AppEntry JSON szerializáció + StagedModes SETMODES parancsformátum runtime teszt (Reflection)
+          {
+              var sbf2d = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+              var appEntryT = typeof(InputPacket).Assembly.GetTypes().FirstOrDefault(t => t.Name == "AppEntry")
+                  ?? throw new Exception("AppEntry típus nem található a SymbiontGuestCore.dll-ben!");
+              var appObj = Activator.CreateInstance(appEntryT, new object[] { "ps", "Adobe Photoshop", 10, @"W:\Adobe\Photoshop.exe" })!;
+              string appJson = System.Text.Json.JsonSerializer.Serialize(new[] { appObj }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+              using var jdoc = System.Text.Json.JsonDocument.Parse(appJson);
+              var jitem = jdoc.RootElement[0];
+              if (jitem.GetProperty("slug").GetString() != "ps" ||
+                  jitem.GetProperty("name").GetString() != "Adobe Photoshop" ||
+                  jitem.GetProperty("displayId").GetInt32() != 10 ||
+                  jitem.GetProperty("exec").GetString() != @"W:\Adobe\Photoshop.exe")
+                  throw new Exception($"AppEntry JSON szerződés eltérés: {appJson}");
+
+              var stagedField = progT.GetField("StagedModes", sbf2d)
+                  ?? throw new Exception("StagedModes mező nem található a Program osztályban!");
+              var stagedObj = (System.Collections.IEnumerable)stagedField.GetValue(null)!;
+              var modes = stagedObj.Cast<object>().Select(x => x.ToString() ?? "").ToList();
+              if (modes.Count == 0) throw new Exception("StagedModes üres!");
+              foreach (var md in modes) {
+                  if (!System.Text.RegularExpressions.Regex.IsMatch(md, @"^\d+x\d+@\d+$"))
+                      throw new Exception($"Érvénytelen StagedModes formátum: '{md}'");
+              }
+              string setModesCmd = "SETMODES " + string.Join(",", modes);
+              byte[] utf16 = System.Text.Encoding.Unicode.GetBytes(setModesCmd + "\0");
+              if (utf16.Length < 20 || utf16[utf16.Length - 1] != 0 || utf16[utf16.Length - 2] != 0)
+                  throw new Exception("SETMODES UTF-16LE null-terminált payload hibás!");
+              Console.WriteLine($"OK [2D] AppEntry JSON + StagedModes ({modes.Count} mód -> '{setModesCmd}') runtime teszt zöld!");
           }
 
           Console.WriteLine("OK Windows natív ABI, multi-head reflow (0/2560/4480), élő 5001/5002/5003 wire és PT_PEN matek tesztek zöldek!");

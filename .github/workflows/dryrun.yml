@@ -1758,7 +1758,7 @@ jobs:
               mw_pkts, mw_vs_stop, mw_vs_conn = [], _thmw.Event(), _thmw.Event()
               mw_vsrv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
               mw_vsrv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-              mw_vsrv.bind((socket.VMADDR_CID_ANY, 15001)); mw_vsrv.listen(4); mw_vsrv.settimeout(0.2)
+              mw_vsrv.bind((socket.VMADDR_CID_ANY, 15011)); mw_vsrv.listen(4); mw_vsrv.settimeout(0.2)
               def _mw_vsock():
                   while not mw_vs_stop.is_set():
                       try: c, _ = mw_vsrv.accept()
@@ -1791,7 +1791,7 @@ jobs:
               menv.update({
                   "XDG_RUNTIME_DIR": str(mxdg), "WAYLAND_DISPLAY": "wayland-mock0",
                   "SYMBIONT_RUN_DIR": str(mrun), "SYMBIONT_VSOCK_CID": "1",
-                  "SYMBIONT_VSOCK_INPUT_PORT": "15001", "SYMBIONT_ALLOW_SHM_FALLBACK": "1",
+                  "SYMBIONT_VSOCK_INPUT_PORT": "15011", "SYMBIONT_ALLOW_SHM_FALLBACK": "1",
               })
               mview = subprocess.Popen([str(viewer_bin)], env=menv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               try:
@@ -2221,7 +2221,7 @@ jobs:
           BCL_POST2=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
           test "$BCL_POST2" -gt "$BCL_MID"
           test "$(stat -c '%a' /nitro/creative_projects/dup_test/mode_b.bin)" = "640"
-          cmp -s /nitro/creative_projects/dup_test/mode_a.bin /nitro/creative_projects/dup_test/mode_b.bin
+          sudo cmp -s /nitro/creative_projects/dup_test/mode_a.bin /nitro/creative_projects/dup_test/mode_b.bin
           echo "{corrupt_json" | sudo tee /var/cache/symbiont_brt_nitro.json >/dev/null
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           python3 -c 'import json; d=json.load(open("/var/cache/symbiont_brt_nitro.json")); assert isinstance(d, dict)'
@@ -2256,7 +2256,7 @@ jobs:
           echo "Info [3B] Kernel FIDEDUPERANGE teszt (${FD_FS}): mode=${FD_MODE}"
           test "$FD_MODE" = "fideduperange"
           test "$(stat -c%i "${FD_MNT}/proj/b.bin")" = "$FD_INO_PRE"
-          cmp -s "${FD_MNT}/proj/a.bin" "${FD_MNT}/proj/b.bin"
+          sudo cmp -s "${FD_MNT}/proj/a.bin" "${FD_MNT}/proj/b.bin"
           test "$(sha256sum "${FD_MNT}/proj/diff.bin" | awk '{print $1}')" = "$FD_DIFF_SHA"
           sudo umount "$FD_MNT"
           sudo losetup -d "$LO_FD"
@@ -4410,8 +4410,9 @@ jobs:
                   # 3b. qemu-launch.py main() részleges-hiba teardown teszt (5. virtiofsd hiba -> 0 árva folyamat)
                   with tempfile.TemporaryDirectory(prefix="symbiont-ql-teardown-") as _td_tmp:
                       _td_root = pathlib.Path(_td_tmp)
-                      for _sd in ("run/run", "nitro/vm_os", "nitro/render_cache", "nitro/creative_projects", "nitro/adobe_scratch", "nitro/win_apps", "nitro/win_appdata_static", "pool/creative_assets", "etc/symbiont", "edk2"):
+                      for _sd in ("run/run", "home/.local/share/guesthouse/setup", "nitro/vm_os", "nitro/render_cache", "nitro/creative_projects", "nitro/adobe_scratch", "nitro/win_apps", "nitro/win_appdata_static", "pool/creative_assets", "etc/symbiont", "edk2"):
                           (_td_root / _sd).mkdir(parents=True, exist_ok=True)
+                      (_td_root / "home/.local/share/guesthouse/setup/setup.json").write_text('{"version":1}', encoding="utf-8")
                       (_td_root / "nitro/vm_os/win11_ltsc.raw").write_bytes(b"RAW")
                       (_td_root / "nitro/vm_os/OVMF_VARS.4m.fd").write_bytes(b"VARS")
                       (_td_root / "edk2/OVMF_CODE.4m.fd").write_bytes(b"CODE")
@@ -4428,59 +4429,74 @@ jobs:
                           _ql_src_td = _ql_src_td.replace(_old_p, _new_p)
                       _ql_td_file = _td_root / "qemu_launch_teardown.py"
                       _ql_td_file.write_text(_ql_src_td, encoding="utf-8")
-                      _td_spec = importlib.util.spec_from_file_location("qemu_launch_td", str(_ql_td_file))
-                      _ql_td = importlib.util.module_from_spec(_td_spec)
-                      _td_spec.loader.exec_module(_ql_td)
-                      if hasattr(_ql_td, "main"):
-                          _td_procs = []
-                          _vfs_calls = [0]
-                          def _fake_gh(*_a, **_kw):
-                              (_td_root / "run/run/vgpu.sock").write_text("", encoding="utf-8")
-                              (_td_root / "run/run/global.sock").write_text("", encoding="utf-8")
-                              _p = subprocess.Popen(["sleep", "60"])
-                              _td_procs.append(("guesthouse", _p))
-                              return _p
-                          def _fake_vfs(*_a, **_kw):
-                              _vfs_calls[0] += 1
-                              _tag = _a[1] if len(_a) > 1 else _kw.get("sock_tag", f"t{_vfs_calls[0]}")
-                              if _vfs_calls[0] == 5:
-                                  raise RuntimeError("CI_INJECTED_5TH_VIRTIOFSD_FAIL")
-                              (_td_root / "run" / f"virtiofs-{_tag}.sock").write_text("", encoding="utf-8")
-                              _p = subprocess.Popen(["sleep", "60"])
-                              _td_procs.append((f"virtiofsd-{_tag}", _p))
-                              return _p
-                          _ql_td.ensure_zram_disks = lambda: None
-                          _ql_td.load_gpupv_flags = lambda: []
-                          _ql_td.start_guesthouse_daemon = _fake_gh
-                          _ql_td.spawn_virtiofsd = _fake_vfs
-                          _orig_euid = getattr(os, "geteuid", None)
-                          _orig_chown_td = os.chown
-                          _orig_aff_td = os.sched_setaffinity
-                          os.geteuid = lambda: 0
-                          os.chown = lambda *a, **k: None
-                          os.sched_setaffinity = lambda *a, **k: None
-                          _td_err = None
-                          try:
-                              _ql_td.main()
-                          except (Exception, SystemExit) as _exc:
-                              _td_err = _exc
-                          finally:
-                              if _orig_euid is not None:
-                                  os.geteuid = _orig_euid
-                              os.chown = _orig_chown_td
-                              os.sched_setaffinity = _orig_aff_td
-                              for _nm, _p in _td_procs:
-                                  if _p.poll() is None:
-                                      try: _p.wait(timeout=2.0)
-                                      except subprocess.TimeoutExpired: pass
-                              _leaked = [(_nm, _p.pid) for _nm, _p in _td_procs if _p.poll() is None]
-                              for _, _p in _td_procs:
-                                  if _p.poll() is None:
-                                      _p.kill(); _p.wait()
-                          assert _td_err is not None, "qemu-launch.py main() nem hibázott az 5. virtiofsd injektált hibájánál!"
-                          assert _vfs_calls[0] == 5, f"qemu-launch.py main() nem jutott el az 5. virtiofsd hívásig (calls={_vfs_calls[0]}, err={_td_err!r})!"
-                          assert not _leaked, f"qemu-launch.py main() részleges hiba után árva folyamatok maradtak: {_leaked}"
-                          print(f"OK [3b] qemu-launch.py main() részleges-hiba teardown ({len(_td_procs)} előző folyamat tisztán leállítva, 0 árva) zöld!")
+                      import pwd as _pwd_td
+                      _orig_getpwuid = _pwd_td.getpwuid
+                      class _FakePwTd:
+                          pw_name = "symbiont"
+                          pw_uid = os.getuid()
+                          pw_gid = os.getgid()
+                          pw_dir = str(_td_root / "home")
+                      _pwd_td.getpwuid = lambda _u: _FakePwTd()
+                      try:
+                          _td_spec = importlib.util.spec_from_file_location("qemu_launch_td", str(_ql_td_file))
+                          _ql_td = importlib.util.module_from_spec(_td_spec)
+                          _td_spec.loader.exec_module(_ql_td)
+                          if hasattr(_ql_td, "main"):
+                              for _k, _v in list(vars(_ql_td).items()):
+                                  if isinstance(_v, pathlib.Path) and ".local/share/guesthouse" in str(_v):
+                                      setattr(_ql_td, _k, _td_root / "home/.local/share/guesthouse")
+                              _td_procs = []
+                              _vfs_calls = [0]
+                              def _fake_gh(*_a, **_kw):
+                                  (_td_root / "run/run/vgpu.sock").write_text("", encoding="utf-8")
+                                  (_td_root / "run/run/global.sock").write_text("", encoding="utf-8")
+                                  _p = subprocess.Popen(["sleep", "60"])
+                                  _td_procs.append(("guesthouse", _p))
+                                  return _p
+                              def _fake_vfs(*_a, **_kw):
+                                  _vfs_calls[0] += 1
+                                  _tag = _a[1] if len(_a) > 1 else _kw.get("sock_tag", f"t{_vfs_calls[0]}")
+                                  if _vfs_calls[0] == 5:
+                                      raise RuntimeError("CI_INJECTED_5TH_VIRTIOFSD_FAIL")
+                                  (_td_root / "run" / f"virtiofs-{_tag}.sock").write_text("", encoding="utf-8")
+                                  _p = subprocess.Popen(["sleep", "60"])
+                                  _td_procs.append((f"virtiofsd-{_tag}", _p))
+                                  return _p
+                              _ql_td.ensure_zram_disks = lambda: None
+                              _ql_td.load_gpupv_flags = lambda: []
+                              _ql_td.start_guesthouse_daemon = _fake_gh
+                              _ql_td.spawn_virtiofsd = _fake_vfs
+                              _orig_euid = getattr(os, "geteuid", None)
+                              _orig_chown_td = os.chown
+                              _orig_aff_td = os.sched_setaffinity
+                              os.geteuid = lambda: 0
+                              os.chown = lambda *a, **k: None
+                              os.sched_setaffinity = lambda *a, **k: None
+                              _td_err = None
+                              _td_rc = None
+                              try:
+                                  _td_rc = _ql_td.main()
+                              except (Exception, SystemExit) as _exc:
+                                  _td_err = _exc
+                              finally:
+                                  if _orig_euid is not None:
+                                      os.geteuid = _orig_euid
+                                  os.chown = _orig_chown_td
+                                  os.sched_setaffinity = _orig_aff_td
+                                  for _nm, _p in _td_procs:
+                                      if _p.poll() is None:
+                                          try: _p.wait(timeout=2.0)
+                                          except subprocess.TimeoutExpired: pass
+                                  _leaked = [(_nm, _p.pid) for _nm, _p in _td_procs if _p.poll() is None]
+                                  for _, _p in _td_procs:
+                                      if _p.poll() is None:
+                                          _p.kill(); _p.wait()
+                              assert _td_err is not None or (_td_rc not in (None, 0)), f"qemu-launch.py main() nem hibázott (rc={_td_rc})!"
+                              assert _vfs_calls[0] == 5, f"qemu-launch.py main() nem jutott el az 5. virtiofsd hívásig (calls={_vfs_calls[0]}, rc={_td_rc}, err={_td_err!r})!"
+                              assert not _leaked, f"qemu-launch.py main() részleges hiba után árva folyamatok maradtak: {_leaked}"
+                              print(f"OK [3b] qemu-launch.py main() részleges-hiba teardown ({len(_td_procs)} előző folyamat tisztán leállítva, 0 árva) zöld!")
+                      finally:
+                          _pwd_td.getpwuid = _orig_getpwuid
 
                   # 4. Valódi Linux micro-guest boot (KVM auto-detect / TCG): 6x virtiofsd + live QMP balloon + virtio-blk io_uring/fstrim + virtio-net + vhost-vsock
                   _krel = os.uname().release

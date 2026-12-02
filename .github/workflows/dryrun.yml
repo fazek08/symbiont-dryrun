@@ -4870,7 +4870,7 @@ jobs:
                   _mk_sh = f'TARGET="{_mk_root}"\n' + m_mk.group(0)
                   subprocess.run(["bash", "-euo", "pipefail", "-c", _mk_sh], check=True)
                   _out_mk = subprocess.check_output(
-                      ["bash", "-euo", "pipefail", "-c", f'source "{_mk_root}/etc/mkinitcpio.conf"; echo "MODS=${{MODULES[*]}}"; echo "HOOKS=${{HOOKS[*]}}"'],
+                      ["bash", "-euo", "pipefail", "-c", 'source "$1"; echo "MODS=${MODULES[*]}"; echo "HOOKS=${HOOKS[*]}"', "_", str(_mk_root / "etc/mkinitcpio.conf")],
                       text=True,
                   )
                   _mods = next(l.split("=", 1)[1].split() for l in _out_mk.splitlines() if l.startswith("MODS="))

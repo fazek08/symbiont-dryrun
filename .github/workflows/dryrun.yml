@@ -1880,13 +1880,16 @@ jobs:
                       (0xFF000002, b"file:///nitro/creative_projects/Teszt%20Projekt/a.psd\r\n"),
                       (0xFF000003, b"file:///etc/passwd\r\n"),
                   ):
+                      mw_state["objs"][_off_id] = ("wl_data_offer", mw_state["data_dev_ver"])
                       mw_state["offer_payloads"][_off_id] = _uri_bytes
                       mw_dnd_ev.clear()
                       _dmsg = _wmsg(dd_id, 0, struct.pack("<I", _off_id)) + _wmsg(_off_id, 0, _wstr("text/uri-list"))
                       if mw_state["data_dev_ver"] >= 3:
                           _dmsg += _wmsg(_off_id, 1, struct.pack("<I", 3)) + _wmsg(_off_id, 2, struct.pack("<I", 1))
-                      _dmsg += _wmsg(dd_id, 1, struct.pack("<IIiiI", 30 + (_off_id & 0xF), surf_id, 120 * 256, 90 * 256, _off_id)) + _wmsg(dd_id, 4)
+                      _dmsg += _wmsg(dd_id, 1, struct.pack("<IIiiI", 30 + (_off_id & 0xF), surf_id, 120 * 256, 90 * 256, _off_id))
                       _mw_send(_dmsg)
+                      time.sleep(0.05)
+                      _mw_send(_wmsg(dd_id, 4))
                       mw_dnd_ev.wait(timeout=2.0)
                       _mw_send(_wmsg(dd_id, 2))
                       time.sleep(0.15)
@@ -1908,10 +1911,10 @@ jobs:
                       assert any(h[0] == 2 and abs(h[8] - 14.5) < 0.2 and abs(h[9] + 6.25) < 0.2 for h, _ in mw_pkts), f"Hiányzó/hibás MouseMoveRel(2): {[(h[0], h[8], h[9]) for h, _ in mw_pkts if h[0] == 2]}"
                   print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, tablet=OK, dnd=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
               finally:
-                  mw_stop.set(); mw_vs_stop.set()
                   mview.send_signal(signal.SIGTERM)
                   try: mvout, _ = mview.communicate(timeout=3)
                   except subprocess.TimeoutExpired: mview.kill(); mvout, _ = mview.communicate()
+                  mw_stop.set(); mw_vs_stop.set()
                   if mvout.strip(): print("--- [9e viewer log] ---\n" + mvout[-2000:])
                   assert "panicked" not in mvout.lower(), f"Mock Wayland viewer panic:\n{mvout}"
                   mw_fsrv.close(); mw_vsrv.close(); wl_srv.close()

@@ -3348,7 +3348,7 @@ jobs:
                   for _d in ("vm_os", "stage", "etc", "repo/scripts", "repo/guest"):
                       (groot / _d).mkdir(parents=True)
                   for _gf in ("autounattend.xml", "guest-setup.ps1"):
-                      (groot / "repo/guest" / _gf).write_text((pathlib.Path("guest") / _gf).read_text(encoding="utf-8"), encoding="utf-8")
+                      (groot / "repo/guest" / _gf).write_bytes((pathlib.Path("guest") / _gf).read_bytes())
                   ovmf_f = groot / "OVMF_VARS.4m.fd"; ovmf_f.write_bytes(b"OVMF")
                   win_iso = groot / "win11.iso"; win_iso.write_bytes(b"ISO")
                   gh_disk = groot / "gh_disk_link/disk.raw"

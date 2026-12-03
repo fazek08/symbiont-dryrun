@@ -1607,7 +1607,7 @@ jobs:
                                       if gv >= 2: out += _wmsg(nid, 1, _wstr("seat0"))
                                   elif gi == "wp_color_manager_v1":
                                       mw_state["cm_bound"] = True
-                                      for _it in (0, 1, 2, 3): out += _wmsg(nid, 0, struct.pack("<I", _it))
+                                      for _it in (0, 1, 2, 3, 4): out += _wmsg(nid, 0, struct.pack("<I", _it))
                                       for _ft in (0, 1, 2, 3, 4, 5, 6, 7): out += _wmsg(nid, 1, struct.pack("<I", _ft))
                                       for _tf in (1, 2, 5, 9, 10, 11, 13): out += _wmsg(nid, 2, struct.pack("<I", _tf))
                                       for _pr in (1, 6, 9): out += _wmsg(nid, 3, struct.pack("<I", _pr))
@@ -1708,7 +1708,9 @@ jobs:
                                   mw_state["cm_ops"].append(("mgr", op, len(body)))
                                   if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
                                   elif op in (1, 2, 3, 4, 5, 6) and len(body) >= 4:
-                                      nid = struct.unpack_from("<I", body, 0)[0]
+                                      a0 = struct.unpack_from("<I", body, 0)[0]
+                                      a1 = struct.unpack_from("<I", body, 4)[0] if len(body) >= 8 else None
+                                      nid = a1 if (op in (1, 2, 3) and a1 is not None and a0 in mw_state["objs"] and a1 not in mw_state["objs"]) else a0
                                       cmap = {1: "wp_color_management_output_v1", 2: "wp_color_management_surface_v1", 3: "wp_color_management_surface_feedback_v1", 4: "wp_image_description_creator_icc_v1", 5: "wp_image_description_creator_params_v1", 6: "wp_image_description_v1"}
                                       mw_state["objs"][nid] = (cmap[op], 1)
                                       if op == 5: mw_state["cm_creators"][nid] = {}

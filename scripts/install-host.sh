@@ -75,7 +75,7 @@ else
     else
         run_as_user git -C "$GH_SRC_DIR" pull --ff-only || true
     fi
-    run_as_user cargo build --release --features nvidia --manifest-path "${GH_SRC_DIR}/Cargo.toml"
+    run_as_user cargo build --release -p guesthouse-daemon --features nvidia --manifest-path "${GH_SRC_DIR}/Cargo.toml"
     install -m 0755 "${GH_SRC_DIR}/target/release/guesthouse-daemon" /usr/local/bin/guesthouse-daemon
     echo "[OK] /usr/local/bin/guesthouse-daemon telepítve."
 fi

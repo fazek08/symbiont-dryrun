@@ -202,13 +202,13 @@ jobs:
           prefix-key: viewer-v1
 
       - name: Install viewer build, mold linker & static audit dependencies
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::ForceIPv4=true)
           for attempt in 1 2 3; do
-            sudo apt-get "${APT_OPTS[@]}" update -qq || true
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+            timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
               shellcheck pkg-config build-essential mold libwayland-dev libxkbcommon-dev libdrm-dev libclang-dev; then
               break
             fi
@@ -577,13 +577,13 @@ jobs:
           prefix-key: guesthouse-v1
 
       - name: Install upstream Guesthouse build, mold linker & C++ VDD dependencies
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::ForceIPv4=true)
           for attempt in 1 2 3; do
-            sudo apt-get "${APT_OPTS[@]}" update -qq || true
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+            timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
               pkg-config build-essential g++ mold libwayland-dev libdrm-dev libclang-dev; then
               break
             fi
@@ -900,6 +900,12 @@ jobs:
           name: guesthouse-fake-frames
           path: _guesthouse/target/debug/examples/fake_frames
 
+      - name: Upload release guesthouse-daemon artifact (bare-metal ready)
+        uses: actions/upload-artifact@v4
+        with:
+          name: guesthouse-daemon
+          path: _guesthouse/target/release/guesthouse-daemon
+
   wayland-e2e:
     needs: [build, guesthouse-upstream]
     runs-on: ubuntu-latest
@@ -927,13 +933,13 @@ jobs:
           chmod +x viewer/target/release/symbiont-wayland-viewer _guesthouse/target/debug/examples/fake_frames
 
       - name: Install Headless Wayland (Weston, Sway, wl-clipboard, wtype) dependencies
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::ForceIPv4=true)
           for attempt in 1 2 3; do
-            sudo apt-get "${APT_OPTS[@]}" update -qq || true
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+            timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
               weston sway wl-clipboard wtype; then
               break
             fi
@@ -2546,14 +2552,14 @@ jobs:
           key: zpaqfranz-v1-${{ runner.os }}
 
       - name: Install ZRAM, ZFS, ZPAQ, media & daemon test dependencies
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::ForceIPv4=true)
           for attempt in 1 2 3; do
-            sudo apt-get "${APT_OPTS[@]}" update -qq || true
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
-              g++ zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g btrfs-progs xfsprogs ffmpeg desktop-file-utils virtiofsd; then
+            timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
+              g++ zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g btrfs-progs xfsprogs ffmpeg desktop-file-utils virtiofsd genisoimage; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 100
@@ -3362,13 +3368,23 @@ jobs:
                   _mk_g("nvidia-smi", "echo 615.88")
                   r_ni = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file)], capture_output=True, text=True)
                   assert r_ni.returncode != 0 and "--iso" in r_ni.stderr, f"guesthouse-import --iso gate hiba: {r_ni.stderr}"
-                  _mk_g("mkisofs", 'out=""; while [[ $# -gt 0 ]]; do if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi; done; [[ -n "$out" ]] && echo ISO > "$out"')
+                  # Valódi mkisofs (genisoimage) -> valódi ISO9660+Joliet image + loop-mount ellenőrzés
                   fq = gbin / "qemu-system-x86_64"; fq.symlink_to(_sys4.executable)
                   gcmd = f'{fq} -c "import time; time.sleep(1.2)" -object memory-backend-file,id=gpio,size=64G,mem-path=/dev/shm/gpupv-iomem,share=on -chardev socket,id=gpg,fd=20 -chardev socket,id=gpv,fd=21 -device vmbus-bridge -device gpupv-global,chardev=gpg,iomem=gpio -device gpupv-render,chardev=gpv'
-                  r_ok = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--iso", str(win_iso), "--gh-disk", str(gh_disk), "--gh-cmd", gcmd], capture_output=True, text=True, timeout=15)
+                  r_ok = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--iso", str(win_iso), "--gh-disk", str(gh_disk), "--gh-cmd", gcmd], capture_output=True, text=True, timeout=20)
                   assert r_ok.returncode == 0, f"guesthouse-import E2E hiba:\n{r_ok.stdout}\n{r_ok.stderr}"
                   assert gh_disk.is_symlink() and gh_disk.resolve() == (groot / "vm_os/win11_ltsc.raw").resolve()
-                  assert (groot / "stage/autounattend.xml").is_file() and (groot / "stage/guest-setup.ps1").is_file() and (groot / "vm_os/symbiont-setup.iso").is_file()
+                  iso_p = groot / "vm_os/symbiont-setup.iso"
+                  assert (groot / "stage/autounattend.xml").is_file() and (groot / "stage/guest-setup.ps1").is_file() and iso_p.is_file()
+                  iso_lbl = subprocess.check_output(["blkid", "-s", "LABEL", "-o", "value", str(iso_p)], text=True).strip()
+                  assert iso_lbl == "SYMB_SETUP", f"Valódi symbiont-setup.iso label eltérés: {iso_lbl!r}"
+                  iso_mnt = groot / "iso_mnt"; iso_mnt.mkdir()
+                  subprocess.run(["sudo", "mount", "-o", "loop,ro", str(iso_p), str(iso_mnt)], check=True)
+                  try:
+                      assert (iso_mnt / "autounattend.xml").read_bytes() == pathlib.Path("guest/autounattend.xml").read_bytes(), "ISO autounattend.xml tartalom eltérés!"
+                      assert (iso_mnt / "guest-setup.ps1").read_bytes() == pathlib.Path("guest/guest-setup.ps1").read_bytes(), "ISO guest-setup.ps1 tartalom eltérés (Joliet/BOM hiba)!"
+                  finally:
+                      subprocess.run(["sudo", "umount", str(iso_mnt)], check=False)
                   ef = json.loads((groot / "etc/gpupv-flags.json").read_text(encoding="utf-8"))
                   assert any("mem-path=/proc/self/fd/12" in x for x in ef) and any("/run/symbiont/run/vgpu.sock" in x for x in ef), ef
                   print("OK guesthouse-import.sh teljes bash wrapper (580 FAIL + --iso FAIL + E2E pgrep/ISO/symlink) zöld!")
@@ -4063,13 +4079,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install QEMU, VirtIO-FS, ZFS, MIME & parity dependencies
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::ForceIPv4=true)
+          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::ForceIPv4=true)
           for attempt in 1 2 3; do
-            sudo apt-get "${APT_OPTS[@]}" update -qq || true
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -qq \
+            timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
+            if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
               gcc zfsutils-linux psmisc dosfstools gdisk qemu-system-x86 ovmf virtiofsd xdg-utils desktop-file-utils shared-mime-info libfile-mimeinfo-perl busybox-static cpio; then
               break
             fi
@@ -4740,6 +4756,12 @@ jobs:
                   ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
                   for req_ch in ("mkinitcpio", "systemctl enable", "zfs"):
                       assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
+                  bs_misc = (logs / "bs_misc.log").read_text(encoding="utf-8")
+                  assert f"efibootmgr -c -d {lo_nvme[0]} -p 1 -L ZFSBootMenu Primary -l \\EFI\\ZBM\\VMLINUZ.EFI" in bs_misc, f"Primary efibootmgr hívás hibás:\n{bs_misc}"
+                  assert f"efibootmgr -c -d {lo_nvme[1]} -p 1 -L ZFSBootMenu Mirror -l \\EFI\\ZBM\\VMLINUZ.EFI" in bs_misc, f"Mirror efibootmgr hívás hibás:\n{bs_misc}"
+                  # Élő ZFSBootMenu EFI letöltési URL ellenőrzése (HTTP 200)
+                  _zbm_hdr = subprocess.run(["/usr/bin/curl", "-fsIL", "--max-time", "15", "https://get.zfsbootmenu.org/efi"], capture_output=True, text=True)
+                  assert _zbm_hdr.returncode == 0, f"ZFSBootMenu EFI URL nem elérhető: {_zbm_hdr.stderr}"
               finally:
                   subprocess.run(["sudo", "umount", "-lf", str(befi_mir)], check=False, stderr=subprocess.DEVNULL)
                   subprocess.run(["sudo", "umount", "-Rlf", str(bmnt)], check=False, stderr=subprocess.DEVNULL)

@@ -6480,7 +6480,7 @@ jobs:
             if ($ctxtAll -notmatch [regex]::Escape($dcmd)) { throw "symbiont-boot-init.ps1 ZRAM csatolás hiányzik ($dcmd)!" }
           }
           # 2. boot idempotencia: már online lemezek és már kiosztott P:/Q: betűjelek mellett sem dobhat hibát
-          $biHarness2 = $biHarness -replace "IsOffline = \$true", "IsOffline = `$false" -replace "DriveLetter = \$null", 'DriveLetter = "P:"' -replace 'DriveLetter = "E:"', 'DriveLetter = "Q:"'
+          $biHarness2 = $biHarness.Replace('IsOffline = $true', 'IsOffline = $false').Replace('DriveLetter = $null', 'DriveLetter = "P:"').Replace('DriveLetter = "E:"', 'DriveLetter = "Q:"')
           $biHFile2 = Join-Path $sb "run_boot_init_idemp.ps1"
           Set-Content -Path $biHFile2 -Value $biHarness2 -Encoding utf8BOM
           Remove-Item $errLog, $cmdLog -Force -ErrorAction SilentlyContinue
@@ -6610,6 +6610,7 @@ jobs:
       - name: CachyOS live repo & config parity (pacman-conf, zram-generator, systemd-analyze, 100% pacstrap repo check)
         run: |
           set -euo pipefail
+          sudo modprobe zram
           cat <<'PY' > /tmp/cachy_audit.py
           import configparser, os, pathlib, re, shutil, subprocess, tempfile
 

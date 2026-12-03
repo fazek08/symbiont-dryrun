@@ -513,6 +513,8 @@ jobs:
       - name: Collect & upload symbiont-binaries artifact
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
+          compression-level: 9
           name: symbiont-binaries
           path: |
             viewer/target/release/symbiont-wayland-viewer
@@ -548,6 +550,8 @@ jobs:
       - name: Upload symbiont-guest-exe artifact
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
+          compression-level: 9
           name: symbiont-guest-exe
           path: out/guest/SymbiontGuestCore.exe
 
@@ -651,6 +655,7 @@ jobs:
               ], check=True)
           PY
           cargo build --manifest-path _guesthouse/Cargo.toml -p guesthouse-daemon --example fake_frames --features nvidia
+          strip --strip-debug _guesthouse/target/debug/examples/fake_frames || true
 
       - name: Compile & run upstream Guesthouse Windows Display C++ unit tests on Linux
         run: |
@@ -897,12 +902,16 @@ jobs:
       - name: Upload upstream fake_frames binary artifact
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
+          compression-level: 9
           name: guesthouse-fake-frames
           path: _guesthouse/target/debug/examples/fake_frames
 
       - name: Upload release guesthouse-daemon artifact (bare-metal ready)
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
+          compression-level: 9
           name: guesthouse-daemon
           path: _guesthouse/target/release/guesthouse-daemon
 

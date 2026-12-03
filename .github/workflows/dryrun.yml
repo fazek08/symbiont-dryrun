@@ -4248,7 +4248,9 @@ jobs:
                   assert rc == 0
                   if not missing_ctrl:
                       assert guest_lines == ["PREPARE_S4", "HIBERNATE_NOW"], f"Hibás guest S4 szekvencia: {guest_lines}"
-                  assert "system_wakeup" in qmp_cmds and "balloon" in qmp_cmds and "quit" in qmp_cmds
+                      assert "system_wakeup" in qmp_cmds and "balloon" in qmp_cmds and "quit" in qmp_cmds, f"Hibás QMP szekvencia: {qmp_cmds}"
+                  else:
+                      assert "system_wakeup" in qmp_cmds and "system_powerdown" in qmp_cmds and "quit" in qmp_cmds, f"Hibás no-ctrl QMP fallback: {qmp_cmds}"
                   assert sync_log.read_text(encoding="utf-8").strip() == "SYNCED"
                   if trigger_timeout or missing_ctrl:
                       assert "system_powerdown" in qmp_cmds

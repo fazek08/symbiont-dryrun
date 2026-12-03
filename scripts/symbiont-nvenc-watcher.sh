@@ -59,6 +59,7 @@ transcode_file() {
     [[ -f "$src" ]] || return 0
 
     local stable_count=0
+    local zero_count=0
     local prev_size=-1
     while [[ "$stable_count" -lt 2 ]]; do
         [[ -f "$src" ]] || return 0
@@ -66,8 +67,17 @@ transcode_file() {
         cur_size="$(stat -c%s "$src" 2>/dev/null || echo 0)"
         if [[ "$cur_size" -gt 0 && "$cur_size" -eq "$prev_size" ]] && ! has_open_fd "$src"; then
             stable_count=$((stable_count + 1))
+            zero_count=0
+        elif [[ "$cur_size" -eq 0 ]] && ! has_open_fd "$src"; then
+            zero_count=$((zero_count + 1))
+            stable_count=0
+            if [[ "$zero_count" -ge 2 ]]; then
+                mv -f "$src" "${FAILED_DIR}/${fname}" 2>/dev/null || true
+                return 0
+            fi
         else
             stable_count=0
+            zero_count=0
         fi
         prev_size="$cur_size"
         sleep 3

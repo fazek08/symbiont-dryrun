@@ -1516,7 +1516,7 @@ jobs:
                   "cli": None, "objs": {1: ("wl_display", 1)}, "xdg_to_surf": {},
                   "pending_buf": {}, "pending_cb": {}, "active_surf": None,
                   "pointer_id": None, "rel_ptr_id": None, "data_dev_id": None, "data_dev_ver": 3,
-                  "tablet_seat_id": None, "tablet_id": 0xFF000010, "tool_id": 0xFF000011,
+                  "tablet_seat_id": None, "tablet_id": 0xFF000000, "tool_id": 0xFF000001,
                   "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "acked": 0, "unknown_ops": [],
                   "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
               }
@@ -1877,8 +1877,8 @@ jobs:
                   dd_id = mw_state["data_dev_id"]
                   assert dd_id, "Viewer nem hozott létre wl_data_device objektumot!"
                   for _off_id, _uri_bytes in (
-                      (0xFF000020, b"file:///nitro/creative_projects/Teszt%20Projekt/a.psd\r\n"),
-                      (0xFF000021, b"file:///etc/passwd\r\n"),
+                      (0xFF000002, b"file:///nitro/creative_projects/Teszt%20Projekt/a.psd\r\n"),
+                      (0xFF000003, b"file:///etc/passwd\r\n"),
                   ):
                       mw_state["offer_payloads"][_off_id] = _uri_bytes
                       mw_dnd_ev.clear()
@@ -1912,6 +1912,7 @@ jobs:
                   mview.send_signal(signal.SIGTERM)
                   try: mvout, _ = mview.communicate(timeout=3)
                   except subprocess.TimeoutExpired: mview.kill(); mvout, _ = mview.communicate()
+                  if mvout.strip(): print("--- [9e viewer log] ---\n" + mvout[-2000:])
                   assert "panicked" not in mvout.lower(), f"Mock Wayland viewer panic:\n{mvout}"
                   mw_fsrv.close(); mw_vsrv.close(); wl_srv.close()
                   mw_thr.join(timeout=2)

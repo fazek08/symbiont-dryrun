@@ -2975,6 +2975,10 @@ jobs:
           sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/maint_real_zfs.sh"
           test "$(sudo zfs list -H -t snapshot -o name nitro/root/cachyos | grep -c @pre-upd-)" -eq 5
           test "$(sudo zfs list -H -t snapshot -o name nitro/vm_os | grep -c @pre-upd-)" -eq 5
+          for _ in $(seq 1 40); do sudo zpool status nitro | grep -q "trimming" || break; sleep 0.25; done
+          if [[ ! -s "${TMP_ZFS}/mstate/last_scrub_nitro" ]]; then
+            sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/maint_real_zfs.sh"
+          fi
           test -s "${TMP_ZFS}/mstate/last_scrub_nitro"
           sudo zpool status nitro | grep -qi "scrub"
           # Valódi loopback ZFS + valódi /dev/zram0..3 + valódi /nitro/vm_os/zram_s4_state elleni symbiont-health.sh teszt

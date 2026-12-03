@@ -1517,7 +1517,7 @@ jobs:
                   "pending_buf": {}, "pending_cb": {}, "active_surf": None,
                   "pointer_id": None, "rel_ptr_id": None, "data_dev_id": None, "data_dev_ver": 3,
                   "tablet_seat_id": None, "tablet_id": 0xFF000010, "tool_id": 0xFF000011,
-                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None,
+                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "acked": 0, "unknown_ops": [],
                   "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
               }
               mw_surf_ev = _thmw.Event()
@@ -1634,6 +1634,11 @@ jobs:
                                   elif op == 3 and len(body) >= 4:
                                       mw_state["pending_cb"][oid] = struct.unpack_from("<I", body, 0)[0]
                                   elif op == 6:
+                                      if oid in mw_state["surf_to_xdg_tl"] and mw_state["acked"] == 0:
+                                          _xid, _tlid = mw_state["surf_to_xdg_tl"][oid]
+                                          if mw_state.get("output_id"):
+                                              out += _wmsg(oid, 0, struct.pack("<I", mw_state["output_id"]))
+                                          out += _wmsg(_tlid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _wmsg(_xid, 0, struct.pack("<I", 2))
                                       cb = mw_state["pending_cb"].pop(oid, None)
                                       if cb:
                                           mw_state["ts"] += 16
@@ -1656,8 +1661,12 @@ jobs:
                                       mw_state["active_surf"] = mw_state["xdg_to_surf"].get(oid)
                                       if mw_state["active_surf"] and mw_state["output_id"]:
                                           out += _wmsg(mw_state["active_surf"], 0, struct.pack("<I", mw_state["output_id"]))
+                                      if mw_state["active_surf"]:
+                                          mw_state["surf_to_xdg_tl"][mw_state["active_surf"]] = (oid, nid)
                                       out += _wmsg(nid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _wmsg(oid, 0, struct.pack("<I", 1))
                                       mw_surf_ev.set()
+                                  elif op == 4:
+                                      mw_state["acked"] += 1
                               elif iface == "wl_seat":
                                   if op == 0 and len(body) >= 4:
                                       nid = struct.unpack_from("<I", body, 0)[0]
@@ -1705,11 +1714,11 @@ jobs:
                                   elif op == 1:
                                       out += _wmsg(1, 1, struct.pack("<I", oid))
                               elif iface == "wp_color_manager_v1":
-                                  mw_state["cm_ops"].append(("mgr", op, len(body)))
+                                  a0 = struct.unpack_from("<I", body, 0)[0] if len(body) >= 4 else None
+                                  a1 = struct.unpack_from("<I", body, 4)[0] if len(body) >= 8 else None
+                                  mw_state["cm_ops"].append(("mgr", op, a0, a1))
                                   if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
-                                  elif op in (1, 2, 3, 4, 5, 6) and len(body) >= 4:
-                                      a0 = struct.unpack_from("<I", body, 0)[0]
-                                      a1 = struct.unpack_from("<I", body, 4)[0] if len(body) >= 8 else None
+                                  elif op in (1, 2, 3, 4, 5, 6) and a0 is not None:
                                       nid = a1 if (op in (1, 2, 3) and a1 is not None and a0 in mw_state["objs"] and a1 not in mw_state["objs"]) else a0
                                       cmap = {1: "wp_color_management_output_v1", 2: "wp_color_management_surface_v1", 3: "wp_color_management_surface_feedback_v1", 4: "wp_image_description_creator_icc_v1", 5: "wp_image_description_creator_params_v1", 6: "wp_image_description_v1"}
                                       mw_state["objs"][nid] = (cmap[op], 1)
@@ -1752,6 +1761,8 @@ jobs:
                                   elif op == 1 and len(body) >= 4: mw_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_subsurface", 1)
                               elif (iface in ("wl_buffer", "wp_viewport", "xdg_toplevel", "zwp_relative_pointer_v1", "wp_image_description_v1", "zwp_tablet_v2", "zwp_tablet_seat_v2", "wl_region", "wl_subsurface", "zwp_locked_pointer_v1", "zwp_confined_pointer_v1", "zwp_keyboard_shortcuts_inhibitor_v1") and op == 0) or (iface in ("wl_pointer", "zwp_tablet_tool_v2") and op == 1):
                                   out += _wmsg(1, 1, struct.pack("<I", oid))
+                              elif iface == "unknown":
+                                  mw_state["unknown_ops"].append((oid, op, len(body)))
                           if out:
                               _mw_send(bytes(out))
                   finally:
@@ -1798,7 +1809,7 @@ jobs:
               menv.update({
                   "XDG_RUNTIME_DIR": str(mxdg), "WAYLAND_DISPLAY": "wayland-mock0",
                   "SYMBIONT_RUN_DIR": str(mrun), "SYMBIONT_VSOCK_CID": "1",
-                  "SYMBIONT_VSOCK_INPUT_PORT": "15011", "SYMBIONT_ALLOW_SHM_FALLBACK": "1",
+                  "SYMBIONT_VSOCK_INPUT_PORT": "15011", "SYMBIONT_ALLOW_SHM_FALLBACK": "1", "RUST_LOG": "debug",
               })
               mview = subprocess.Popen([str(viewer_bin)], env=menv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               try:
@@ -1830,7 +1841,7 @@ jobs:
                           break
                       time.sleep(0.05)
                   assert mw_state["cm_bound"], "Viewer nem bindolta a wp_color_manager_v1 protokollt!"
-                  assert len(mw_state["cm_created"]) >= 1 and len(mw_state["cm_set"]) >= 1, f"wp_color_management_v1 nem állított image_description-t: created={mw_state['cm_created']}, set={mw_state['cm_set']}, cm_ops={mw_state['cm_ops']}"
+                  assert len(mw_state["cm_created"]) >= 1 and len(mw_state["cm_set"]) >= 1, f"wp_color_management_v1 nem állított image_description-t: created={mw_state['cm_created']}, set={mw_state['cm_set']}, cm_ops={mw_state['cm_ops']}, acked={mw_state['acked']}, unknown={mw_state['unknown_ops']}, mview_rc={mview.poll()}"
 
                   # 2. Lazy AF_VSOCK 15001 ébresztés wl_pointer.enter + motion-nel
                   surf_id, ptr_id = mw_state["active_surf"], mw_state["pointer_id"]

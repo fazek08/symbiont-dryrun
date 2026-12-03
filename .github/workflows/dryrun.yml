@@ -4756,8 +4756,8 @@ jobs:
                   ch_txt = (logs / "chroot_in.sh").read_text(encoding="utf-8")
                   for req_ch in ("mkinitcpio", "systemctl enable", "zfs"):
                       assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
-                  assert f"efibootmgr -c -d {lo_nvme[0]} -p 1 -L ZFSBootMenu Primary -l \\EFI\\ZBM\\VMLINUZ.EFI" in ch_txt, f"Primary efibootmgr hívás hibás:\n{ch_txt}"
-                  assert f"efibootmgr -c -d {lo_nvme[1]} -p 1 -L ZFSBootMenu Mirror -l \\EFI\\ZBM\\VMLINUZ.EFI" in ch_txt, f"Mirror efibootmgr hívás hibás:\n{ch_txt}"
+                  assert f'efibootmgr -c -d "{lo_nvme[0]}" -p 1 -L "ZFSBootMenu Primary" -l "\\EFI\\ZBM\\VMLINUZ.EFI"' in ch_txt, f"Primary efibootmgr hívás hibás:\n{ch_txt}"
+                  assert f'efibootmgr -c -d "{lo_nvme[1]}" -p 1 -L "ZFSBootMenu Mirror" -l "\\EFI\\ZBM\\VMLINUZ.EFI"' in ch_txt, f"Mirror efibootmgr hívás hibás:\n{ch_txt}"
                   # Élő ZFSBootMenu EFI letöltési URL ellenőrzése (HTTP 200)
                   _zbm_hdr = subprocess.run(["/usr/bin/curl", "-fsIL", "--max-time", "15", "https://get.zfsbootmenu.org/efi"], capture_output=True, text=True)
                   assert _zbm_hdr.returncode == 0, f"ZFSBootMenu EFI URL nem elérhető: {_zbm_hdr.stderr}"

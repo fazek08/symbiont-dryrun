@@ -109,10 +109,22 @@ jobs:
                   except SyntaxError as exc:
                       errors.append(f"{wf}: beágyazott Python blokk #{idx} SyntaxError (sor {exc.lineno}): {exc.msg}")
 
-              for m_wpy in re.finditer(
+              # GitHub Actions kifejezés-őr (védelem nem-Actions sablon-ütközések ellen)
+              _gha_roots = ("github.", "inputs.", "runner.", "env.", "secrets.", "vars.", "matrix.", "needs.", "steps.", "jobs.", "strategy.", "hashFiles(", "format(", "toJSON(", "fromJSON(", "contains(", "startsWith(", "endsWith(", "join(", "always(", "success(", "failure(", "cancelled(")
+              _gha_re = re.compile(r"\$" + r"\{\{(.*?)\}\}", re.S)
+              for _em in _gha_re.finditer(txt):
+                  _expr = _em.group(1).strip()
+                  if not any(_expr.startswith(_r) for _r in _gha_roots):
+                      _eln = txt.count("\n", 0, _em.start()) + 1
+                      errors.append(f"{wf}:{_eln}: érvénytelen/nem-Actions GHA-kifejezés: {_expr!r}")
+
+              _wpy_matches = list(re.finditer(
                   r"(?m)^\s+- name: Live Cross-OS Python daemon[^\n]*\n\s+shell: pwsh\n\s+run: \|\n\s+\$ErrorActionPreference = [^\n]+\n\s+@'\n(.*?)\n\s+'@\s*\|\s*Set-Content -Path _win_cross_e2e\.py",
                   txt, re.S,
-              ):
+              ))
+              if "Live Cross-OS Python daemon" in txt and not _wpy_matches:
+                  errors.append(f"{wf}: Live Cross-OS Python daemon blokk jelen van, de az AST regex nem illett rá!")
+              for m_wpy in _wpy_matches:
                   try:
                       ast.parse(textwrap.dedent(m_wpy.group(1)))
                   except SyntaxError as exc:
@@ -997,6 +1009,8 @@ jobs:
                       conn.send(cursor_shape)
                       cursor_move = struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 120, 80, 1)
                       conn.send(cursor_move)
+                      cursor_hide = struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 120, 80, 0)
+                      conn.send(cursor_hide)
 
 
                       # GH_MSG_RING (kind=2, SCM_RIGHTS memfd) + GH_MSG_FRAME SDR & CICP ST.2084 PQ (transfer=16)
@@ -1040,7 +1054,7 @@ jobs:
                               if rel2 >= 2: break
                       assert rel2 >= 2, f"Multi-head CLOSE_HEAD 1 után head 2 nem küldött RELEASE-t (rel2={rel2})!"
                       with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _vs4:
-                          _vs4.settimeout(2.0); _vs4.connect(str(viewer_sock)); _vs4.sendall(b"CLIPBOARD_SET aGVsbG8=\nCLIPBOARD_SET !!!bad_b64!!!\n")
+                          _vs4.settimeout(2.0); _vs4.connect(str(viewer_sock)); _vs4.sendall(b"CLIPBOARD_SET aGVsbG8=\nCLIPBOARD_SET !!!bad_b64!!!\nOPEN_HEAD\nUNKNOWN_CMD 1 2\n")
                       time.sleep(0.05)
                       conn.send(b"GHFR\x02\x00"); conn.send(struct.pack("<4sHHI", b"GHFR", 2, 99, 0)); time.sleep(0.1)
                       assert viewer.poll() is None
@@ -1375,8 +1389,13 @@ jobs:
                           # 1. Valódi zwlr_virtual_pointer_v1 mozgatás (abs + rel) + bal kattintás (MouseMoveAbs + MouseButton)
                           _vp_move_abs(cx + 5, cy + 5)
                           time.sleep(0.05)
+                          _pre_rel_n = len(parsed_pkts)
                           _vp_move_rel(12, -8)
-                          time.sleep(0.05)
+                          for _ in range(30):
+                              if any(h[0] in (1, 2) for h, _ in parsed_pkts[_pre_rel_n:]):
+                                  break
+                              time.sleep(0.05)
+                          assert any(h[0] in (1, 2) for h, _ in parsed_pkts[_pre_rel_n:]), "zwlr_virtual_pointer_v1 relatív motion nem generált pointer eseményt!"
                           _vp_btn(0x110, 1)
                           time.sleep(0.05)
                           _vp_btn(0x110, 0)
@@ -1517,10 +1536,11 @@ jobs:
                   "pending_buf": {}, "pending_cb": {}, "active_surf": None,
                   "pointer_id": None, "rel_ptr_id": None, "data_dev_id": None, "data_dev_ver": 3,
                   "tablet_seat_id": None, "tablet_id": 0xFF000000, "tool_id": 0xFF000001,
-                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "acked": 0, "unknown_ops": [],
+                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "surfs": [], "acked": 0, "acked_xdg": set(), "unknown_ops": [],
                   "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
               }
               mw_surf_ev = _thmw.Event()
+              mw_surf2_ev = _thmw.Event()
               mw_dnd_ev = _thmw.Event()
 
               def _mw_send(data):
@@ -1634,7 +1654,7 @@ jobs:
                                   elif op == 3 and len(body) >= 4:
                                       mw_state["pending_cb"][oid] = struct.unpack_from("<I", body, 0)[0]
                                   elif op == 6:
-                                      if oid in mw_state["surf_to_xdg_tl"] and mw_state["acked"] == 0:
+                                      if oid in mw_state["surf_to_xdg_tl"] and mw_state["surf_to_xdg_tl"][oid][0] not in mw_state["acked_xdg"]:
                                           _xid, _tlid = mw_state["surf_to_xdg_tl"][oid]
                                           if mw_state.get("output_id"):
                                               out += _wmsg(oid, 0, struct.pack("<I", mw_state["output_id"]))
@@ -1662,11 +1682,15 @@ jobs:
                                       if mw_state["active_surf"] and mw_state["output_id"]:
                                           out += _wmsg(mw_state["active_surf"], 0, struct.pack("<I", mw_state["output_id"]))
                                       if mw_state["active_surf"]:
+                                          mw_state["surfs"].append(mw_state["active_surf"])
                                           mw_state["surf_to_xdg_tl"][mw_state["active_surf"]] = (oid, nid)
                                       out += _wmsg(nid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _wmsg(oid, 0, struct.pack("<I", 1))
                                       mw_surf_ev.set()
+                                      if len(mw_state["surfs"]) >= 2:
+                                          mw_surf2_ev.set()
                                   elif op == 4:
                                       mw_state["acked"] += 1
+                                      mw_state["acked_xdg"].add(oid)
                               elif iface == "wl_seat":
                                   if op == 0 and len(body) >= 4:
                                       nid = struct.unpack_from("<I", body, 0)[0]
@@ -1827,21 +1851,24 @@ jobs:
                       _ms.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
                   assert mw_surf_ev.wait(timeout=4.0), "Viewer nem hozta létre az xdg_toplevel ablakot a mock Wayland szerveren!"
 
-                  # 1. wp_color_management_v1: SDR + CICP ST.2084 PQ (transfer=16) frame küldése
+                  # 1. wp_color_management_v1: SDR (DisplayP3) -> CICP ST.2084 PQ (transfer=16) tényleges profilváltás
                   mmfd = os.memfd_create("mw-gh-slot", 0); os.ftruncate(mmfd, 64 * 64 * 4)
                   try:
                       mconn.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", mmfd))])
                       mconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
-                      time.sleep(0.1)
+                      for _ in range(40):
+                          if len(mw_state["cm_set"]) >= 1:
+                              break
+                          time.sleep(0.05)
                       mconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 2, 64, 64, 256, 0, 0x34325258, 0, 9, 16, 0, 1))
                   finally:
                       os.close(mmfd)
                   for _ in range(40):
-                      if len(mw_state["cm_set"]) >= 1:
+                      if len({x[0] for x in mw_state["cm_set"]}) >= 2:
                           break
                       time.sleep(0.05)
                   assert mw_state["cm_bound"], "Viewer nem bindolta a wp_color_manager_v1 protokollt!"
-                  assert len(mw_state["cm_created"]) >= 1 and len(mw_state["cm_set"]) >= 1, f"wp_color_management_v1 nem állított image_description-t: created={mw_state['cm_created']}, set={mw_state['cm_set']}, cm_ops={mw_state['cm_ops']}, acked={mw_state['acked']}, unknown={mw_state['unknown_ops']}, mview_rc={mview.poll()}"
+                  assert len(mw_state["cm_created"]) >= 3 and len({x[0] for x in mw_state["cm_set"]}) >= 2, f"wp_color_management_v1 nem váltott SDR->PQ image_description-t: created={mw_state['cm_created']}, set={mw_state['cm_set']}, cm_ops={mw_state['cm_ops']}, acked={mw_state['acked']}, unknown={mw_state['unknown_ops']}, mview_rc={mview.poll()}"
 
                   # 2. Lazy AF_VSOCK 15001 ébresztés wl_pointer.enter + motion-nel
                   surf_id, ptr_id = mw_state["active_surf"], mw_state["pointer_id"]
@@ -1900,7 +1927,7 @@ jobs:
                   assert any(h[0] == 13 and p == rb"Z:\Teszt Projekt\a.psd" for h, p in mw_pkts), f"Hiányzó DragDropPath(13) fordítás: {[(h[0], p) for h, p in mw_pkts if h[0] == 13]}"
                   assert not any(h[0] == 13 and b"passwd" in p.lower() for h, p in mw_pkts), "Megosztáson kívüli /etc/passwd DnD kiszivárgott!"
 
-                  # 5. zwp_relative_pointer_v1 -> MouseMoveRel (et=2), ha a viewer megnyitotta
+                  # 5. zwp_relative_pointer_v1 -> MouseMoveRel (et=2), ne maradjon csendes skip
                   if mw_state["rel_ptr_id"]:
                       _rp_id = mw_state["rel_ptr_id"]
                       _mw_send(_wmsg(_rp_id, 0, struct.pack("<IIiiii", 0, 700000, int(14.5 * 256), int(-6.25 * 256), int(14.5 * 256), int(-6.25 * 256))))
@@ -1909,7 +1936,28 @@ jobs:
                               break
                           time.sleep(0.05)
                       assert any(h[0] == 2 and abs(h[8] - 14.5) < 0.2 and abs(h[9] + 6.25) < 0.2 for h, _ in mw_pkts), f"Hiányzó/hibás MouseMoveRel(2): {[(h[0], h[8], h[9]) for h, _ in mw_pkts if h[0] == 2]}"
-                  print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, tablet=OK, dnd=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
+                  else:
+                      print("::warning::[9e] zwp_relative_pointer_v1 nem lett megnyitva (pointer-lock nélkül) — MouseMoveRel(2) ellenőrzés kihagyva")
+                  # 6. Multi-head DisplayId=2 pointer routing (OPEN_HEAD 2 -> wl_pointer.enter(surf2) -> MouseMoveAbs display_id=2)
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _ms2:
+                      _ms2.settimeout(2.0); _ms2.connect(str(mvsock))
+                      _ms2.sendall(b"OPEN_HEAD 2 640 360 blender Blender\n")
+                  assert mw_surf2_ev.wait(timeout=4.0), "9e viewer nem hozta létre a 2. head (DisplayId=2) xdg_toplevel ablakát!"
+                  surf2_id = mw_state["surfs"][1]
+                  _pre_h2 = len(mw_pkts)
+                  _mw_send(
+                      _wmsg(ptr_id, 1, struct.pack("<II", 50, surf_id))
+                      + _wmsg(ptr_id, 0, struct.pack("<IIii", 51, surf2_id, 160 * 256, 90 * 256))
+                      + _wmsg(ptr_id, 5)
+                      + _wmsg(ptr_id, 2, struct.pack("<Iii", 800, 200 * 256, 110 * 256))
+                      + _wmsg(ptr_id, 5)
+                  )
+                  for _ in range(40):
+                      if any(h[0] == 1 and h[1] == 2 for h, _ in mw_pkts[_pre_h2:]):
+                          break
+                      time.sleep(0.05)
+                  assert any(h[0] == 1 and h[1] == 2 for h, _ in mw_pkts[_pre_h2:]), f"9e multi-head DisplayId=2 pointer routing hiba: {[(h[0], h[1]) for h, _ in mw_pkts[_pre_h2:]]}"
+                  print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, tablet=OK, dnd=OK, head2_routing=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
               finally:
                   mview.send_signal(signal.SIGTERM)
                   try: mvout, _ = mview.communicate(timeout=3)
@@ -1919,6 +1967,418 @@ jobs:
                   assert "panicked" not in mvout.lower(), f"Mock Wayland viewer panic:\n{mvout}"
                   mw_fsrv.close(); mw_vsrv.close(); wl_srv.close()
                   mw_thr.join(timeout=2)
+          # 9f. Élő Mock Wayland zwp_linux_dmabuf_v1 import-út teszt (SYMBIONT_ALLOW_SHM_FALLBACK=0)
+          with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
+              import array as _ardm, collections as _coldm, select as _seldm, threading as _thdm
+              ddir = pathlib.Path(dtmp)
+              dxdg, drun = ddir / "xdg", ddir / "symbiont"
+              dgh = drun / "run"
+              dxdg.mkdir(parents=True); dgh.mkdir(parents=True)
+              os.chmod(dxdg, 0o700)
+
+              def _dwstr(s):
+                  b = s.encode("utf-8") + b"\x00"
+                  return struct.pack("<I", len(b)) + b + b"\x00" * ((4 - len(b) % 4) % 4)
+              def _dwmsg(oid, op, pay=b""):
+                  return struct.pack("<II", oid, ((8 + len(pay)) << 16) | op) + pay
+              def _drstr(body, off):
+                  slen = struct.unpack_from("<I", body, off)[0]
+                  s = body[off + 4:off + 4 + max(0, slen - 1)].decode("utf-8", errors="ignore")
+                  return s, off + 4 + ((slen + 3) & ~3)
+
+              dwl_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              dwl_srv.bind(str(dxdg / "wayland-dmabuf0")); dwl_srv.listen(2); dwl_srv.settimeout(0.2)
+              dm_stop = _thdm.Event()
+              dm_surf_ev = _thdm.Event()
+              dm_state = {
+                  "objs": {1: ("wl_display", 1)}, "xdg_to_surf": {}, "surf_to_xdg_tl": {},
+                  "pending_buf": {}, "pending_cb": {}, "acked": 0, "ts": 100, "srv_id": 0xFF000000,
+                  "dmabuf_bound": False, "dmabuf_adds": [], "dmabuf_created": [], "dmabuf_attached": 0,
+                  "dmabuf_buf_ids": set(),
+              }
+
+              def _dm_loop():
+                  cli = None
+                  while not dm_stop.is_set():
+                      try: cli, _ = dwl_srv.accept(); break
+                      except socket.timeout: continue
+                      except OSError: return
+                  if not cli: return
+                  cli.setblocking(False)
+                  buf, fdq = bytearray(), _coldm.deque()
+                  glist = [
+                      (1, "wl_compositor", 5), (2, "wl_shm", 1), (3, "wl_output", 4),
+                      (4, "wl_seat", 7), (5, "xdg_wm_base", 2), (6, "wp_viewporter", 1),
+                      (7, "zwp_linux_dmabuf_v1", 3), (8, "wl_subcompositor", 1),
+                  ]
+                  try:
+                      while not dm_stop.is_set():
+                          r, _, _ = _seldm.select([cli], [], [], 0.05)
+                          if not r: continue
+                          try: chunk, anc, _, _ = cli.recvmsg(8192, socket.CMSG_SPACE(256))
+                          except OSError: break
+                          for lv, tp, cd in anc:
+                              if lv == socket.SOL_SOCKET and tp == socket.SCM_RIGHTS:
+                                  ar = _ardm.array("i"); ar.frombytes(cd[:len(cd) - len(cd) % ar.itemsize]); fdq.extend(ar)
+                          if not chunk: break
+                          buf.extend(chunk)
+                          out = bytearray()
+                          while len(buf) >= 8:
+                              oid, szop = struct.unpack_from("<II", buf, 0)
+                              sz, op = szop >> 16, szop & 0xFFFF
+                              if sz < 8 or len(buf) < sz: break
+                              body = bytes(buf[8:sz]); del buf[:sz]
+                              iface, ver = dm_state["objs"].get(oid, ("unknown", 1))
+                              if iface == "wl_display":
+                                  if op == 0 and len(body) >= 4:
+                                      cb = struct.unpack_from("<I", body, 0)[0]
+                                      out += _dwmsg(cb, 0, struct.pack("<I", 0)) + _dwmsg(1, 1, struct.pack("<I", cb))
+                                  elif op == 1 and len(body) >= 4:
+                                      rid = struct.unpack_from("<I", body, 0)[0]
+                                      dm_state["objs"][rid] = ("wl_registry", 1)
+                                      for gn, gi, gv in glist:
+                                          out += _dwmsg(rid, 0, struct.pack("<I", gn) + _dwstr(gi) + struct.pack("<I", gv))
+                              elif iface == "wl_registry" and op == 0 and len(body) >= 12:
+                                  gi, off = _drstr(body, 4)
+                                  gv, nid = struct.unpack_from("<II", body, off)
+                                  dm_state["objs"][nid] = (gi, gv)
+                                  if gi == "wl_shm":
+                                      out += _dwmsg(nid, 0, struct.pack("<I", 0)) + _dwmsg(nid, 0, struct.pack("<I", 1))
+                                  elif gi == "wl_output":
+                                      out += _dwmsg(nid, 0, struct.pack("<iiiii", 0, 0, 500, 280, 0) + _dwstr("Symbiont") + _dwstr("DmaBuf") + struct.pack("<i", 0))
+                                      out += _dwmsg(nid, 1, struct.pack("<Iiii", 1, 1920, 1080, 60000))
+                                      if gv >= 2: out += _dwmsg(nid, 3, struct.pack("<i", 1)) + _dwmsg(nid, 2)
+                                  elif gi == "wl_seat":
+                                      out += _dwmsg(nid, 0, struct.pack("<I", 0))
+                                  elif gi == "zwp_linux_dmabuf_v1":
+                                      dm_state["dmabuf_bound"] = True
+                                      out += _dwmsg(nid, 0, struct.pack("<I", 0x34325258))
+                                      if gv >= 3:
+                                          out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0, 0))
+                                          out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0x00FFFFFF, 0xFFFFFFFF))
+                              elif iface == "wl_compositor":
+                                  dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_surface" if op == 0 else "wl_region", ver)
+                              elif iface == "wl_shm" and op == 0:
+                                  dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_shm_pool", 1)
+                                  if fdq:
+                                      try: os.close(fdq.popleft())
+                                      except OSError: pass
+                              elif iface == "wl_shm_pool":
+                                  if op == 0: dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_buffer", 1)
+                                  elif op == 1: out += _dwmsg(1, 1, struct.pack("<I", oid))
+                              elif iface == "zwp_linux_dmabuf_v1":
+                                  if op == 0: out += _dwmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 4:
+                                      dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("zwp_linux_buffer_params_v1", ver)
+                              elif iface == "zwp_linux_buffer_params_v1":
+                                  if op == 0: out += _dwmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 20:
+                                      has_fd = bool(fdq)
+                                      if fdq:
+                                          try: os.close(fdq.popleft())
+                                          except OSError: pass
+                                      pidx, off_b, strd, mhi, mlo = struct.unpack_from("<IIIII", body, 0)
+                                      dm_state["dmabuf_adds"].append((has_fd, pidx, off_b, strd, mhi, mlo))
+                                  elif op == 2 and len(body) >= 16:
+                                      w, h, fmt, fl = struct.unpack_from("<iiII", body, 0)
+                                      bid = dm_state["srv_id"]; dm_state["srv_id"] += 1
+                                      dm_state["objs"][bid] = ("wl_buffer", 1)
+                                      dm_state["dmabuf_buf_ids"].add(bid)
+                                      dm_state["dmabuf_created"].append(("create", bid, w, h, fmt))
+                                      out += _dwmsg(oid, 0, struct.pack("<I", bid))
+                                  elif op == 3 and len(body) >= 20:
+                                      bid, w, h, fmt, fl = struct.unpack_from("<IiiII", body, 0)
+                                      dm_state["objs"][bid] = ("wl_buffer", 1)
+                                      dm_state["dmabuf_buf_ids"].add(bid)
+                                      dm_state["dmabuf_created"].append(("create_immed", bid, w, h, fmt))
+                              elif iface == "wl_surface":
+                                  if op == 0: out += _dwmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 4:
+                                      bid = struct.unpack_from("<I", body, 0)[0]
+                                      dm_state["pending_buf"][oid] = bid
+                                      if bid in dm_state["dmabuf_buf_ids"]:
+                                          dm_state["dmabuf_attached"] += 1
+                                  elif op == 3 and len(body) >= 4:
+                                      dm_state["pending_cb"][oid] = struct.unpack_from("<I", body, 0)[0]
+                                  elif op == 6:
+                                      if oid in dm_state["surf_to_xdg_tl"] and dm_state["acked"] == 0:
+                                          _xid, _tlid = dm_state["surf_to_xdg_tl"][oid]
+                                          out += _dwmsg(_tlid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _dwmsg(_xid, 0, struct.pack("<I", 2))
+                                      cb = dm_state["pending_cb"].pop(oid, None)
+                                      if cb:
+                                          dm_state["ts"] += 16
+                                          out += _dwmsg(cb, 0, struct.pack("<I", dm_state["ts"])) + _dwmsg(1, 1, struct.pack("<I", cb))
+                                      bf = dm_state["pending_buf"].pop(oid, None)
+                                      if bf: out += _dwmsg(bf, 0)
+                              elif iface == "xdg_wm_base":
+                                  if op == 0: out += _dwmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 2 and len(body) >= 8:
+                                      nid, sid = struct.unpack_from("<II", body, 0)
+                                      dm_state["objs"][nid] = ("xdg_surface", ver)
+                                      dm_state["xdg_to_surf"][nid] = sid
+                              elif iface == "xdg_surface":
+                                  if op == 0: out += _dwmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 4:
+                                      nid = struct.unpack_from("<I", body, 0)[0]
+                                      dm_state["objs"][nid] = ("xdg_toplevel", ver)
+                                      sid = dm_state["xdg_to_surf"].get(oid)
+                                      if sid: dm_state["surf_to_xdg_tl"][sid] = (oid, nid)
+                                      out += _dwmsg(nid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _dwmsg(oid, 0, struct.pack("<I", 1))
+                                      dm_surf_ev.set()
+                                  elif op == 4:
+                                      dm_state["acked"] += 1
+                              elif iface == "wp_viewporter" and op == 1 and len(body) >= 4:
+                                  dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wp_viewport", 1)
+                              elif iface in ("wl_buffer", "wp_viewport", "xdg_toplevel", "wl_region", "wl_subsurface") and op == 0:
+                                  out += _dwmsg(1, 1, struct.pack("<I", oid))
+                          if out: cli.sendall(bytes(out))
+                  finally:
+                      while fdq:
+                          try: os.close(fdq.popleft())
+                          except OSError: pass
+                      try: cli.close()
+                      except OSError: pass
+
+              dm_thr = _thdm.Thread(target=_dm_loop, daemon=True); dm_thr.start()
+              dm_fsrv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+              dm_fsrv.bind(str(dgh / "frames.sock")); dm_fsrv.listen(1); dm_fsrv.settimeout(5.0)
+              denv = os.environ.copy()
+              denv.update({"XDG_RUNTIME_DIR": str(dxdg), "WAYLAND_DISPLAY": "wayland-dmabuf0", "SYMBIONT_RUN_DIR": str(drun), "SYMBIONT_ALLOW_SHM_FALLBACK": "0"})
+              dview = subprocess.Popen([str(viewer_bin)], env=denv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              try:
+                  dconn, _ = dm_fsrv.accept(); dconn.settimeout(3.0)
+                  assert struct.unpack_from("<4sHH", dconn.recv(256), 0) == (b"GHFR", 2, 1)
+                  dconn.recv(64)
+                  dconn.send(struct.pack("<4sHHII", b"GHFR", 2, 5, 0, 0))
+                  dvsock = drun / "viewer.sock"
+                  for _ in range(60):
+                      if dvsock.exists(): break
+                      time.sleep(0.05)
+                  assert dvsock.exists(), "9f dmabuf viewer.sock nem jött létre!"
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _ds:
+                      _ds.settimeout(2.0); _ds.connect(str(dvsock))
+                      _ds.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
+                  assert dm_surf_ev.wait(timeout=4.0), "9f viewer nem hozta létre az ablakot!"
+                  dmfd = os.memfd_create("dmabuf-mock-slot", 0); os.ftruncate(dmfd, 64 * 64 * 4)
+                  try:
+                      dconn.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", dmfd))])
+                      dconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+                  finally:
+                      os.close(dmfd)
+                  got_dm_rel = False
+                  for _ in range(12):
+                      rp = dconn.recv(256)
+                      if len(rp) >= 8 and struct.unpack_from("<4sHH", rp, 0) == (b"GHFR", 2, 4):
+                          got_dm_rel = True; break
+                  assert dm_state["dmabuf_bound"], "9f viewer nem bindolta a zwp_linux_dmabuf_v1 protokollt!"
+                  assert dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][0][0] is True, f"9f viewer nem küldött FD-t a zwp_linux_buffer_params_v1::add hívásban: {dm_state['dmabuf_adds']}"
+                  assert any(c[4] == 0x34325258 for c in dm_state["dmabuf_created"]), f"9f viewer nem hozott létre XR24 dma-buf wl_buffert: {dm_state['dmabuf_created']}"
+                  assert dm_state["dmabuf_attached"] >= 1 and got_dm_rel, f"9f dma-buf attach/release hiányzik: attached={dm_state['dmabuf_attached']}, rel={got_dm_rel}"
+                  print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
+              finally:
+                  dview.send_signal(signal.SIGTERM)
+                  try: dvout, _ = dview.communicate(timeout=3)
+                  except subprocess.TimeoutExpired: dview.kill(); dvout, _ = dview.communicate()
+                  dm_stop.set()
+                  assert "panicked" not in dvout.lower(), f"9f dmabuf viewer panic:\n{dvout}"
+                  dm_fsrv.close(); dwl_srv.close(); dm_thr.join(timeout=2)
+          # 9g. Élő Mock Wayland --srgb + wp_color_management_v1 profil-ellenőrzés (sRGB primaries=1, tf=9 != DisplayP3)
+          with tempfile.TemporaryDirectory(prefix="symbiont-mock-srgb-") as srtmp:
+              import array as _arsr, collections as _colsr, select as _selsr, threading as _thsr
+              srdir = pathlib.Path(srtmp)
+              srxdg, srrun = srdir / "xdg", srdir / "symbiont"
+              srgh = srrun / "run"
+              srxdg.mkdir(parents=True); srgh.mkdir(parents=True)
+              os.chmod(srxdg, 0o700)
+
+              def _swstr(s):
+                  b = s.encode("utf-8") + b"\x00"
+                  return struct.pack("<I", len(b)) + b + b"\x00" * ((4 - len(b) % 4) % 4)
+              def _swmsg(oid, op, pay=b""):
+                  return struct.pack("<II", oid, ((8 + len(pay)) << 16) | op) + pay
+              def _srstr(body, off):
+                  slen = struct.unpack_from("<I", body, off)[0]
+                  s = body[off + 4:off + 4 + max(0, slen - 1)].decode("utf-8", errors="ignore")
+                  return s, off + 4 + ((slen + 3) & ~3)
+
+              swl_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              swl_srv.bind(str(srxdg / "wayland-srgb0")); swl_srv.listen(2); swl_srv.settimeout(0.2)
+              sr_stop, sr_surf_ev = _thsr.Event(), _thsr.Event()
+              sr_state = {
+                  "objs": {1: ("wl_display", 1)}, "xdg_to_surf": {}, "surf_to_xdg_tl": {},
+                  "pending_buf": {}, "pending_cb": {}, "acked_xdg": set(), "ts": 100,
+                  "cm_creators": {}, "cm_desc_map": {}, "cm_set": [],
+              }
+
+              def _sr_loop():
+                  cli = None
+                  while not sr_stop.is_set():
+                      try: cli, _ = swl_srv.accept(); break
+                      except socket.timeout: continue
+                      except OSError: return
+                  if not cli: return
+                  cli.setblocking(False)
+                  buf, fdq = bytearray(), _colsr.deque()
+                  glist = [
+                      (1, "wl_compositor", 5), (2, "wl_shm", 1), (3, "wl_output", 4),
+                      (4, "wl_seat", 7), (5, "xdg_wm_base", 2), (6, "wp_viewporter", 1),
+                      (7, "wp_color_manager_v1", 1), (8, "wl_subcompositor", 1),
+                  ]
+                  try:
+                      while not sr_stop.is_set():
+                          r, _, _ = _selsr.select([cli], [], [], 0.05)
+                          if not r: continue
+                          try: chunk, anc, _, _ = cli.recvmsg(8192, socket.CMSG_SPACE(256))
+                          except OSError: break
+                          for lv, tp, cd in anc:
+                              if lv == socket.SOL_SOCKET and tp == socket.SCM_RIGHTS:
+                                  ar = _arsr.array("i"); ar.frombytes(cd[:len(cd) - len(cd) % ar.itemsize]); fdq.extend(ar)
+                          if not chunk: break
+                          buf.extend(chunk)
+                          out = bytearray()
+                          while len(buf) >= 8:
+                              oid, szop = struct.unpack_from("<II", buf, 0)
+                              sz, op = szop >> 16, szop & 0xFFFF
+                              if sz < 8 or len(buf) < sz: break
+                              body = bytes(buf[8:sz]); del buf[:sz]
+                              iface, ver = sr_state["objs"].get(oid, ("unknown", 1))
+                              if iface == "wl_display":
+                                  if op == 0 and len(body) >= 4:
+                                      cb = struct.unpack_from("<I", body, 0)[0]
+                                      out += _swmsg(cb, 0, struct.pack("<I", 0)) + _swmsg(1, 1, struct.pack("<I", cb))
+                                  elif op == 1 and len(body) >= 4:
+                                      rid = struct.unpack_from("<I", body, 0)[0]
+                                      sr_state["objs"][rid] = ("wl_registry", 1)
+                                      for gn, gi, gv in glist:
+                                          out += _swmsg(rid, 0, struct.pack("<I", gn) + _swstr(gi) + struct.pack("<I", gv))
+                              elif iface == "wl_registry" and op == 0 and len(body) >= 12:
+                                  gi, off = _srstr(body, 4)
+                                  gv, nid = struct.unpack_from("<II", body, off)
+                                  sr_state["objs"][nid] = (gi, gv)
+                                  if gi == "wl_shm":
+                                      out += _swmsg(nid, 0, struct.pack("<I", 0)) + _swmsg(nid, 0, struct.pack("<I", 1))
+                                  elif gi == "wl_output":
+                                      out += _swmsg(nid, 0, struct.pack("<iiiii", 0, 0, 500, 280, 0) + _swstr("Symbiont") + _swstr("sRGB") + struct.pack("<i", 0))
+                                      out += _swmsg(nid, 1, struct.pack("<Iiii", 1, 1920, 1080, 60000))
+                                      if gv >= 2: out += _swmsg(nid, 3, struct.pack("<i", 1)) + _swmsg(nid, 2)
+                                  elif gi == "wl_seat":
+                                      out += _swmsg(nid, 0, struct.pack("<I", 0))
+                                  elif gi == "wp_color_manager_v1":
+                                      for _it in (0, 1, 2, 3, 4): out += _swmsg(nid, 0, struct.pack("<I", _it))
+                                      for _ft in (0, 1, 2, 3, 4, 5, 6, 7): out += _swmsg(nid, 1, struct.pack("<I", _ft))
+                                      for _tf in (1, 2, 5, 9, 10, 11, 13): out += _swmsg(nid, 2, struct.pack("<I", _tf))
+                                      for _pr in (1, 6, 9): out += _swmsg(nid, 3, struct.pack("<I", _pr))
+                                      out += _swmsg(nid, 4)
+                              elif iface == "wl_compositor":
+                                  sr_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_surface" if op == 0 else "wl_region", ver)
+                              elif iface == "wl_shm" and op == 0:
+                                  sr_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_shm_pool", 1)
+                                  if fdq:
+                                      try: os.close(fdq.popleft())
+                                      except OSError: pass
+                              elif iface == "wl_shm_pool":
+                                  if op == 0: sr_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_buffer", 1)
+                                  elif op == 1: out += _swmsg(1, 1, struct.pack("<I", oid))
+                              elif iface == "wl_surface":
+                                  if op == 0: out += _swmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 4: sr_state["pending_buf"][oid] = struct.unpack_from("<I", body, 0)[0]
+                                  elif op == 3 and len(body) >= 4: sr_state["pending_cb"][oid] = struct.unpack_from("<I", body, 0)[0]
+                                  elif op == 6:
+                                      if oid in sr_state["surf_to_xdg_tl"] and sr_state["surf_to_xdg_tl"][oid][0] not in sr_state["acked_xdg"]:
+                                          _xid, _tlid = sr_state["surf_to_xdg_tl"][oid]
+                                          out += _swmsg(_tlid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _swmsg(_xid, 0, struct.pack("<I", 2))
+                                      cb = sr_state["pending_cb"].pop(oid, None)
+                                      if cb:
+                                          sr_state["ts"] += 16
+                                          out += _swmsg(cb, 0, struct.pack("<I", sr_state["ts"])) + _swmsg(1, 1, struct.pack("<I", cb))
+                                      bf = sr_state["pending_buf"].pop(oid, None)
+                                      if bf: out += _swmsg(bf, 0)
+                              elif iface == "xdg_wm_base":
+                                  if op == 0: out += _swmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 2 and len(body) >= 8:
+                                      nid, sid = struct.unpack_from("<II", body, 0)
+                                      sr_state["objs"][nid] = ("xdg_surface", ver)
+                                      sr_state["xdg_to_surf"][nid] = sid
+                              elif iface == "xdg_surface":
+                                  if op == 0: out += _swmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 4:
+                                      nid = struct.unpack_from("<I", body, 0)[0]
+                                      sr_state["objs"][nid] = ("xdg_toplevel", ver)
+                                      sid = sr_state["xdg_to_surf"].get(oid)
+                                      if sid: sr_state["surf_to_xdg_tl"][sid] = (oid, nid)
+                                      out += _swmsg(nid, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _swmsg(oid, 0, struct.pack("<I", 1))
+                                      sr_surf_ev.set()
+                                  elif op == 4:
+                                      sr_state["acked_xdg"].add(oid)
+                              elif iface == "wp_color_manager_v1":
+                                  a0 = struct.unpack_from("<I", body, 0)[0] if len(body) >= 4 else None
+                                  a1 = struct.unpack_from("<I", body, 4)[0] if len(body) >= 8 else None
+                                  if op == 0: out += _swmsg(1, 1, struct.pack("<I", oid))
+                                  elif op in (1, 2, 3, 4, 5, 6) and a0 is not None:
+                                      nid = a1 if (op in (1, 2, 3) and a1 is not None and a0 in sr_state["objs"] and a1 not in sr_state["objs"]) else a0
+                                      cmap = {1: "wp_color_management_output_v1", 2: "wp_color_management_surface_v1", 3: "wp_color_management_surface_feedback_v1", 4: "wp_image_description_creator_icc_v1", 5: "wp_image_description_creator_params_v1", 6: "wp_image_description_v1"}
+                                      sr_state["objs"][nid] = (cmap[op], 1)
+                                      if op == 5: sr_state["cm_creators"][nid] = {}
+                              elif iface == "wp_image_description_creator_params_v1":
+                                  if op == 0 and len(body) >= 4:
+                                      nid = struct.unpack_from("<I", body, 0)[0]
+                                      sr_state["objs"][nid] = ("wp_image_description_v1", 1)
+                                      sr_state["cm_desc_map"][nid] = dict(sr_state["cm_creators"].pop(oid, {}))
+                                      out += _swmsg(nid, 1, struct.pack("<I", len(sr_state["cm_desc_map"]))) + _swmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 4:
+                                      sr_state["cm_creators"].setdefault(oid, {})["tf"] = struct.unpack_from("<I", body, 0)[0]
+                                  elif op == 3 and len(body) >= 4:
+                                      sr_state["cm_creators"].setdefault(oid, {})["primaries"] = struct.unpack_from("<I", body, 0)[0]
+                              elif iface == "wp_color_management_surface_v1":
+                                  if op == 0: out += _swmsg(1, 1, struct.pack("<I", oid))
+                                  elif op == 1 and len(body) >= 8:
+                                      sr_state["cm_set"].append(struct.unpack_from("<II", body, 0))
+                              elif iface == "wp_viewporter" and op == 1 and len(body) >= 4:
+                                  sr_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wp_viewport", 1)
+                              elif iface in ("wl_buffer", "wp_viewport", "xdg_toplevel", "wp_image_description_v1", "wl_region", "wl_subsurface") and op == 0:
+                                  out += _swmsg(1, 1, struct.pack("<I", oid))
+                          if out: cli.sendall(bytes(out))
+                  finally:
+                      while fdq:
+                          try: os.close(fdq.popleft())
+                          except OSError: pass
+                      try: cli.close()
+                      except OSError: pass
+
+              sr_thr = _thsr.Thread(target=_sr_loop, daemon=True); sr_thr.start()
+              sr_fsrv = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+              sr_fsrv.bind(str(srgh / "frames.sock")); sr_fsrv.listen(1); sr_fsrv.settimeout(5.0)
+              srenv = os.environ.copy()
+              srenv.update({"XDG_RUNTIME_DIR": str(srxdg), "WAYLAND_DISPLAY": "wayland-srgb0", "SYMBIONT_RUN_DIR": str(srrun), "SYMBIONT_ALLOW_SHM_FALLBACK": "1"})
+              srview = subprocess.Popen([str(viewer_bin), "--srgb"], env=srenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              try:
+                  sconn_sr, _ = sr_fsrv.accept(); sconn_sr.settimeout(3.0)
+                  assert struct.unpack_from("<4sHH", sconn_sr.recv(256), 0) == (b"GHFR", 2, 1)
+                  sconn_sr.recv(64)
+                  sconn_sr.send(struct.pack("<4sHHII", b"GHFR", 2, 5, 0, 0))
+                  srvsock = srrun / "viewer.sock"
+                  for _ in range(60):
+                      if srvsock.exists(): break
+                      time.sleep(0.05)
+                  assert srvsock.exists(), "9g --srgb viewer.sock nem jött létre!"
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _ss:
+                      _ss.settimeout(2.0); _ss.connect(str(srvsock))
+                      _ss.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
+                  assert sr_surf_ev.wait(timeout=4.0), "9g --srgb viewer nem hozta létre az ablakot!"
+                  for _ in range(40):
+                      if sr_state["cm_set"]: break
+                      time.sleep(0.05)
+                  assert sr_state["cm_set"], f"9g --srgb viewer nem állított wp_color_management_v1 profilt (descs={sr_state['cm_desc_map']})"
+                  _applied_desc = sr_state["cm_desc_map"].get(sr_state["cm_set"][0][0])
+                  assert _applied_desc == {"primaries": 1, "tf": 9}, f"9g --srgb módban sRGB (primaries=1, tf=9) kellett volna, kapott: {_applied_desc} (all={sr_state['cm_desc_map']})"
+                  print(f"OK [9g] Mock Wayland --srgb wp_color_management_v1 profil-ellenőrzés (applied={_applied_desc}) zöld!")
+              finally:
+                  srview.send_signal(signal.SIGTERM)
+                  try: srvout, _ = srview.communicate(timeout=3)
+                  except subprocess.TimeoutExpired: srview.kill(); srvout, _ = srview.communicate()
+                  sr_stop.set()
+                  assert "panicked" not in srvout.lower(), f"9g --srgb viewer panic:\n{srvout}"
+                  sr_fsrv.close(); swl_srv.close(); sr_thr.join(timeout=2)
           PY
 
       - name: Live upstream Guesthouse fake_frames <-> Symbiont Wayland Viewer wire test
@@ -2239,6 +2699,7 @@ jobs:
           sudo dd if=/dev/urandom of=/nitro/creative_projects/dup_test/mode_a.bin bs=1M count=4 status=none
           sudo cp --reflink=never /nitro/creative_projects/dup_test/mode_a.bin /nitro/creative_projects/dup_test/mode_b.bin
           sudo chmod 0640 /nitro/creative_projects/dup_test/mode_a.bin /nitro/creative_projects/dup_test/mode_b.bin
+          sudo setfattr -n user.symbiont -v "v6_zfs" /nitro/creative_projects/dup_test/mode_b.bin
           sudo zpool sync nitro
           BCL_MID=$(sudo zpool get -Hp -o value bcloneused nitro 2>/dev/null || echo 0)
           sudo /usr/local/bin/symbiont-tiering-gc.sh
@@ -2247,6 +2708,9 @@ jobs:
           test "$BCL_POST2" -gt "$BCL_MID"
           test "$(stat -c '%a' /nitro/creative_projects/dup_test/mode_b.bin)" = "640"
           sudo cmp -s /nitro/creative_projects/dup_test/mode_a.bin /nitro/creative_projects/dup_test/mode_b.bin
+          if [[ "$BRT_MODE" = "fideduperange" ]]; then
+            test "$(sudo getfattr --only-values -n user.symbiont /nitro/creative_projects/dup_test/mode_b.bin)" = "v6_zfs"
+          fi
           echo "{corrupt_json" | sudo tee /var/cache/symbiont_brt_nitro.json >/dev/null
           sudo /usr/local/bin/symbiont-tiering-gc.sh
           python3 -c 'import json; d=json.load(open("/var/cache/symbiont_brt_nitro.json")); assert isinstance(d, dict)'
@@ -2273,6 +2737,8 @@ jobs:
           sudo cp --reflink=never "${FD_MNT}/proj/a.bin" "${FD_MNT}/proj/b.bin"
           sudo dd if="${FD_MNT}/proj/a.bin" of="${FD_MNT}/proj/diff.bin" bs=1M count=1 status=none
           sudo dd if=/dev/urandom of="${FD_MNT}/proj/diff.bin" bs=1M count=3 seek=1 conv=notrunc status=none
+          sudo chmod 0640 "${FD_MNT}/proj/b.bin"
+          sudo setfattr -n user.symbiont -v "v6_fd_xattr" "${FD_MNT}/proj/b.bin"
           FD_INO_PRE=$(stat -c%i "${FD_MNT}/proj/b.bin")
           FD_DIFF_SHA=$(sha256sum "${FD_MNT}/proj/diff.bin" | awk '{print $1}')
           python3 -c 'import pathlib, re, sys; t = pathlib.Path("/usr/local/bin/symbiont-tiering-gc.sh").read_text(encoding="utf-8"); m = re.search(r"python3 - \"\$hash_db\" \"\$\{dedup_targets\[@\]\}\" << \x27PY\x27 \|\| true\n(.*?)\nPY", t, re.S); assert m; pathlib.Path(sys.argv[1]).write_text(m.group(1), encoding="utf-8")' "${TMP_ZFS}/brt_embed.py"
@@ -2281,6 +2747,8 @@ jobs:
           echo "Info [3B] Kernel FIDEDUPERANGE teszt (${FD_FS}): mode=${FD_MODE}"
           test "$FD_MODE" = "fideduperange"
           test "$(stat -c%i "${FD_MNT}/proj/b.bin")" = "$FD_INO_PRE"
+          test "$(stat -c '%a' "${FD_MNT}/proj/b.bin")" = "640"
+          test "$(sudo getfattr --only-values -n user.symbiont "${FD_MNT}/proj/b.bin")" = "v6_fd_xattr"
           sudo cmp -s "${FD_MNT}/proj/a.bin" "${FD_MNT}/proj/b.bin"
           test "$(sha256sum "${FD_MNT}/proj/diff.bin" | awk '{print $1}')" = "$FD_DIFF_SHA"
           sudo umount "$FD_MNT"
@@ -2504,6 +2972,8 @@ jobs:
               _sh4.copy2(fix_dir / "edit_422.mov", sp_mov)
               _sh4.copy2(fix_dir / "camera_clip.mxf", mxf_clip)
               corrupt_mov.write_bytes(b"NOT_A_VALID_MEDIA_STREAM")
+              zero_mov = qdir / "empty_clip.mov"
+              zero_mov.write_bytes(b"")
 
               env = os.environ.copy()
               env["PATH"] = f"{fake_bin}:{env['PATH']}"
@@ -2519,6 +2989,7 @@ jobs:
                           and (fdir / "Kliens Vágás 01_master.mp4").is_file()
                           and (fdir / "camera_clip_master.mp4").is_file()
                           and (qdir / "failed" / "corrupt_probe.mov").is_file()
+                          and (qdir / "failed" / "empty_clip.mov").is_file()
                       ):
                           break
                       time.sleep(0.3)
@@ -2541,7 +3012,9 @@ jobs:
                   assert any("Kliens Vágás 01.mov" in ln and "-profile:v main10" in ln for ln in ff_lines), f"Kliens Vágás 01 nem main10: {ff_args}"
                   assert any("camera_clip.mxf" in ln and "-profile:v main10" in ln and "-color_range tv" in ln for ln in ff_lines), f"camera_clip.mxf main10 vagy color_range tv hiányzik: {ff_args}"
                   assert not any("logo_alpha.mov" in ln for ln in ff_lines), f"Alpha master nem mehet ffmpeg-re: {ff_args}"
+                  assert (qdir / "failed" / "empty_clip.mov").is_file(), "0-bájtos .mov nem került a failed/ mappába!"
                   assert not any("corrupt_probe.mov" in ln for ln in ff_lines), f"Korrupt klip nem érheti el az ffmpeg-et: {ff_args}"
+                  assert not any("empty_clip.mov" in ln for ln in ff_lines), f"0-bájtos klip nem érheti el az ffmpeg-et: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
                   # Valódi ffmpeg (libx265 10-bit) flag- és konténer-validáció a watcher által összeállított paramétereken
                   import shlex as _shx4
@@ -2611,7 +3084,7 @@ jobs:
                           _w2.send_signal(signal.SIGTERM)
                           try: _w2.wait(timeout=3)
                           except subprocess.TimeoutExpired: _w2.kill(); _w2.wait()
-                  for p in (fm, lm, qdir / "failed" / "fail_422.mov", qdir / "failed" / "corrupt_probe.mov", fdir / "lowvram_422_master.mp4"): p.unlink(missing_ok=True)
+                  for p in (fm, lm, qdir / "failed" / "fail_422.mov", qdir / "failed" / "corrupt_probe.mov", qdir / "failed" / "empty_clip.mov", fdir / "lowvram_422_master.mp4"): p.unlink(missing_ok=True)
               finally:
                   locked_fh.close()
                   watcher.send_signal(signal.SIGTERM)
@@ -2655,6 +3128,9 @@ jobs:
                   v2, c2 = run_spawn(["photoshop", "2563", "1441"])
                   assert v2 == "OPEN_HEAD 1 2560 1440 adobe-photoshop Adobe Photoshop (Symbiont)", f"Hibás preset OPEN_HEAD: {v2}"
                   assert c2 == r"SPAWN_HEAD 1 2560 1440 W:\Adobe Photoshop 2026\Photoshop.exe", f"Hibás preset SPAWN_HEAD: {c2}"
+                  for _bad_argv in ([], ["ismeretlen_preset_xyz"]): 
+                      _br = subprocess.run(["python3", "scripts/symbiont-spawn.sh", *_bad_argv], env=sp_env, capture_output=True, text=True)
+                      assert _br.returncode != 0 and "Traceback" not in _br.stderr, f"symbiont-spawn.sh hibás negatív kezelés ({_bad_argv}): rc={_br.returncode}, err={_br.stderr}"
               finally:
                   s_ctrl.close()
                   s_view.close()
@@ -2846,13 +3322,17 @@ jobs:
           subprocess.run(["desktop-file-validate", str(df)], check=True)
 
           # 7B. Mock ComfyUI HTTP szerver (/queue + /free)
-          comfy_state = {"busy": True, "free_calls": 0, "last_body": None}
+          comfy_state = {"busy": True, "free_calls": 0, "last_body": None, "mode": "ok"}
 
           class MockComfyHandler(http.server.BaseHTTPRequestHandler):
               def log_message(self, *args):
                   pass
               def do_GET(self):
                   if self.path == "/queue":
+                      if comfy_state["mode"] == "http500":
+                          self.send_response(500); self.end_headers(); self.wfile.write(b"Internal Server Error"); return
+                      if comfy_state["mode"] == "bad_json":
+                          self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b"{corrupt_json"); return
                       body = json.dumps({
                           "queue_running": [["job1"]] if comfy_state["busy"] else [],
                           "queue_pending": []
@@ -2901,9 +3381,11 @@ jobs:
                           if ex == "qmp_capabilities":
                               writer.write(b'{"return": {}}\n')
                           elif ex == "query-balloon":
+                              writer.write(json.dumps({"event": "BALLOON_CHANGE", "data": {"actual": qmp_state["actual"]}}).encode() + b"\n")
                               writer.write(json.dumps({"return": {"actual": qmp_state["actual"]}}).encode() + b"\n")
                           elif ex == "balloon":
                               qmp_state["actual"] = int(cmd["arguments"]["value"])
+                              writer.write(json.dumps({"event": "BALLOON_CHANGE", "data": {"actual": qmp_state["actual"]}}).encode() + b"\n")
                               writer.write(b'{"return": {}}\n')
                           else:
                               writer.write(b'{"return": {}}\n')
@@ -3004,6 +3486,17 @@ jobs:
                       assert daemon.focused is True and c6_calls and c6_calls[-1] is True and cpu_calls and "8-13" in cpu_calls[-1], "ComfyUI hiba blokkolta a FOCUS_IN láncot!"
                   finally:
                       mod.COMFY_API_URL = _orig_comfy
+                  for _bad_mode in ("http500", "bad_json"):
+                      comfy_state["mode"] = _bad_mode
+                      try:
+                          await daemon.on_focus_out()
+                          await asyncio.sleep(0.35)
+                          c6_calls.clear(); cpu_calls.clear()
+                          await daemon.on_focus_in()
+                          await asyncio.sleep(0.15)
+                          assert daemon.focused is True and c6_calls and c6_calls[-1] is True and cpu_calls and "8-13" in cpu_calls[-1], f"ComfyUI {_bad_mode} blokkolta a FOCUS_IN láncot!"
+                      finally:
+                          comfy_state["mode"] = "ok"
 
                   # 4. S3 sleep -> FOCUS_IN system_wakeup + status.json
                   await daemon.on_focus_out()
@@ -3149,9 +3642,7 @@ jobs:
                               subprocess.run(["sudo", "rm", "-rf", str(_sd_dir / "symbiont-comfy-vsock.socket"), str(_sd_dir / "symbiont-comfy-vsock.service"), str(_sd_sock_d), str(_sd_svc_d)], check=False)
                               subprocess.run(["sudo", "systemctl", "daemon-reload"], check=False)
                       except OSError as _ve:
-                          if pathlib.Path("/sys/module/vsock_loopback").exists():
-                              raise AssertionError(f"vsock_loopback modul betöltve van, mégis elhasalt az élő AF_VSOCK/ComfyUI proxy teszt: {_ve}") from _ve
-                          print(f"Info [7C] vsock_loopback nem elérhető a runner kernelben ({_ve}), direkt StreamReader teszt PASS.")
+                          raise AssertionError(f"Élő AF_VSOCK (5002/5003/18188) vsock_loopback teszt elhasalt (modul={pathlib.Path('/sys/module/vsock_loopback').exists()}): {_ve}") from _ve
                       finally:
                           _cli.close()
                   finally:
@@ -3596,9 +4087,15 @@ jobs:
                   pci_devs = [d for b in ql.qmp_exec(s, buf, {"execute": "query-pci"})["return"] for d in b.get("devices", [])]
                   virtio_cnt = sum(1 for d in pci_devs if d.get("id", {}).get("vendor") == 0x1af4)
                   assert virtio_cnt >= 5, f"Elvárt >=5 VirtIO PCI eszköz, kapott: {virtio_cnt}"
-                  assert len(ql.qmp_exec(s, buf, {"execute": "query-cpus-fast"})["return"]) == 4
-                  iots = {x["id"] for x in ql.qmp_exec(s, buf, {"execute": "query-iothreads"})["return"]}
+                  _q_cpus = ql.qmp_exec(s, buf, {"execute": "query-cpus-fast"})["return"]
+                  assert len(_q_cpus) == 4
+                  _q_iots = ql.qmp_exec(s, buf, {"execute": "query-iothreads"})["return"]
+                  iots = {x["id"] for x in _q_iots}
                   assert {"iothread-sas", "iothread-scratch", "iothread-nvme"}.issubset(iots)
+                  for _entry in (*_q_cpus, *_q_iots):
+                      _tid = int(_entry["thread-id"])
+                      os.sched_setaffinity(_tid, {0})
+                      assert os.sched_getaffinity(_tid) == {0}, f"QEMU TID={_tid} pinning hiba!"
                   import asyncio as _aio
                   _prev_rd = os.environ.get("SYMBIONT_RUN_DIR")
                   os.environ["SYMBIONT_RUN_DIR"] = str(tdir)
@@ -3646,8 +4143,8 @@ jobs:
               # 3. Futásidejű S4/SIGTERM lifecycle teszt (S3 wakeup -> PREPARE_S4 -> balloon 8G -> HIBERNATE_NOW -> ZFS sync + timeout fallback)
               import json, threading
 
-              def run_s4_scenario(trigger_timeout: bool):
-                  sdir = tdir / ("s4_timeout" if trigger_timeout else "s4_graceful")
+              def run_s4_scenario(trigger_timeout: bool, missing_ctrl: bool = False):
+                  sdir = tdir / ("s4_noctrl" if missing_ctrl else ("s4_timeout" if trigger_timeout else "s4_graceful"))
                   sdir.mkdir()
                   sync_log = sdir / "sync.log"
                   sync_sh = sdir / "mock-zfs-sync.sh"
@@ -3655,9 +4152,11 @@ jobs:
                   sync_sh.chmod(0o755)
 
                   guest_lines, qmp_cmds, state_calls = [], [], []
-                  ctrl_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                  ctrl_srv.bind(str(sdir / "guest-ctrl.sock"))
-                  ctrl_srv.listen(4)
+                  ctrl_srv = None
+                  if not missing_ctrl:
+                      ctrl_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      ctrl_srv.bind(str(sdir / "guest-ctrl.sock"))
+                      ctrl_srv.listen(4)
                   qmp_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   qmp_srv.bind(str(sdir / "qmp-life.sock"))
                   qmp_srv.listen(1)
@@ -3718,9 +4217,10 @@ jobs:
                                   hib_event.clear()
                                   c.sendall(b'{"event": "SHUTDOWN"}\n')
 
-                  t_ctrl = threading.Thread(target=ctrl_worker, daemon=True)
+                  t_ctrl = threading.Thread(target=ctrl_worker, daemon=True) if ctrl_srv else None
                   t_qmp = threading.Thread(target=qmp_worker, daemon=True)
-                  t_ctrl.start(); t_qmp.start()
+                  if t_ctrl: t_ctrl.start()
+                  t_qmp.start()
 
                   cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                   cli.connect(str(sdir / "qmp-life.sock"))
@@ -3740,22 +4240,26 @@ jobs:
                       finally:
                           _sig.signal(_sig.SIGTERM, _prev_sig)
                   finally:
-                      cli.close(); ctrl_srv.close(); qmp_srv.close()
-                      t_ctrl.join(timeout=2.0); t_qmp.join(timeout=2.0)
+                      cli.close(); qmp_srv.close()
+                      if ctrl_srv: ctrl_srv.close()
+                      if t_ctrl: t_ctrl.join(timeout=2.0)
+                      t_qmp.join(timeout=2.0)
 
                   assert rc == 0
-                  assert guest_lines == ["PREPARE_S4", "HIBERNATE_NOW"], f"Hibás guest S4 szekvencia: {guest_lines}"
+                  if not missing_ctrl:
+                      assert guest_lines == ["PREPARE_S4", "HIBERNATE_NOW"], f"Hibás guest S4 szekvencia: {guest_lines}"
                   assert "system_wakeup" in qmp_cmds and "balloon" in qmp_cmds and "quit" in qmp_cmds
                   assert sync_log.read_text(encoding="utf-8").strip() == "SYNCED"
-                  if trigger_timeout:
+                  if trigger_timeout or missing_ctrl:
                       assert "system_powerdown" in qmp_cmds
-                      assert state_calls == ["clear"], f"Timeoutnál clear_zram_s4_state kellett volna: {state_calls}"
+                      assert state_calls == ["clear"], f"Timeout/no-ctrl esetén clear_zram_s4_state kellett volna: {state_calls}"
                   else:
                       assert "system_powerdown" not in qmp_cmds
                       assert state_calls == ["save"], f"Sikeres S4-nél save_zram_s4_state kellett volna: {state_calls}"
 
               run_s4_scenario(trigger_timeout=False)
               run_s4_scenario(trigger_timeout=True)
+              run_s4_scenario(trigger_timeout=True, missing_ctrl=True)
               import builtins as _bi
               with tempfile.TemporaryDirectory(prefix="symbiont-zram-s4-") as _ztmp:
                   _zdir = pathlib.Path(_ztmp)
@@ -4202,7 +4706,14 @@ jobs:
               assert "snapshot nitro/creative_projects@offsite-tmp" in oz_log and "destroy nitro/creative_projects@offsite-tmp" in oz_log, oz_log
               r_ofail = subprocess.run(["env", f"PATH={opath}", "FAKE_RCLONE_FAIL=1", "bash", str(o_file)], capture_output=True, text=True)
               assert r_ofail.returncode != 0, r_ofail.stdout + r_ofail.stderr
-              print("OK [RT-8] scripts/symbiont-offsite-backup.sh runtime teszt (skip + PASS + FAIL) zöld!")
+              if "flock" in o_src:
+                  import fcntl as _fl8
+                  (logs / "off_rclone.log").unlink(missing_ok=True)
+                  with open(olock, "w") as _lf8:
+                      _fl8.flock(_lf8.fileno(), _fl8.LOCK_EX | _fl8.LOCK_NB)
+                      _r_olock = subprocess.run(["env", f"PATH={opath}", "bash", str(o_file)], capture_output=True, text=True, timeout=5)
+                  assert not (logs / "off_rclone.log").exists(), f"offsite-backup.sh futott aktív flock mellett (rc={_r_olock.returncode})!"
+              print("OK [RT-8] scripts/symbiont-offsite-backup.sh runtime teszt (skip + PASS + FAIL + flock) zöld!")
 
               # --- 7. [RT-9] symbiont-ups-shutdown.sh runtime test (VM active + VM inactive) ---
               upsbin = tdir / "upsbin"; upsbin.mkdir()
@@ -4229,7 +4740,7 @@ jobs:
               mbin.mkdir(); mstate.mkdir()
               mk_shim(mbin, "logger", "exit 0")
               mk_shim(mbin, "zfs", 'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${@: -1}"; for i in 1 2 3 4 5 6 7; do echo "${ds}@pre-upd-2026110${i}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> ' + str(logs) + '/maint_zfs.log; fi; exit 0')
-              mk_shim(mbin, "zpool", f'if [[ "$1" == "status" ]]; then echo "state: ONLINE"; else echo "$*" >> {logs}/maint_zpool.log; fi; exit 0')
+              mk_shim(mbin, "zpool", 'if [[ "$1" == "status" ]]; then echo "${FAKE_ZPOOL_STATUS:-state: ONLINE}"; else echo "$*" >> ' + str(logs) + '/maint_zpool.log; fi; exit 0')
               m_src = pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace('STATE_DIR="/var/lib/symbiont"', f'STATE_DIR="{mstate}"')
               m_file = tdir / "maint_sandbox.sh"; m_file.write_text(m_src, encoding="utf-8"); m_file.chmod(0o755)
               mpath = f"{mbin}:{os.environ['PATH']}"
@@ -4245,7 +4756,15 @@ jobs:
               assert r_m2.returncode == 0, r_m2.stdout + r_m2.stderr
               mp2 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
               assert "scrub pool" in mp2 and "trim nitro" not in mp2 and "scrub nitro" not in mp2, mp2
-              print("OK [RT-10] scripts/symbiont-zfs-maint.sh runtime teszt (rotáció + trim + eltolt scrub) zöld!")
+              if "in progress" in m_src.lower():
+                  (logs / "maint_zpool.log").unlink(missing_ok=True)
+                  (mstate / "last_scrub_nitro").unlink(missing_ok=True)
+                  (mstate / "last_scrub_pool").unlink(missing_ok=True)
+                  r_m3 = subprocess.run(["env", f"PATH={mpath}", "FAKE_ZPOOL_STATUS=state: ONLINE\n  scan: scrub in progress since Thu", "bash", str(m_file)], capture_output=True, text=True)
+                  assert r_m3.returncode == 0, r_m3.stdout + r_m3.stderr
+                  mp3 = (logs / "maint_zpool.log").read_text(encoding="utf-8") if (logs / "maint_zpool.log").exists() else ""
+                  assert "scrub " not in mp3, f"zfs-maint.sh elindított scrubot aktív scrub mellett: {mp3}"
+              print("OK [RT-10] scripts/symbiont-zfs-maint.sh runtime teszt (rotáció + trim + eltolt scrub + busy guard) zöld!")
               # --- 9. [RT-11] symbiont-postinstall-audit.sh runtime test (PASS + FAIL) ---
               aroot, abin, arun = tdir / "aroot", tdir / "abin", tdir / "arun"
               for d in (aroot / "proc", aroot / "etc", aroot / "sys/kernel/mm/ksm", aroot / "sys/module/kvm_intel/parameters", aroot / "sys/module/kvm/parameters", aroot / "sys/module/nvidia", aroot / "sys/devices/system/cpu/cpu0/cpuidle/state3", aroot / "proc/irq/40", aroot / "proc/irq/41", aroot / "sys/block/sda/queue", arun / "run", abin):
@@ -4431,6 +4950,9 @@ jobs:
                       ql.qmp_exec(s, buf, {"execute": "quit"})
                   qp.wait(timeout=5)
                   print("OK Élő 6x virtiofsd + QEMU vhost-user-fs-pci handshake validálva!")
+                  _bad_vfs = ql.spawn_virtiofsd(0, "bad_missing", str(tdir / "does_not_exist"), [], threads=1)
+                  _bad_rc = _bad_vfs.wait(timeout=3)
+                  assert _bad_rc != 0 and not (tdir / "virtiofs-bad_missing.sock").exists(), f"spawn_virtiofsd nem hibázott hiányzó mappánál (rc={_bad_rc})!"
 
                   # 3b. qemu-launch.py main() részleges-hiba teardown teszt (5. virtiofsd hiba -> 0 árva folyamat)
                   with tempfile.TemporaryDirectory(prefix="symbiont-ql-teardown-") as _td_tmp:
@@ -5272,6 +5794,27 @@ jobs:
                       System.Threading.Thread.Sleep(50);
                   }
                   if (!wireOk) throw new Exception("Élő 5001 stream-keretezés (chunkolt TabletFrame + ClipboardSync + DisplayResize) sikertelen!");
+                  // 3) Túlméretezett ClipboardSync (Value=99999999) DoS/OOM védelem + 2. kliens újracsatlakozás
+                  byte[] dosHdr = ToBytes(new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT2, "ClipboardSync")), DisplayId = 1, Value = 99_999_999 });
+                  ns.Write(dosHdr, 0, dosHdr.Length); ns.Flush();
+                  cli.Close();
+                  System.Threading.Thread.Sleep(150);
+                  using var cli2 = new TcpClient();
+                  bool conn2Ok = false;
+                  for (int tries = 0; tries < 40; tries++) {
+                      try { cli2.Connect(IPAddress.Loopback, p5001); conn2Ok = true; break; }
+                      catch { System.Threading.Thread.Sleep(50); }
+                  }
+                  if (!conn2Ok) throw new Exception("5001 szerver nem fogadott új kapcsolatot túlméretezett payload után!");
+                  using var ns2 = cli2.GetStream();
+                  byte[] rsz2 = ToBytes(new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT2, "DisplayResize")), DisplayId = 2, Code = 2, X = 1283.0, Y = 721.0 });
+                  ns2.Write(rsz2, 0, rsz2.Length); ns2.Flush();
+                  bool recOk = false;
+                  for (int w = 0; w < 60; w++) {
+                      if ((int)headT2.GetProperty("Width")!.GetValue(wh2)! == 1280 && (int)headT2.GetProperty("Height")!.GetValue(wh2)! == 720) { recOk = true; break; }
+                      System.Threading.Thread.Sleep(50);
+                  }
+                  if (!recOk) throw new Exception("5001 szerver nem dolgozta fel a 2. kapcsolat DisplayResize csomagját DoS-próba után!");
               } finally {
                   cts5001.Cancel();
                   System.Threading.Tasks.Task.WhenAny(srv5001Task, System.Threading.Tasks.Task.Delay(1000)).Wait();
@@ -5343,7 +5886,23 @@ jobs:
                   ulong freeBytes = BitConverter.ToUInt64(memBuf, 0);
                   if (freeBytes < 64UL * 1024 * 1024 || freeBytes > 2048UL * 1024 * 1024 * 1024)
                       throw new Exception($"5003 GlobalMemoryStatusEx érték tartományon kívül: {freeBytes}");
-                  Console.WriteLine($"OK Élő 5001/5002/5003 loopback wire tesztek zöldek (5003 free={freeBytes / (1024 * 1024)} MiB)!");
+                  // Host-oldali bontás szimulálása -> 5003 kliens automatikus újracsatlakozása
+                  guestConn.Close();
+                  var acceptTask2 = mockHost5003.AcceptTcpClientAsync();
+                  if (!acceptTask2.Wait(8000)) throw new Exception("5003 telemetria kliens nem csatlakozott újra 8s alatt bontás után!");
+                  using var guestConn2 = acceptTask2.Result;
+                  guestConn2.ReceiveTimeout = 3000;
+                  using var ns2_5003 = guestConn2.GetStream();
+                  byte[] memBuf2 = new byte[8];
+                  int got2 = 0;
+                  while (got2 < 8) {
+                      int n = ns2_5003.Read(memBuf2, got2, 8 - got2);
+                      if (n <= 0) throw new Exception("5003 újracsatlakozott stream korán lezárult!");
+                      got2 += n;
+                  }
+                  ulong freeBytes2 = BitConverter.ToUInt64(memBuf2, 0);
+                  if (freeBytes2 < 64UL * 1024 * 1024) throw new Exception($"5003 reconnect érték hibás: {freeBytes2}");
+                  Console.WriteLine($"OK Élő 5001(DoS+reconnect)/5002/5003(reconnect) loopback wire tesztek zöldek (5003 free={freeBytes2 / (1024 * 1024)} MiB)!");
               } finally {
                   cts5003.Cancel();
                   System.Threading.Tasks.Task.WhenAny(tMem, System.Threading.Tasks.Task.Delay(1000)).Wait();
@@ -5489,62 +6048,89 @@ jobs:
 
           dotnet run --project _win_abi_test/AbiTest.csproj -c Release
 
-      - name: Live E2E smoke test on published single-file SymbiontGuestCore.exe (5001/5002/5003)
+      - name: Live Cross-OS Python daemon <-> published single-file SymbiontGuestCore.exe E2E (5001/5002/5003)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = (Resolve-Path "_published_guest/SymbiontGuestCore.exe").Path
-          $fixBytes = [System.IO.File]::ReadAllBytes((Resolve-Path "_abi_fixture/input_packet_fixture.bin").Path)
-          function Get-FreePort {
-            $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-            $l.Start(); $p = ([System.Net.IPEndPoint]$l.LocalEndpoint).Port; $l.Stop(); return $p
-          }
-          $p5001 = Get-FreePort; $p5002 = Get-FreePort; $p5003 = Get-FreePort
-          $memSrv = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $p5003)
-          $memSrv.Start()
-          $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
-          $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-          $psi.Environment["SYMBIONT_TEST_INPUT_TCP_PORT"] = "$p5001"
-          $psi.Environment["SYMBIONT_TEST_CTRL_TCP_PORT"] = "$p5002"
-          $psi.Environment["SYMBIONT_TEST_MEM_TCP_PORT"] = "$p5003"
-          $proc = [System.Diagnostics.Process]::Start($psi)
-          try {
-            $acc = $memSrv.AcceptTcpClientAsync()
-            if (-not $acc.Wait(10000)) {
-              $errOut = if ($proc.HasExited) { $proc.StandardError.ReadToEnd() } else { "" }
-              throw "Published SymbiontGuestCore.exe nem csatlakozott az 5003 telemetria portra (exited=$($proc.HasExited)): $errOut"
-            }
-            $mcli = $acc.Result; $mcli.ReceiveTimeout = 3000
-            $mbuf = New-Object byte[] 8; $got = 0
-            while ($got -lt 8) {
-              $n = $mcli.GetStream().Read($mbuf, $got, 8 - $got)
-              if ($n -le 0) { throw "5003 single-file stream korán lezárult!" }
-              $got += $n
-            }
-            $freeBytes = [BitConverter]::ToUInt64($mbuf, 0)
-            if ($freeBytes -lt 64MB) { throw "Hibás 5003 telemetria a publikált .exe-ből: $freeBytes" }
-            $mcli.Close()
-            $c5002 = [System.Net.Sockets.TcpClient]::new()
-            $ok2 = $false
-            for ($i = 0; $i -lt 40; $i++) { try { $c5002.Connect([System.Net.IPAddress]::Loopback, $p5002); $ok2 = $true; break } catch { Start-Sleep -Milliseconds 100 } }
-            if (-not $ok2) { throw "Published .exe 5002 szerver nem elérhető!" }
-            $b2 = [System.Text.Encoding]::UTF8.GetBytes("WAKE_ACTIVE`n")
-            $c5002.GetStream().Write($b2, 0, $b2.Length); $c5002.GetStream().Flush(); $c5002.Close()
-            $c5001 = [System.Net.Sockets.TcpClient]::new()
-            $ok1 = $false
-            for ($i = 0; $i -lt 40; $i++) { try { $c5001.Connect([System.Net.IPAddress]::Loopback, $p5001); $ok1 = $true; break } catch { Start-Sleep -Milliseconds 100 } }
-            if (-not $ok1) { throw "Published .exe 5001 szerver nem elérhető!" }
-            $c5001.GetStream().Write($fixBytes, 0, $fixBytes.Length); $c5001.GetStream().Flush(); $c5001.Close()
-            Start-Sleep -Milliseconds 250
-            if ($proc.HasExited) { throw "Published SymbiontGuestCore.exe váratlanul kilépett (rc=$($proc.ExitCode)): $($proc.StandardError.ReadToEnd())" }
-            Write-Host "OK Published single-file SymbiontGuestCore.exe élő 5001/5002/5003 füstteszt zöld (free=$([int]($freeBytes/1MB)) MiB)!"
-          } finally {
-            $memSrv.Stop()
-            if ($proc) {
-              if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit(3000) | Out-Null }
-              $proc.Dispose()
-            }
-          }
+          @'
+          import asyncio, importlib.util, os, pathlib, signal, socket, subprocess, sys, tempfile, types
+          for _m in ("pwd", "grp", "fcntl"):
+              if _m not in sys.modules:
+                  sys.modules[_m] = types.ModuleType(_m)
+          if not hasattr(socket, "AF_VSOCK"):
+              socket.AF_VSOCK = 40
+          if not hasattr(socket, "VMADDR_CID_ANY"):
+              socket.VMADDR_CID_ANY = 0xFFFFFFFF
+          for _fn, _val in (("chown", lambda *a, **k: None), ("getuid", lambda: 1000), ("getgid", lambda: 1000), ("geteuid", lambda: 0)):
+              if not hasattr(os, _fn):
+                  setattr(os, _fn, _val)
+          if not hasattr(signal, "SIGHUP"):
+              signal.SIGHUP = 1
+          tmp = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-win-py-"))
+          os.environ["SYMBIONT_RUN_DIR"] = str(tmp)
+          spec = importlib.util.spec_from_file_location("symbiont_host_daemon", "daemon/symbiont-host-daemon.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          def free_port():
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  return s.getsockname()[1]
+          p5001, p5002, p5003 = free_port(), free_port(), free_port()
+          exe = pathlib.Path("_published_guest/SymbiontGuestCore.exe").resolve()
+          fix_bytes = pathlib.Path("_abi_fixture/input_packet_fixture.bin").read_bytes()
+          assert exe.is_file() and len(fix_bytes) == 64
+          async def main():
+              daemon = mod.SymbiontHostDaemon()
+              daemon.set_ring0_c6_disable = lambda _: None
+              daemon.set_compute_slices_cpus = lambda _: None
+              mem_srv = await asyncio.start_server(daemon.handle_vsock_mem_client, "127.0.0.1", p5003)
+              env = os.environ.copy()
+              env.update({
+                  "SYMBIONT_TEST_INPUT_TCP_PORT": str(p5001),
+                  "SYMBIONT_TEST_CTRL_TCP_PORT": str(p5002),
+                  "SYMBIONT_TEST_MEM_TCP_PORT": str(p5003),
+              })
+              proc = subprocess.Popen([str(exe)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              try:
+                  await asyncio.wait_for(daemon.mem_event.wait(), timeout=12.0)
+                  assert 64 * 1024**2 <= daemon.guest_free_bytes <= 2048 * 1024**3, f"5003 tartományhiba: {daemon.guest_free_bytes}"
+                  r2 = w2 = None
+                  for _ in range(50):
+                      try:
+                          r2, w2 = await asyncio.open_connection("127.0.0.1", p5002)
+                          break
+                      except OSError:
+                          await asyncio.sleep(0.1)
+                  assert w2 is not None, "Published SymbiontGuestCore.exe 5002 port nem érhető el!"
+                  ctrl_task = asyncio.create_task(daemon._vsock_ctrl_reader(r2))
+                  w2.write(b"WAKE_ACTIVE\nFOCUS_HEAD 1\nSET_SCALE 150\nHOLLOW_TILE\n")
+                  await w2.drain()
+                  await asyncio.sleep(0.2)
+                  ctrl_task.cancel()
+                  try: await ctrl_task
+                  except asyncio.CancelledError: pass
+                  w2.close()
+                  r1 = w1 = None
+                  for _ in range(50):
+                      try:
+                          r1, w1 = await asyncio.open_connection("127.0.0.1", p5001)
+                          break
+                      except OSError:
+                          await asyncio.sleep(0.1)
+                  assert w1 is not None, "Published SymbiontGuestCore.exe 5001 port nem érhető el!"
+                  w1.write(fix_bytes)
+                  await w1.drain()
+                  w1.close()
+                  await asyncio.sleep(0.25)
+                  assert proc.poll() is None, f"Published SymbiontGuestCore.exe kilépett (rc={proc.returncode}): {proc.stderr.read()}"
+                  print(f"OK Cross-OS Python daemon <-> published SymbiontGuestCore.exe (5001/5002/5003, free={daemon.guest_free_bytes // 1048576} MiB) zöld!")
+              finally:
+                  mem_srv.close()
+                  if proc.poll() is None:
+                      proc.kill(); proc.wait(timeout=5)
+          asyncio.run(asyncio.wait_for(main(), timeout=35.0))
+          '@ | Set-Content -Path _win_cross_e2e.py -Encoding utf8
+          python _win_cross_e2e.py
 
       - name: Windows PowerShell 5.1, pwsh & PSScriptAnalyzer audit on guest-setup.ps1
         shell: pwsh
@@ -5899,7 +6485,10 @@ jobs:
                   subprocess.run(["systemd-analyze", "--user", "verify", str(usr_dir / p.name)], env=sa_env, check=True)
               else:
                   subprocess.run(["systemd-analyze", "verify", str(sys_dir / p.name)], env=sa_env, check=True)
-          print("OK [CachyOS-4] systemd-analyze verify minden unitra zöld!")
+          for p in sorted(pathlib.Path("/src/configs").glob("*.timer")):
+              for _cal in re.findall(r"^OnCalendar=(.+)$", p.read_text(encoding="utf-8"), re.M):
+                  subprocess.run(["systemd-analyze", "calendar", _cal.strip()], check=True, stdout=subprocess.DEVNULL)
+          print("OK [CachyOS-4] systemd-analyze verify + timer OnCalendar minden unitra zöld!")
 
           # 5. 100% pacstrap csomagnév-audit élő [cachyos] + [core] + [extra] repók ellen (NULLA kihagyott csomag!)
           m_ps = re.search(r"pacstrap\s+-K\s+\"\$TARGET\"\s+\\\n((?:[^\n]+\\\n)*[^\n]+)", bs)
@@ -5957,7 +6546,7 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v /tmp/cachy_audit.py:/tmp/cachy_audit.py:ro archlinux:latest bash -euo pipefail -c '
             printf "Server = https://mirror.cachyos.org/repo/\$arch/\$repo\nServer = https://cdn77.cachyos.org/repo/\$arch/\$repo\n" > /etc/pacman.d/cachyos-mirrorlist
             sed -i "/^\[core\]/i [cachyos]\nSigLevel = Never\nInclude = /etc/pacman.d/cachyos-mirrorlist\n" /etc/pacman.conf
-            pacman -Sy --noconfirm --needed zram-generator mkinitcpio zfs-utils python >/dev/null
+            pacman -Sy --noconfirm --needed --assume-installed ZFS-MODULE zram-generator mkinitcpio zfs-utils python >/dev/null
             python3 /tmp/cachy_audit.py
           '
           rm -f /tmp/cachy_audit.py

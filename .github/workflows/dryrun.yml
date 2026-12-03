@@ -4761,12 +4761,6 @@ jobs:
                   # Élő ZFSBootMenu EFI letöltési URL ellenőrzése (HTTP 200)
                   _zbm_hdr = subprocess.run(["/usr/bin/curl", "-fsIL", "--max-time", "15", "https://get.zfsbootmenu.org/efi"], capture_output=True, text=True)
                   assert _zbm_hdr.returncode == 0, f"ZFSBootMenu EFI URL nem elérhető: {_zbm_hdr.stderr}"
-                  bs_misc = (logs / "bs_misc.log").read_text(encoding="utf-8")
-                  assert f"efibootmgr -c -d {lo_nvme[0]} -p 1 -L ZFSBootMenu Primary -l \\EFI\\ZBM\\VMLINUZ.EFI" in bs_misc, f"Primary efibootmgr hívás hibás:\n{bs_misc}"
-                  assert f"efibootmgr -c -d {lo_nvme[1]} -p 1 -L ZFSBootMenu Mirror -l \\EFI\\ZBM\\VMLINUZ.EFI" in bs_misc, f"Mirror efibootmgr hívás hibás:\n{bs_misc}"
-                  # Élő ZFSBootMenu EFI letöltési URL ellenőrzése (HTTP 200)
-                  _zbm_hdr = subprocess.run(["/usr/bin/curl", "-fsIL", "--max-time", "15", "https://get.zfsbootmenu.org/efi"], capture_output=True, text=True)
-                  assert _zbm_hdr.returncode == 0, f"ZFSBootMenu EFI URL nem elérhető: {_zbm_hdr.stderr}"
               finally:
                   subprocess.run(["sudo", "umount", "-lf", str(befi_mir)], check=False, stderr=subprocess.DEVNULL)
                   subprocess.run(["sudo", "umount", "-Rlf", str(bmnt)], check=False, stderr=subprocess.DEVNULL)

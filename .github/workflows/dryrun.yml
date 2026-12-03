@@ -1536,7 +1536,7 @@ jobs:
                   "pending_buf": {}, "pending_cb": {}, "active_surf": None,
                   "pointer_id": None, "rel_ptr_id": None, "data_dev_id": None, "data_dev_ver": 3,
                   "tablet_seat_id": None, "tablet_id": 0xFF000000, "tool_id": 0xFF000001,
-                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "surfs": [], "acked": 0, "acked_xdg": set(), "unknown_ops": [],
+                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "surfs": [], "acked": 0, "acked_xdg": set(), "destroyed_toplevels": set(), "unknown_ops": [],
                   "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
               }
               mw_surf_ev = _thmw.Event()
@@ -1784,6 +1784,8 @@ jobs:
                                   if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
                                   elif op == 1 and len(body) >= 4: mw_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_subsurface", 1)
                               elif (iface in ("wl_buffer", "wp_viewport", "xdg_toplevel", "zwp_relative_pointer_v1", "wp_image_description_v1", "zwp_tablet_v2", "zwp_tablet_seat_v2", "wl_region", "wl_subsurface", "zwp_locked_pointer_v1", "zwp_confined_pointer_v1", "zwp_keyboard_shortcuts_inhibitor_v1") and op == 0) or (iface in ("wl_pointer", "zwp_tablet_tool_v2") and op == 1):
+                                  if iface == "xdg_toplevel" and op == 0:
+                                      mw_state["destroyed_toplevels"].add(oid)
                                   out += _wmsg(1, 1, struct.pack("<I", oid))
                               elif iface == "unknown":
                                   mw_state["unknown_ops"].append((oid, op, len(body)))
@@ -1962,7 +1964,29 @@ jobs:
                           break
                       time.sleep(0.05)
                   assert any(h[0] == 1 and h[1] == 2 for h, _ in mw_pkts[_pre_h2:]), f"9e multi-head DisplayId=2 pointer routing hiba: {[(h[0], h[1]) for h, _ in mw_pkts[_pre_h2:]]}"
-                  print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, tablet=OK, dnd=OK, head2_routing=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
+                  # 7. CLOSE_HEAD 2 -> 2. xdg_toplevel destroy + pointer visszairányítás DisplayId=1-re
+                  tl2_id = mw_state["surf_to_xdg_tl"][surf2_id][1]
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _ms_cl2:
+                      _ms_cl2.settimeout(2.0); _ms_cl2.connect(str(mvsock))
+                      _ms_cl2.sendall(b"CLOSE_HEAD 2\n")
+                  for _ in range(40):
+                      if tl2_id in mw_state["destroyed_toplevels"]:
+                          break
+                      time.sleep(0.05)
+                  assert tl2_id in mw_state["destroyed_toplevels"], f"9e CLOSE_HEAD 2 nem semmisítette meg a 2. xdg_toplevel-t ({tl2_id}): {mw_state['destroyed_toplevels']}"
+                  _pre_h1 = len(mw_pkts)
+                  _mw_send(
+                      _wmsg(ptr_id, 0, struct.pack("<IIii", 60, surf_id, 140 * 256, 80 * 256))
+                      + _wmsg(ptr_id, 5)
+                      + _wmsg(ptr_id, 2, struct.pack("<Iii", 850, 150 * 256, 85 * 256))
+                      + _wmsg(ptr_id, 5)
+                  )
+                  for _ in range(40):
+                      if any(h[0] == 1 and h[1] == 1 for h, _ in mw_pkts[_pre_h1:]):
+                          break
+                      time.sleep(0.05)
+                  assert any(h[0] == 1 and h[1] == 1 for h, _ in mw_pkts[_pre_h1:]), f"9e CLOSE_HEAD 2 után a head 1 pointer routing megszakadt: {[(h[0], h[1]) for h, _ in mw_pkts[_pre_h1:]]}"
+                  print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, tablet=OK, dnd=OK, head2_routing+close=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
               finally:
                   mview.send_signal(signal.SIGTERM)
                   try: mvout, _ = mview.communicate(timeout=3)
@@ -2569,8 +2593,63 @@ jobs:
           grep -q "/dev/zram0" /proc/swaps
           sudo mkfs.ntfs -F -Q -L "SymbiontScratch" /dev/zram1 >/dev/null
           cleanup_zram
+          # 3A.2 Valódi kernel /dev/zram2..3 + valódi mkfs.ntfs + valódi zstd S4 save/restore/corrupt teszt (0 open/sysfs/mkfs mock!)
+          for _zi in 0 1 2 3; do
+            while [[ ! -b "/dev/zram${_zi}" ]]; do sudo cat /sys/class/zram-control/hot_add >/dev/null; done
+          done
+          sudo python3 - <<'PY'
+          import importlib.util, pathlib, re, subprocess, tempfile
+          with tempfile.TemporaryDirectory(prefix="symbiont-real-zram-s4-") as td:
+              tdir = pathlib.Path(td)
+              qsrc = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+              # 64 MiB disksize CI-ben a gyors zstd mentéshez, minden más (sysfs, /dev/zram2..3, mkfs.ntfs, zstd) 100% VALÓDI!
+              qsrc = re.sub(r"\b10737418240\b|10\s*\*\s*1024\s*\*\*\s*3|10\s*\*\s*1024\s*\*\s*1024\s*\*\s*1024|10\s*<<\s*30", "67108864", qsrc)
+              assert "67108864" in qsrc, "qemu-launch.py 10 GiB ZRAM konstans nem található!"
+              qmod_p = tdir / "ql_real_zram.py"
+              qmod_p.write_text(qsrc, encoding="utf-8")
+              spec = importlib.util.spec_from_file_location("ql_real_zram", str(qmod_p))
+              ql = importlib.util.module_from_spec(spec); spec.loader.exec_module(ql)
+              ql.ZRAM_SNAP_DIR = tdir / "snap"
+              def _reset_guest_zram():
+                  for idx in ql.ZRAM_LABELS:
+                      pathlib.Path(f"/sys/block/zram{idx}/reset").write_text("1", encoding="utf-8")
+              try:
+                  _reset_guest_zram()
+                  ql.ensure_zram_disks()
+                  for idx, lbl in ql.ZRAM_LABELS.items():
+                      assert pathlib.Path(f"/sys/block/zram{idx}/disksize").read_text().strip() == "67108864"
+                      assert "[lz4]" in pathlib.Path(f"/sys/block/zram{idx}/comp_algorithm").read_text()
+                      assert pathlib.Path(f"/sys/block/zram{idx}/queue/read_ahead_kb").read_text().strip() == "0"
+                      fs_t = subprocess.check_output(["blkid", "-p", "-s", "TYPE", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      fs_l = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      assert fs_t == "ntfs" and fs_l == lbl, f"Valódi zram{idx} NTFS hiba: type={fs_t}, label={fs_l} (elvárt {lbl})"
+                  # Valódi S4 zstd mentés -> kernel reset -> valódi S4 visszaállítás
+                  ql.save_zram_s4_state()
+                  for idx in ql.ZRAM_LABELS:
+                      assert (ql.ZRAM_SNAP_DIR / f"zram{idx}.img.zst").is_file()
+                  _reset_guest_zram()
+                  ql.ensure_zram_disks()
+                  for idx, lbl in ql.ZRAM_LABELS.items():
+                      assert not (ql.ZRAM_SNAP_DIR / f"zram{idx}.img.zst").exists()
+                      fs_t = subprocess.check_output(["blkid", "-p", "-s", "TYPE", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      fs_l = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      assert fs_t == "ntfs" and fs_l == lbl, f"Valódi zram{idx} S4 restore után NTFS hiba: {fs_t}/{fs_l}"
+                  # Valódi korrupt S4 snapshot -> tiszta mkfs.ntfs fallback valódi /dev/zram2..3 eszközökön
+                  ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
+                  for idx in ql.ZRAM_LABELS:
+                      (ql.ZRAM_SNAP_DIR / f"zram{idx}.img.zst").write_bytes(b"CORRUPT_REAL_ZRAM_ZST")
+                  _reset_guest_zram()
+                  ql.ensure_zram_disks()
+                  for idx, lbl in ql.ZRAM_LABELS.items():
+                      fs_t = subprocess.check_output(["blkid", "-p", "-s", "TYPE", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      fs_l = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      assert fs_t == "ntfs" and fs_l == lbl, f"Valódi zram{idx} korrupt fallback NTFS hiba: {fs_t}/{fs_l}"
+                  print("OK [3A.2] Valódi kernel /dev/zram2..3 + valódi mkfs.ntfs + S4 zstd save/restore/corrupt fallback zöld!")
+              finally:
+                  _reset_guest_zram()
+          PY
           trap - EXIT
-          echo "OK [3A] In-kernel ZRAM (lz4 + zstd recomp_algorithm + mkswap + mkfs.ntfs) működik!"
+          echo "OK [3A] In-kernel ZRAM (lz4 + zstd recomp_algorithm + mkswap + mkfs.ntfs + valódi S4) működik!"
 
           # 3B. Valódi loopback ZFS + symbiont-zfs-sync.sh + symbiont-tiering-gc.sh + restore
           sudo modprobe zfs
@@ -2873,15 +2952,40 @@ jobs:
           test -f /pool/cold_downloads/big_payload.bin
           test ! -f /nitro/downloads/big_payload.bin
           sudo zpool sync nitro; CAP2=$(sudo zpool list -H -o cap nitro | tr -d "%"); echo "Info [3B] nitro telítettség watermark után: ${CAP2}%"; test "$CAP2" -lt 80
-          # Valódi loopback ZFS (nitro + pool) elleni symbiont-health.sh teszt: valódi zpool ONLINE PASS + RAIDZ1 DEGRADED FAIL
-          mkdir -p "${TMP_ZFS}/hbin" "${TMP_ZFS}/hs4" "${TMP_ZFS}/hzram"
-          for _zi in 0 1 2 3; do touch "${TMP_ZFS}/hzram/zram${_zi}"; done
+          # Valódi loopback ZFS-en symbiont-offsite-backup.sh (árva @offsite-tmp takarítással) + symbiont-zfs-maint.sh
+          mkdir -p "${TMP_ZFS}/obin" "${TMP_ZFS}/mstate"
+          printf '#!/usr/bin/env bash\necho "$*" >> "%s/real_rclone.log"\nexit 0\n' "${TMP_ZFS}" > "${TMP_ZFS}/obin/rclone"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP_ZFS}/obin/logger"
+          chmod +x "${TMP_ZFS}/obin"/*
+          printf 'RCLONE_REMOTE="gdrive_crypt:symbiont-v6"\nBWLIMIT="15M"\n' > "${TMP_ZFS}/offsite.conf"
+          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8"); s=s.replace("/etc/symbiont/offsite-backup.conf", sys.argv[1]).replace("/run/symbiont-offsite-backup.lock", sys.argv[2]); pathlib.Path(sys.argv[3]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/offsite.conf" "${TMP_ZFS}/offsite.lock" "${TMP_ZFS}/offsite_real_zfs.sh"
+          chmod +x "${TMP_ZFS}/offsite_real_zfs.sh"
+          # Előző megszakadt futásból maradt árva @offsite-tmp snapshot -> valódi ZFS-en túl kell élnie és takarítania kell!
+          sudo zfs snapshot nitro/creative_projects@offsite-tmp
+          sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/offsite_real_zfs.sh"
+          grep -q "gdrive_crypt:symbiont-v6/vault_zpaq" "${TMP_ZFS}/real_rclone.log"
+          grep -q "gdrive_crypt:symbiont-v6/creative_projects" "${TMP_ZFS}/real_rclone.log"
+          ! sudo zfs list -H -t snapshot nitro/creative_projects@offsite-tmp >/dev/null 2>&1
+          for _mi in 1 2 3 4 5 6 7; do
+            sudo zfs snapshot "nitro/root/cachyos@pre-upd-2026110${_mi}"
+            sudo zfs snapshot "nitro/vm_os@pre-upd-2026110${_mi}"
+          done
+          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace("STATE_DIR=\"/var/lib/symbiont\"", "STATE_DIR=\"" + sys.argv[1] + "\"" ); pathlib.Path(sys.argv[2]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/mstate" "${TMP_ZFS}/maint_real_zfs.sh"
+          chmod +x "${TMP_ZFS}/maint_real_zfs.sh"
+          sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/maint_real_zfs.sh"
+          test "$(sudo zfs list -H -t snapshot -o name nitro/root/cachyos | grep -c @pre-upd-)" -eq 5
+          test "$(sudo zfs list -H -t snapshot -o name nitro/vm_os | grep -c @pre-upd-)" -eq 5
+          test -s "${TMP_ZFS}/mstate/last_scrub_nitro"
+          sudo zpool status nitro | grep -qi "scrub"
+          # Valódi loopback ZFS + valódi /dev/zram0..3 + valódi /nitro/vm_os/zram_s4_state elleni symbiont-health.sh teszt
+          mkdir -p "${TMP_ZFS}/hbin"
+          sudo mkdir -p /nitro/vm_os/zram_s4_state
           printf '86400.00 86400.00\n' > "${TMP_ZFS}/h_uptime"
           printf '#!/usr/bin/env bash\nif [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then echo 86400000000; fi\n' > "${TMP_ZFS}/hbin/systemctl"
           printf '#!/usr/bin/env bash\nif [[ "$*" == *virtiofsd* ]]; then echo 6; else exit 0; fi\n' > "${TMP_ZFS}/hbin/pgrep"
           printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP_ZFS}/hbin/logger"
           chmod +x "${TMP_ZFS}/hbin"/*
-          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8"); s=s.replace("[[ ! -b \"/dev/zram${idx}\" ]]", "[[ ! -e \"" + sys.argv[1] + "/zram${idx}\" ]]").replace("/nitro/vm_os/zram_s4_state", sys.argv[2]).replace("/proc/uptime", sys.argv[3]); pathlib.Path(sys.argv[4]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/hzram" "${TMP_ZFS}/hs4" "${TMP_ZFS}/h_uptime" "${TMP_ZFS}/health_real_zfs.sh"
+          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8").replace("/proc/uptime", sys.argv[1]); pathlib.Path(sys.argv[2]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/h_uptime" "${TMP_ZFS}/health_real_zfs.sh"
           chmod +x "${TMP_ZFS}/health_real_zfs.sh"
           sudo env PATH="${TMP_ZFS}/hbin:${PATH}" bash "${TMP_ZFS}/health_real_zfs.sh"
           sudo zpool offline pool "$LO_P3"
@@ -2890,7 +2994,7 @@ jobs:
             exit 1
           fi
           grep -qi "DEGRADED" <<<"$HDEG_ERR"
-          echo "OK [3B] Loopback ZFS + inkrementális sync + 30d ZPAQ + 80% watermark őr + valós ZFS health (ONLINE/DEGRADED) zöld!"
+          echo "OK [3B] Loopback ZFS + sync + 30d ZPAQ + 80% watermark + valós offsite/maint + valós ZFS/ZRAM health (ONLINE/DEGRADED) zöld!"
 
       - name: Behavioral tests for symbiont-nvenc-watcher.sh & symbiont-spawn.sh
         run: |
@@ -3597,8 +3701,17 @@ jobs:
                           daemon.mem_event.clear()
                           _cli.sendall(_st.pack("<Q", 888 * 1024**2))
                           await asyncio.sleep(0.1)
-                          assert daemon.guest_free_bytes == 888 * 1024**2 and daemon.mem_event.is_set()
-                          print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria zöld!")
+                          assert daemon.mem_connected is True and daemon.guest_free_bytes == 888 * 1024**2 and daemon.mem_event.is_set()
+                          _cli.close()
+                          await asyncio.sleep(0.15)
+                          assert daemon.mem_connected is False, "5003 EOF után daemon.mem_connected nem állt False-ra!"
+                          _cli = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _cli.settimeout(1.5)
+                          _cli.connect((1, 15003))
+                          daemon.mem_event.clear()
+                          _cli.sendall(_st.pack("<Q", 999 * 1024**2))
+                          await asyncio.sleep(0.1)
+                          assert daemon.mem_connected is True and daemon.guest_free_bytes == 999 * 1024**2 and daemon.mem_event.is_set(), "5003 újracsatlakozás sikertelen!"
+                          print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria + disconnect/reconnect zöld!")
                           _ctrl_rx = []
                           async def _mock_guest_5002(_r5, _w5):
                               try:
@@ -3623,7 +3736,11 @@ jobs:
                               assert "WAKE_ACTIVE" in _ctrl_rx, f"5002 AF_VSOCK send_guest_ctrl nem érkezett meg: {_ctrl_rx}"
                               assert any("OPEN_HEAD 7 1280 720" in _vc for _vc in viewer_cmds), f"5002 AF_VSOCK reader OPEN_HEAD hiba: {viewer_cmds}"
                               assert any(_vc == "CLIPBOARD_SET aGk=" for _vc in viewer_cmds), f"5002 AF_VSOCK reader CLIPBOARD_HOST hiba: {viewer_cmds}"
-                              print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15002) kétirányú send_guest_ctrl <-> _vsock_ctrl_reader zöld!")
+                              # 1. guest-kapcsolat bontása után a 2. send_guest_ctrl()-nek automatikusan újra kell csatlakoznia!
+                              await asyncio.wait_for(daemon.send_guest_ctrl("FOCUS_HEAD 1"), timeout=3.0)
+                              await asyncio.sleep(0.15)
+                              assert "FOCUS_HEAD 1" in _ctrl_rx, f"5002 AF_VSOCK send_guest_ctrl reconnect sikertelen: {_ctrl_rx}"
+                              print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15002) kétirányú send_guest_ctrl <-> _vsock_ctrl_reader + reconnect zöld!")
                           finally:
                               mod.GUEST_CID, mod.VSOCK_PORT_CTRL = _orig_gcid, _orig_cp
                               if getattr(daemon, "vsock_ctrl_reader_task", None) and not daemon.vsock_ctrl_reader_task.done():
@@ -6045,23 +6162,37 @@ jobs:
                   var scanMi = progT.GetMethod(scanMethodName, sbf2d)
                       ?? throw new Exception($"Nem található metódus Reflectionnel: {scanMethodName}");
                   string tmpU = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "symbiont-2d-u-" + Guid.NewGuid().ToString("N"));
+                  string tmpW = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "symbiont-2d-w-" + Guid.NewGuid().ToString("N"));
                   string tmpUStage = System.IO.Path.Combine(tmpU, "SymbiontIcons");
+                  string psDirW = System.IO.Path.Combine(tmpW, "Adobe Photoshop 2026");
                   System.IO.Directory.CreateDirectory(tmpUStage);
+                  System.IO.Directory.CreateDirectory(psDirW);
+                  System.IO.File.Copy(probeExe, System.IO.Path.Combine(psDirW, "Photoshop.exe"), overwrite: true);
                   string startProg = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs");
+                  string commonProg = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs");
                   System.IO.Directory.CreateDirectory(startProg);
+                  System.IO.Directory.CreateDirectory(commonProg);
                   string dummyLnk = System.IO.Path.Combine(startProg, "Adobe Photoshop 2026 CIProbe.lnk");
-                  bool mountedU = false;
+                  string commonLnk = System.IO.Path.Combine(commonProg, "Adobe Photoshop 2026 CIProbe.lnk");
+                  bool mountedU = false, mountedW = false;
                   try {
-                      // Valódi .lnk létrehozása notepad.exe célra, hogy az Adobe/app szűrő biztosan találjon elemet
-                      var mkLnk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                          "powershell.exe",
-                          $"-NoProfile -Command \"$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut('{dummyLnk}');$s.TargetPath='{probeExe}';$s.Save()\""
-                      ) { UseShellExecute = false, CreateNoWindow = true })!;
-                      mkLnk.WaitForExit(5000);
                       if (!System.IO.Directory.Exists(@"U:\")) {
                           var subP = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("subst.exe", $"U: \"{tmpU}\"") { UseShellExecute = false, CreateNoWindow = true })!;
                           subP.WaitForExit(3000);
                           mountedU = (subP.ExitCode == 0);
+                      }
+                      if (!System.IO.Directory.Exists(@"W:\")) {
+                          var subW = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("subst.exe", $"W: \"{tmpW}\"") { UseShellExecute = false, CreateNoWindow = true })!;
+                          subW.WaitForExit(3000);
+                          mountedW = (subW.ExitCode == 0);
+                      }
+                      string lnkTarget = mountedW ? @"W:\Adobe Photoshop 2026\Photoshop.exe" : System.IO.Path.Combine(psDirW, "Photoshop.exe");
+                      foreach (var lnkPath in new[] { dummyLnk, commonLnk }) {
+                          var mkLnk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                              "powershell.exe",
+                              $"-NoProfile -Command \"$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut('{lnkPath}');$s.TargetPath='{lnkTarget}';$s.Save()\""
+                          ) { UseShellExecute = false, CreateNoWindow = true })!;
+                          mkLnk.WaitForExit(5000);
                       }
                       var pars = scanMi.GetParameters();
                       using var ctsScan = new System.Threading.CancellationTokenSource(2500);
@@ -6077,20 +6208,18 @@ jobs:
                           if (tScan.IsFaulted) throw tScan.Exception!.InnerException ?? tScan.Exception!;
                       }
                       string genApps = System.IO.Path.Combine(tmpUStage, "apps.json");
-                      if (System.IO.File.Exists(genApps)) {
-                          using var jgen = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(genApps, System.Text.Encoding.UTF8));
-                          if (jgen.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
-                              throw new Exception($"Valódi {scanMethodName}() érvénytelen apps.json gyökértípust írt: {jgen.RootElement.ValueKind}");
-                          Console.WriteLine($"OK [2D.scan] Valódi {scanMethodName}() lefutott és érvényes apps.json-t generált ({jgen.RootElement.GetArrayLength()} app)!");
-                      } else {
-                          Console.WriteLine($"OK [2D.scan] Valódi {scanMethodName}() hiba nélkül lefutott (0 egyező telepített célapp a runneren).");
-                      }
+                      if (!System.IO.File.Exists(genApps))
+                          throw new Exception($"Valódi {scanMethodName}() nem generált apps.json fájlt (W:\\Adobe Photoshop 2026\\Photoshop.exe + StartMenu .lnk mellett)!");
+                      using var jgen = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(genApps, System.Text.Encoding.UTF8));
+                      if (jgen.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array || jgen.RootElement.GetArrayLength() < 1)
+                          throw new Exception($"Valódi {scanMethodName}() üres vagy érvénytelen apps.json-t írt: {jgen.RootElement}");
+                      Console.WriteLine($"OK [2D.scan] Valódi {scanMethodName}() érvényes apps.json-t generált ({jgen.RootElement.GetArrayLength()} app)!");
                   } finally {
-                      if (mountedU) {
-                          var unP = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("subst.exe", "U: /D") { UseShellExecute = false, CreateNoWindow = true });
-                          unP?.WaitForExit(3000);
-                      }
+                      if (mountedW) { var unW = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("subst.exe", "W: /D") { UseShellExecute = false, CreateNoWindow = true }); unW?.WaitForExit(3000); }
+                      if (mountedU) { var unP = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("subst.exe", "U: /D") { UseShellExecute = false, CreateNoWindow = true }); unP?.WaitForExit(3000); }
                       try { if (System.IO.File.Exists(dummyLnk)) System.IO.File.Delete(dummyLnk); } catch { }
+                      try { if (System.IO.File.Exists(commonLnk)) System.IO.File.Delete(commonLnk); } catch { }
+                      try { if (System.IO.Directory.Exists(tmpW)) System.IO.Directory.Delete(tmpW, recursive: true); } catch { }
                       try { if (System.IO.Directory.Exists(tmpU)) System.IO.Directory.Delete(tmpU, recursive: true); } catch { }
                   }
               }
@@ -6350,6 +6479,13 @@ jobs:
           foreach ($dcmd in @("Set-Disk 1 -IsOffline False", "Set-Disk 2 -IsOffline False", "Set-CimInstance PAGEFILE P:", "Set-CimInstance SCRATCH Q:")) {
             if ($ctxtAll -notmatch [regex]::Escape($dcmd)) { throw "symbiont-boot-init.ps1 ZRAM csatolás hiányzik ($dcmd)!" }
           }
+          # 2. boot idempotencia: már online lemezek és már kiosztott P:/Q: betűjelek mellett sem dobhat hibát
+          $biHarness2 = $biHarness -replace "IsOffline = \$true", "IsOffline = `$false" -replace "DriveLetter = \$null", 'DriveLetter = "P:"' -replace 'DriveLetter = "E:"', 'DriveLetter = "Q:"'
+          $biHFile2 = Join-Path $sb "run_boot_init_idemp.ps1"
+          Set-Content -Path $biHFile2 -Value $biHarness2 -Encoding utf8BOM
+          Remove-Item $errLog, $cmdLog -Force -ErrorAction SilentlyContinue
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $biHFile2 | Out-Null
+          if (Test-Path $errLog) { $ebi2 = (Get-Content -Raw $errLog).Trim(); if ($ebi2) { throw "symbiont-boot-init.ps1 2. boot idempotencia hiba: $ebi2" } }
           $sdHarness = $harness -replace [regex]::Escape("& `"$sbPs1`""), "& `"$sbPs1`" -AutoShutdown"
           $sdHFile = Join-Path $sb "run_autoshutdown.ps1"
           Set-Content -Path $sdHFile -Value $sdHarness -Encoding utf8BOM
@@ -6380,6 +6516,7 @@ jobs:
               string log = Environment.GetEnvironmentVariable("SYMBIONT_LAUNCHCTL_LOG");
               if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, string.Join(" ", a) + Environment.NewLine);
               string root = Environment.GetEnvironmentVariable("SYMBIONT_LAUNCHCTL_SUBST_ROOT");
+              if (Environment.GetEnvironmentVariable("SYMBIONT_LAUNCHCTL_FAIL") == "1") return 1;
               if (!string.IsNullOrEmpty(root) && a.Length >= 5 && a[0] == "start" && a[4].Length == 2 && a[4].EndsWith(":")) {
                 string target = Path.Combine(root, a[4].Substring(0, 1));
                 var p = Process.Start(new ProcessStartInfo("subst.exe", a[4] + " \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
@@ -6440,7 +6577,26 @@ jobs:
           if (-not (Test-Path $psCmdLog) -or ((Get-Content -Raw $psCmdLog) -notmatch "symbiont-boot-init\.ps1")) {
             throw "cmd.exe /c nem hívta meg a symbiont-boot-init.ps1-et a :run_init ágon!"
           }
-          Write-Host "OK [RT-6b] Valódi cmd.exe /c symbiont-mount-virtiofs.cmd (6x launchctl + wait_drives + boot-init) zöld!"
+          # Negatív ág: ha launchctl rc=1-gyel bukik és a meghajtók nem csatolódnak, a .cmd nem fagyhat végtelen ciklusba
+          $lctlFailLog = Join-Path $sb "launchctl_fail.log"
+          Copy-Item $lctlLogger $lctlExeReal -Force
+          $env:PATH = "$cmdShimDir;$prevPath"
+          $env:SYMBIONT_LAUNCHCTL_LOG = $lctlFailLog
+          $env:SYMBIONT_LAUNCHCTL_FAIL = "1"
+          $env:SYMBIONT_PS_LOG = $psCmdLog
+          try {
+            $fpsi = [System.Diagnostics.ProcessStartInfo]::new("cmd.exe", "/c `"`"$($mountCmd.FullName)`"`"")
+            $fpsi.UseShellExecute = $false; $fpsi.RedirectStandardOutput = $true; $fpsi.RedirectStandardError = $true
+            $fproc = [System.Diagnostics.Process]::Start($fpsi)
+            if (-not $fproc.WaitForExit(45000)) { $fproc.Kill(); throw "symbiont-mount-virtiofs.cmd végtelen ciklusba ragadt sikertelen launchctl mellett!" }
+          } finally {
+            $env:PATH = $prevPath
+            Remove-Item Env:SYMBIONT_LAUNCHCTL_LOG, Env:SYMBIONT_LAUNCHCTL_FAIL, Env:SYMBIONT_PS_LOG -ErrorAction SilentlyContinue
+            Copy-Item $noopExe $lctlExeReal -Force
+          }
+          $failCalls = @(Get-Content $lctlFailLog -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
+          if ($failCalls.Count -lt 6) { throw "symbiont-mount-virtiofs.cmd negatív ág nem próbálta meg mind a 6 mountot: $($failCalls.Count)" }
+          Write-Host "OK [RT-6b] Valódi cmd.exe /c symbiont-mount-virtiofs.cmd (6x launchctl + wait_drives + boot-init + fail non-hang) zöld!"
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + subst U..Z [4/7] + cmd.exe /c + -AutoShutdown) zöld!"
 
   cachyos-parity-audit:
@@ -6454,7 +6610,6 @@ jobs:
       - name: CachyOS live repo & config parity (pacman-conf, zram-generator, systemd-analyze, 100% pacstrap repo check)
         run: |
           set -euo pipefail
-          sudo modprobe zram || true
           cat <<'PY' > /tmp/cachy_audit.py
           import configparser, os, pathlib, re, shutil, subprocess, tempfile
 

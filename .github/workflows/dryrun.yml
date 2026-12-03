@@ -2611,8 +2611,18 @@ jobs:
               ql = importlib.util.module_from_spec(spec); spec.loader.exec_module(ql)
               ql.ZRAM_SNAP_DIR = tdir / "snap"
               def _reset_guest_zram():
+                  import time as _tz
+                  subprocess.run(["udevadm", "settle", "--timeout=5"], check=False)
                   for idx in ql.ZRAM_LABELS:
-                      pathlib.Path(f"/sys/block/zram{idx}/reset").write_text("1", encoding="utf-8")
+                      rp = pathlib.Path(f"/sys/block/zram{idx}/reset")
+                      for _ in range(30):
+                          try:
+                              rp.write_text("1", encoding="utf-8")
+                              break
+                          except OSError:
+                              _tz.sleep(0.1)
+                      else:
+                          rp.write_text("1", encoding="utf-8")
               try:
                   _reset_guest_zram()
                   ql.ensure_zram_disks()

@@ -610,7 +610,7 @@ jobs:
 
           # 5A. frame-socket crate unit + integrációs tesztek
           for name in pkgs:
-              if "frame-socket" in name:
+              if "frame-socket" in name or "frames-core" in name:
                   print(f"=== Running cargo test -p {name} ===")
                   subprocess.run(["cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml", "-p", name], check=True)
 
@@ -719,7 +719,7 @@ jobs:
           qemu_py = read("scripts/qemu-launch.py")
 
           # --- 6A. Statikus kereszt-repo szerződés ellenőrzés ---
-          fs_txt = "\n".join(v for k, v in gh_rs.items() if "frame-socket" in k)
+          fs_txt = "\n".join(v for k, v in gh_rs.items() if "frame-socket" in k or "shared/frames" in k)
           if not fs_txt:
               errors.append("frame-socket crate nem található a Guesthouse main branchen!")
           else:

@@ -542,7 +542,7 @@ jobs:
         run: |
           dotnet publish guest/SymbiontGuestCore.csproj \
             -c Release -r win-x64 --self-contained true \
-            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o out/guest
+            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -p:TreatWarningsAsErrors=true -o out/guest
           file out/guest/SymbiontGuestCore.exe | grep -q "PE32+"
 
       - name: Upload symbiont-guest-exe artifact
@@ -1927,17 +1927,22 @@ jobs:
                   assert any(h[0] == 13 and p == rb"Z:\Teszt Projekt\a.psd" for h, p in mw_pkts), f"Hiányzó DragDropPath(13) fordítás: {[(h[0], p) for h, p in mw_pkts if h[0] == 13]}"
                   assert not any(h[0] == 13 and b"passwd" in p.lower() for h, p in mw_pkts), "Megosztáson kívüli /etc/passwd DnD kiszivárgott!"
 
-                  # 5. zwp_relative_pointer_v1 -> MouseMoveRel (et=2), ne maradjon csendes skip
-                  if mw_state["rel_ptr_id"]:
-                      _rp_id = mw_state["rel_ptr_id"]
-                      _mw_send(_wmsg(_rp_id, 0, struct.pack("<IIiiii", 0, 700000, int(14.5 * 256), int(-6.25 * 256), int(14.5 * 256), int(-6.25 * 256))))
-                      for _ in range(30):
-                          if any(h[0] == 2 for h, _ in mw_pkts):
-                              break
-                          time.sleep(0.05)
-                      assert any(h[0] == 2 and abs(h[8] - 14.5) < 0.2 and abs(h[9] + 6.25) < 0.2 for h, _ in mw_pkts), f"Hiányzó/hibás MouseMoveRel(2): {[(h[0], h[8], h[9]) for h, _ in mw_pkts if h[0] == 2]}"
-                  else:
-                      print("::warning::[9e] zwp_relative_pointer_v1 nem lett megnyitva (pointer-lock nélkül) — MouseMoveRel(2) ellenőrzés kihagyva")
+                  # 5. BTN_MIDDLE (0x112) -> zwp_pointer_constraints_v1::lock_pointer + zwp_relative_pointer_v1 -> MouseMoveRel (et=2)
+                  _mw_send(_wmsg(ptr_id, 3, struct.pack("<IIII", 40, 600, 0x112, 1)) + _wmsg(ptr_id, 5))
+                  for _ in range(40):
+                      if mw_state["rel_ptr_id"]:
+                          break
+                      time.sleep(0.05)
+                  assert mw_state["rel_ptr_id"], "BTN_MIDDLE (0x112) után a viewer nem nyitotta meg a zwp_relative_pointer_v1 objektumot!"
+                  _rp_id = mw_state["rel_ptr_id"]
+                  _mw_send(_wmsg(_rp_id, 0, struct.pack("<IIiiii", 0, 700000, int(14.5 * 256), int(-6.25 * 256), int(14.5 * 256), int(-6.25 * 256))))
+                  for _ in range(30):
+                      if any(h[0] == 2 for h, _ in mw_pkts):
+                          break
+                      time.sleep(0.05)
+                  assert any(h[0] == 2 and abs(h[8] - 14.5) < 0.2 and abs(h[9] + 6.25) < 0.2 for h, _ in mw_pkts), f"Hiányzó/hibás MouseMoveRel(2): {[(h[0], h[8], h[9]) for h, _ in mw_pkts if h[0] == 2]}"
+                  _mw_send(_wmsg(ptr_id, 3, struct.pack("<IIII", 41, 650, 0x112, 0)) + _wmsg(ptr_id, 5))
+                  time.sleep(0.05)
                   # 6. Multi-head DisplayId=2 pointer routing (OPEN_HEAD 2 -> wl_pointer.enter(surf2) -> MouseMoveAbs display_id=2)
                   with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _ms2:
                       _ms2.settimeout(2.0); _ms2.connect(str(mvsock))
@@ -3065,6 +3070,19 @@ jobs:
                   vram_f.write_text("4096", encoding="utf-8"); dl2 = time.monotonic() + 20.0
                   while time.monotonic() < dl2 and not (fdir / "lowvram_422_master.mp4").is_file(): time.sleep(0.2)
                   assert (fdir / "lowvram_422_master.mp4").is_file(), "VRAM felszabadulas utan nem indult el a lowvram_422!"
+                  # Fájlnév-ütközés védelem: már létező _master.mp4 és Alpha_Masters/*.mov esetén időbélyeges fájlnév
+                  _sh4.copy2(fix_dir / "edit_422.mov", qdir / "edit_422.mov")
+                  _sh4.copy2(fix_dir / "logo_alpha.mov", qdir / "logo_alpha.mov")
+                  _dl_col = time.monotonic() + 45.0
+                  while time.monotonic() < _dl_col:
+                      if list(fdir.glob("edit_422_master_*.mp4")) and list(adir.glob("logo_alpha_*.mov")):
+                          break
+                      time.sleep(0.3)
+                  _col_mp4 = list(fdir.glob("edit_422_master_*.mp4"))
+                  _col_alp = list(adir.glob("logo_alpha_*.mov"))
+                  assert _col_mp4 and (fdir / "edit_422_master.mp4").is_file(), f"MP4 névütközés felülírta vagy nem mentette időbélyeggel: {_col_mp4}"
+                  assert _col_alp and (adir / "logo_alpha.mov").is_file(), f"Alpha névütközés felülírta vagy nem mentette időbélyeggel: {_col_alp}"
+                  for _cp in (*_col_mp4, *_col_alp): _cp.unlink(missing_ok=True)
                   import fcntl as _fl4
                   with open("/run/symbiont-nvenc.lock", "r+b") as _lf4:
                       try:
@@ -3134,6 +3152,9 @@ jobs:
               finally:
                   s_ctrl.close()
                   s_view.close()
+              _dead_env = os.environ.copy(); _dead_env["SYMBIONT_RUN_DIR"] = str(tdir / "no_such_run_dir")
+              _dead_r = subprocess.run(["python3", "scripts/symbiont-spawn.sh", "photoshop", "1280", "720"], env=_dead_env, capture_output=True, text=True)
+              assert _dead_r.returncode != 0 and "Traceback" not in _dead_r.stderr, f"symbiont-spawn.sh hiányzó socketnél tracebacket vagy rc=0-t adott: rc={_dead_r.returncode}, err={_dead_r.stderr}"
 
           st_dir = pathlib.Path(tempfile.mkdtemp(prefix="symbiont-status-"))
           (st_dir / "status.json").write_text('{"state":"ACTIVE","focused":true,"ram_target_mib":12288,"ram_max_mib":49152,"guest_free_mib":4096,"mem_connected":true,"ctrl_connected":true,"updated_at":1795700000}', encoding="utf-8")
@@ -3528,7 +3549,7 @@ jobs:
                   assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
                   # 5b. _vsock_ctrl_reader (5002 guest -> host) & _compute_zram_pressure (/proc/meminfo + arcstats)
                   _crdr = asyncio.StreamReader()
-                  _crdr.feed_data(b"OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop\nCLOSE_HEAD 2\nCLIPBOARD_HOST aGVsbG8=\n")
+                  _crdr.feed_data(b"\n   \nOPEN_HEAD\nUNKNOWN_CTRL 1 2\nOPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop\nCLOSE_HEAD 2\nCLIPBOARD_HOST aGVsbG8=\n")
                   _crdr.feed_eof()
                   await asyncio.wait_for(daemon._vsock_ctrl_reader(_crdr), timeout=2.0)
                   await asyncio.sleep(0.05)
@@ -3560,6 +3581,10 @@ jobs:
                   rdr.feed_data(_st.pack("<Q", 777 * 1024**2) + _st.pack("<Q", 1536 * 1024**2)); rdr.feed_eof(); daemon.mem_event.clear()
                   await asyncio.wait_for(daemon.handle_vsock_mem_client(rdr, _DW()), timeout=2.0)
                   assert daemon.guest_free_bytes == 1536 * 1024**2 and daemon.mem_event.is_set(), f"5003 <Q stream hiba: {daemon.guest_free_bytes}"
+                  _rdr_trunc = asyncio.StreamReader()
+                  _rdr_trunc.feed_data(b"\x01\x02\x03\x04\x05"); _rdr_trunc.feed_eof()
+                  await asyncio.wait_for(daemon.handle_vsock_mem_client(_rdr_trunc, _DW()), timeout=2.0)
+                  assert daemon.guest_free_bytes == 1536 * 1024**2, "5003 csonka (<8B) EOF módosította a guest_free_bytes értéket!"
                   subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
                   _orig_mp = mod.VSOCK_PORT_MEM; mod.VSOCK_PORT_MEM = 15003
                   _vs_task = None
@@ -3976,6 +4001,12 @@ jobs:
             [[ -e "$u" ]] || continue; n="$(basename "$u")"
             if [[ " ${U[*]} " == *" $n "* ]]; then systemd-analyze --user verify "/etc/systemd/user/$n"
             else sudo systemd-analyze verify "/run/systemd/system/$n"; fi
+          done
+          for tf in configs/*.timer; do
+            [[ -e "$tf" ]] || continue
+            while IFS= read -r cal; do
+              systemd-analyze calendar "${cal#OnCalendar=}" >/dev/null
+            done < <(grep -E "^OnCalendar=" "$tf" || true)
           done
           if [[ -f /tmp/symbiont-step2-symlinks.txt ]]; then
             while IFS= read -r _sym; do
@@ -4561,7 +4592,13 @@ jobs:
                   assert (befi_mir / "EFI/ZBM/VMLINUZ.EFI").stat().st_size >= 10000000
                   assert (befi_mir / "EFI/BOOT/BOOTX64.EFI").stat().st_size >= 10000000
                   assert "IgnorePkg = nvidia-open-dkms" in (bmnt / "etc/pacman.conf").read_text(encoding="utf-8")
-                  assert "zfs_arc_max=" in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8")
+                  _mp_lines = [ln.strip() for ln in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                  assert any("zfs_arc_max=" in ln for ln in _mp_lines) and all(ln.startswith(("options ", "blacklist ", "softdep ", "install ", "alias ")) for ln in _mp_lines), f"Hibás modprobe.d sor: {_mp_lines}"
+                  for _sc in sorted((bmnt / "etc/sysctl.d").glob("*.conf")):
+                      for _sl in _sc.read_text(encoding="utf-8").splitlines():
+                          _sl = _sl.strip()
+                          if _sl and not _sl.startswith(("#", ";")):
+                              assert "=" in _sl and _sl.split("=", 1)[0].strip() and _sl.split("=", 1)[1].strip(), f"Hibás sysctl.d sor ({_sc.name}): {_sl}"
                   assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
                   assert (bmnt / "etc/zfs/zpool.cache").stat().st_size > 0
                   _gen_rules = sorted((bmnt / "etc/udev/rules.d").glob("*.rules"))
@@ -4824,7 +4861,7 @@ jobs:
           for s in scripts/*.sh; do
             head -n1 "$s" | grep -q python && PY_SH+=("$s")
           done
-          ruff check --select E9,F63,F7,F82,F401,F841,B daemon/ scripts/*.py "${PY_SH[@]}"
+          ruff check --select E9,F63,F7,F82,F401,F841,F811,B daemon/ scripts/*.py "${PY_SH[@]}"
           MIME_TMP="$(mktemp -d /tmp/symbiont-mime-XXXXXX)"
           mkdir -p "$MIME_TMP/mime/packages"
           cp configs/symbiont-archived.xml "$MIME_TMP/mime/packages/"
@@ -5437,7 +5474,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          dotnet build guest/SymbiontGuestCore.csproj -c Release -o out/win-check
+          dotnet build guest/SymbiontGuestCore.csproj -c Release -p:TreatWarningsAsErrors=true -o out/win-check
 
           New-Item -ItemType Directory -Force -Path _win_abi_test | Out-Null
           @'
@@ -5848,13 +5885,28 @@ jobs:
                   cli.ReceiveTimeout = 3000;
                   using var ns = cli.GetStream();
                   using var sr = new System.IO.StreamReader(ns, System.Text.Encoding.UTF8);
-                  byte[] cmds = System.Text.Encoding.UTF8.GetBytes("WAKE_ACTIVE\nFOCUS_HEAD 1\nSET_SCALE 150\nHOLLOW_TILE\n");
+                  byte[] cmds = System.Text.Encoding.UTF8.GetBytes("\nUNKNOWN_CMD\nFOCUS_HEAD bad\nSET_SCALE abc\nSPAWN_HEAD\nWAKE_ACTIVE\nFOCUS_HEAD 1\nSET_SCALE 150\nHOLLOW_TILE\n");
                   ns.Write(cmds, 0, cmds.Length); ns.Flush();
                   System.Threading.Thread.Sleep(150);
                   sendReplyFn.Invoke(null, new object[] { "OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop" });
                   string? reply = sr.ReadLine();
                   if (reply != "OPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop")
                       throw new Exception($"Élő 5002 kétirányú válasz hiba: kapott='{reply}'");
+                  cli.Close();
+                  System.Threading.Thread.Sleep(150);
+                  using var cli2 = new TcpClient();
+                  bool conn2Ok = false;
+                  for (int tries = 0; tries < 40; tries++) { try { cli2.Connect(IPAddress.Loopback, p5002); conn2Ok = true; break; } catch { System.Threading.Thread.Sleep(50); } }
+                  if (!conn2Ok) throw new Exception("5002 szerver nem fogadott 2. kapcsolatot bontás után!");
+                  cli2.ReceiveTimeout = 3000;
+                  using var ns2 = cli2.GetStream();
+                  using var sr2 = new System.IO.StreamReader(ns2, System.Text.Encoding.UTF8);
+                  byte[] wake2 = System.Text.Encoding.UTF8.GetBytes("WAKE_ACTIVE\n");
+                  ns2.Write(wake2, 0, wake2.Length); ns2.Flush();
+                  System.Threading.Thread.Sleep(150);
+                  sendReplyFn.Invoke(null, new object[] { "CLOSE_HEAD 1" });
+                  string? reply2 = sr2.ReadLine();
+                  if (reply2 != "CLOSE_HEAD 1") throw new Exception($"Élő 5002 reconnect válasz hiba: kapott='{reply2}'");
               } finally {
                   cts5002.Cancel();
                   System.Threading.Tasks.Task.WhenAny(System.Threading.Tasks.Task.WhenAll(tSrv, tWr), System.Threading.Tasks.Task.Delay(1000)).Wait();
@@ -6104,10 +6156,22 @@ jobs:
                       except OSError:
                           await asyncio.sleep(0.1)
                   assert w2 is not None, "Published SymbiontGuestCore.exe 5002 port nem érhető el!"
+                  _fwd_cmds = []
+                  async def _cap_fwd(cmd):
+                      _fwd_cmds.append(str(cmd))
+                  daemon.forward_to_viewer = _cap_fwd
                   ctrl_task = asyncio.create_task(daemon._vsock_ctrl_reader(r2))
                   w2.write(b"WAKE_ACTIVE\nFOCUS_HEAD 1\nSET_SCALE 150\nHOLLOW_TILE\n")
                   await w2.drain()
-                  await asyncio.sleep(0.2)
+                  await asyncio.sleep(0.25)
+                  import base64 as _b64w
+                  _exp_clip_cmd = "CLIPBOARD_SET " + _b64w.b64encode(b"SymbiontCrossOsClip").decode("ascii")
+                  subprocess.run(["powershell.exe", "-NoProfile", "-Command", "Set-Clipboard -Value 'SymbiontCrossOsClip'"], check=True, timeout=10)
+                  for _ in range(40):
+                      if _exp_clip_cmd in _fwd_cmds:
+                          break
+                      await asyncio.sleep(0.1)
+                  assert _exp_clip_cmd in _fwd_cmds, f"Cross-OS Set-Clipboard -> 5002 CLIPBOARD_HOST -> daemon CLIPBOARD_SET nem érkezett meg: {_fwd_cmds}"
                   ctrl_task.cancel()
                   try: await ctrl_task
                   except asyncio.CancelledError: pass

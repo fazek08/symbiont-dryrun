@@ -756,12 +756,13 @@ jobs:
           POST_UPD_CNT=$(sudo zfs list -H -t snapshot -o name nitro/root/cachyos | grep -c @pre-upd- || true)
           test "$POST_UPD_CNT" -gt "$PRE_UPD_CNT"
           # Valódi ZFS-en symbiont-update.sh DKMS FAIL ág
+          sleep 1
           printf '#!/usr/bin/env bash\necho "nvidia/615.88: broken"\n' > "${TMP_ZFS}/updbin/dkms"
           if UPD_F="$(sudo env PATH="${TMP_ZFS}/updbin:${PATH}" bash scripts/symbiont-update.sh --noconfirm 2>&1)"; then
             echo "::error::symbiont-update.sh rc=0-val tért vissza törött DKMS mellett!"
             exit 1
           fi
-          grep -q "DKMS/NVIDIA" <<<"$UPD_F"
+          grep -q "DKMS/NVIDIA" <<<"$UPD_F" || { echo "::error::symbiont-update.sh nem DKMS hibával állt le: $UPD_F"; exit 1; }
           # Valódi ZFS-en symbiont-offsite-backup.sh hiányzó conf skip + aktív flock védelem
           python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8").replace("/etc/symbiont/offsite-backup.conf", sys.argv[1]).replace("/run/symbiont-offsite-backup.lock", sys.argv[2]); pathlib.Path(sys.argv[3]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/no_such_offsite.conf" "${TMP_ZFS}/offsite.lock" "${TMP_ZFS}/offsite_skip.sh"
           sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/offsite_skip.sh"

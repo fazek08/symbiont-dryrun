@@ -4785,34 +4785,43 @@ jobs:
                   subprocess.run(["sync"], check=True)
                   _ov_c = "/usr/share/OVMF/OVMF_CODE_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_CODE_4M.fd") else "/usr/share/OVMF/OVMF_CODE.fd"
                   _ov_v_src = "/usr/share/OVMF/OVMF_VARS_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_VARS_4M.fd") else "/usr/share/OVMF/OVMF_VARS.fd"
-                  _ov_v = tdir / "rt3_ovmf_vars.fd"; _ov_v.write_bytes(pathlib.Path(_ov_v_src).read_bytes())
-                  _ov_dbg, _ov_ser = tdir / "rt3_ovmf_dbg.log", tdir / "rt3_ovmf_ser.log"
+                  _ov_v_orig = pathlib.Path(_ov_v_src).read_bytes()
+                  _ov_v = tdir / "rt3_ovmf_vars.fd"; _ov_v.write_bytes(_ov_v_orig)
+                  _ov_dbg, _ov_ser, _ov_err = tdir / "rt3_ovmf_dbg.log", tdir / "rt3_ovmf_ser.log", tdir / "rt3_ovmf_err.log"
                   if os.path.exists("/dev/kvm"): subprocess.run(["sudo", "chmod", "0666", "/dev/kvm"], check=False)
                   _ov_acc = "kvm" if (os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)) else "tcg"
-                  _ov_p = subprocess.Popen([
-                      "qemu-system-x86_64", "-machine", f"q35,accel={_ov_acc}", "-cpu", "host" if _ov_acc == "kvm" else "max",
-                      "-m", "512M", "-display", "none", "-no-reboot",
-                      "-drive", f"if=pflash,format=raw,readonly=on,file={_ov_c}",
-                      "-drive", f"if=pflash,format=raw,file={_ov_v}",
-                      "-drive", f"file={bimgs}/nvme0.img,format=raw,if=virtio,snapshot=on",
-                      "-serial", f"file:{_ov_ser}",
-                      "-debugcon", f"file:{_ov_dbg}", "-global", "isa-debugcon.iobase=0x402",
-                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  with open(_ov_err, "wb") as _ef:
+                      _ov_p = subprocess.Popen([
+                          "qemu-system-x86_64", "-machine", f"q35,accel={_ov_acc}", "-cpu", "host" if _ov_acc == "kvm" else "max",
+                          "-m", "512M", "-display", "none", "-nic", "none", "-no-reboot",
+                          "-drive", f"if=pflash,format=raw,readonly=on,file={_ov_c}",
+                          "-drive", f"if=pflash,format=raw,file={_ov_v}",
+                          "-drive", f"file={bimgs}/nvme0.img,format=raw,if=none,id=ovnv0,snapshot=on",
+                          "-device", "virtio-blk-pci,drive=ovnv0,bootindex=1",
+                          "-serial", f"file:{_ov_ser}",
+                          "-debugcon", f"file:{_ov_dbg}", "-global", "isa-debugcon.iobase=0x402",
+                      ], stdout=subprocess.DEVNULL, stderr=_ef)
                   try:
                       _ov_ok = False
                       for _ in range(100):
-                          if _ov_dbg.is_file():
-                              _dt = _ov_dbg.read_text(encoding="utf-8", errors="ignore")
-                              if "BdsDxe: starting Boot" in _dt:
-                                  _ov_ok = True; break
+                          _dt = _ov_dbg.read_text(encoding="utf-8", errors="ignore") if _ov_dbg.is_file() else ""
+                          _st = _ov_ser.read_text(encoding="utf-8", errors="ignore") if _ov_ser.is_file() else ""
+                          if "BdsDxe: starting Boot" in (_dt + _st):
+                              _ov_ok = True; break
                           if _ov_p.poll() is not None: break
                           time.sleep(0.2)
+                      _rc_ov = _ov_p.poll()
                       _dt_all = _ov_dbg.read_text(encoding="utf-8", errors="ignore") if _ov_dbg.is_file() else ""
                       _st_all = _ov_ser.read_text(encoding="utf-8", errors="ignore") if _ov_ser.is_file() else ""
-                      if _dt_all:
-                          assert _ov_ok and ("BOOTX64.EFI" in _dt_all or "UEFI Misc Device" in _dt_all or "BdsDxe: starting Boot" in _dt_all), f"OVMF UEFI boot nem indította el a GPT FAT32 ZFSBootMenu EFI-t:\n{_dt_all[-1500:]}"
-                      assert "UEFI Interactive Shell" not in _st_all and "Start PXE" not in _st_all, f"OVMF nem tudta betölteni a BOOTX64.EFI-t (PXE/Shell fallback):\n{_st_all[-1000:]}"
-                      print(f"OK [RT-3.ovmf] Valódi OVMF ({_ov_acc}) GPT+FAT32+BOOTX64.EFI (ZFSBootMenu) UEFI boot-indítás zöld!")
+                      _er_all = _ov_err.read_text(encoding="utf-8", errors="ignore") if _ov_err.is_file() else ""
+                      _ov_all = _dt_all + "\n" + _st_all
+                      assert _rc_ov in (None, 0), f"OVMF QEMU hibával lépett ki (rc={_rc_ov}): {_er_all[-1000:]}"
+                      assert _ov_v.read_bytes() != _ov_v_orig, "OVMF nem írt UEFI NVRAM változókat!"
+                      assert _ov_ok, f"OVMF nem ért el 'BdsDxe: starting Boot' pontig (dbg={len(_dt_all)}B, ser={len(_st_all)}B):\n{_ov_all[-1500:]}\nstderr={_er_all[-500:]}"
+                      _start_lns = [ln.strip() for ln in _ov_all.splitlines() if "BdsDxe: starting Boot" in ln]
+                      assert any(("UEFI Misc Device" in ln or "BOOTX64.EFI" in ln or "VMLINUZ.EFI" in ln) for ln in _start_lns), f"OVMF nem a GPT VirtIO lemezről bootolt: {_start_lns}"
+                      assert not any(b in _ov_all for b in ("UEFI Interactive Shell", "EFI Internal Shell", "Shell>", "Start PXE", "BdsDxe: failed to start")), f"OVMF fallback/hiba a BOOTX64.EFI indításakor:\n{_ov_all[-1500:]}"
+                      print(f"OK [RT-3.ovmf] Valódi OVMF ({_ov_acc}) UEFI boot bizonyítva ({_start_lns[-1]})!")
                   finally:
                       if _ov_p.poll() is None: _ov_p.kill(); _ov_p.wait()
               finally:

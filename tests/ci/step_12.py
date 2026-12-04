@@ -1,0 +1,37 @@
+import pathlib, sys
+base = pathlib.Path(sys.argv[1])
+aroot, abin, arun = base / "pa_root", base / "pa_bin", base / "pa_run"
+for d in (aroot / "proc", aroot / "etc", aroot / "sys/kernel/mm/ksm", aroot / "sys/module/kvm_intel/parameters", aroot / "sys/module/kvm/parameters", aroot / "sys/module/nvidia", aroot / "sys/devices/system/cpu/cpu0/cpuidle/state3", aroot / "proc/irq/40", aroot / "proc/irq/41", aroot / "sys/block/sda/queue", arun / "run", abin):
+    d.mkdir(parents=True, exist_ok=True)
+(aroot / "proc/cmdline").write_text("split_lock_detect=off intel_iommu=on iommu=pt tsc=reliable clocksource=tsc pcie_aspm=off transparent_hugepage=madvise zswap.enabled=0 msr.allow_writes=on nvidia_drm.modeset=1\n", encoding="utf-8")
+(aroot / "sys/kernel/mm/ksm/run").write_text("0\n", encoding="utf-8")
+(aroot / "sys/module/kvm_intel/parameters/nested").write_text("N\n", encoding="utf-8")
+(aroot / "sys/module/kvm_intel/parameters/ple_gap").write_text("0\n", encoding="utf-8")
+(aroot / "sys/module/kvm_intel/parameters/enable_apicv").write_text("Y\n", encoding="utf-8")
+(aroot / "sys/module/kvm/parameters/ignore_msrs").write_text("Y\n", encoding="utf-8")
+(aroot / "etc/pacman.conf").write_text("[options]\nIgnorePkg = linux-cachyos-zfs nvidia-utils\n", encoding="utf-8")
+(aroot / "sys/module/nvidia/version").write_text("615.88\n", encoding="utf-8")
+(aroot / "sys/devices/system/cpu/cpu0/cpuidle/state3/disable").write_text("1\n", encoding="utf-8")
+(aroot / "proc/interrupts").write_text(" 40: 100 nvme0q1\n 41: 100 mpt3sas0-msix0\n", encoding="utf-8")
+(aroot / "proc/irq/40/smp_affinity_list").write_text("30\n", encoding="utf-8")
+(aroot / "proc/irq/41/smp_affinity_list").write_text("31\n", encoding="utf-8")
+(aroot / "sys/block/sda/queue/scheduler").write_text("[none] mq-deadline\n", encoding="utf-8")
+(aroot / "proc/swaps").write_text("Filename\n/dev/zram0 partition\n/dev/zram1 partition\n", encoding="utf-8")
+for i in range(4):
+    zb = aroot / f"sys/block/zram{i}"
+    (zb / "queue").mkdir(parents=True, exist_ok=True)
+    (zb / "comp_algorithm").write_text("[lz4] zstd\n", encoding="utf-8")
+    (zb / "recomp_algorithm").write_text("algo=zstd priority=1\n", encoding="utf-8")
+    (zb / "disksize").write_text("17179869184\n" if i <= 1 else "10737418240\n", encoding="utf-8")
+    (zb / "backing_dev").write_text(f"/dev/nvme{i}n1p4\n" if i <= 1 else "none\n", encoding="utf-8")
+    (zb / "queue/read_ahead_kb").write_text("0\n", encoding="utf-8")
+def mk(n, b):
+    f = abin / n; f.write_text("#!/usr/bin/env bash\n" + b + "\n", encoding="utf-8"); f.chmod(0o755)
+mk("uname", "echo 6.12.0-cachyos-zfs")
+mk("rdmsr", 'if [[ "$*" == *"0x620"* ]]; then echo 1e1e; elif [[ "$*" == *"-p 14"* || "$*" == *"-p 15"* || "$*" == *"-p 30"* || "$*" == *"-p 31"* ]]; then echo 2; else echo 0; fi')
+mk("lspci", 'echo "DevCtl: MaxReadReq 1024 bytes"')
+mk("lsblk", 'echo "/dev/sda 1 900185481216"')
+mk("sdparm", 'case "$*" in *WCE*) echo "WCE 1";; *RCD*) echo "RCD 0";; esac')
+mk("systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then echo "8-13,24-29"; fi')
+mk("pgrep", 'if [[ "$*" == *"virtiofsd"* ]]; then echo 6; else exit 0; fi')
+mk("upsc", 'if [[ "$1" == "-l" ]]; then echo mge600; else echo OL; fi')

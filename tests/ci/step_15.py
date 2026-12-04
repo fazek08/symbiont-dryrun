@@ -240,15 +240,7 @@ async def run_tests():
         await daemon.forward_to_viewer("OPEN_HEAD 1 2560 1440 adobe-photoshop Photoshop")
         await asyncio.sleep(0.05)
         assert viewer_cmds and viewer_cmds[-1].startswith("OPEN_HEAD 1 2560 1440")
-        # 5b. _vsock_ctrl_reader (5002 guest -> host) & _compute_zram_pressure (/proc/meminfo + arcstats)
-        _crdr = asyncio.StreamReader()
-        _crdr.feed_data(b"\n   \nOPEN_HEAD\nUNKNOWN_CTRL 1 2\nOPEN_HEAD 1 1920 1080 adobe-photoshop Photoshop\nCLOSE_HEAD 2\nCLIPBOARD_HOST aGVsbG8=\n")
-        _crdr.feed_eof()
-        await asyncio.wait_for(daemon._vsock_ctrl_reader(_crdr), timeout=2.0)
-        await asyncio.sleep(0.05)
-        assert any("OPEN_HEAD 1 1920 1080" in _vc for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította az OPEN_HEAD-et: {viewer_cmds}"
-        assert any(_vc == "CLOSE_HEAD 2" for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította a CLOSE_HEAD-et: {viewer_cmds}"
-        assert any(_vc == "CLIPBOARD_SET aGVsbG8=" for _vc in viewer_cmds), f"_vsock_ctrl_reader nem továbbította a CLIPBOARD_HOST-ot: {viewer_cmds}"
+        # 5b. _compute_zram_pressure (/proc/meminfo + arcstats) — az 5002 _vsock_ctrl_reader alább valódi AF_VSOCK-on fut
         import builtins as _bi7
         _zp_dir = tmp / "fake_proc"
         (_zp_dir / "proc/spl/kstat/zfs").mkdir(parents=True, exist_ok=True)
@@ -269,19 +261,8 @@ async def run_tests():
         assert isinstance(_real_zp, bool), f"Valódi kernel _compute_zram_pressure() nem bool: {_real_zp!r}"
         print(f"OK [7C.arcstats] Valódi /proc/meminfo + /proc/spl/kstat/zfs/arcstats -> _compute_zram_pressure()={_real_zp}")
 
-        # 6. 64 Hz scaler expansion (<1.5 GiB -> 2.0 GiB cushion) + 15s shrink hiszterézis (>2.5 GiB)
+        # 6. 64 Hz scaler + élő AF_VSOCK 5002/5003 (0 StreamReader mock)
         import socket as _sk, struct as _st
-        rdr = asyncio.StreamReader()
-        class _DW:
-            def close(self): pass
-            async def wait_closed(self): pass
-        rdr.feed_data(_st.pack("<Q", 777 * 1024**2) + _st.pack("<Q", 1536 * 1024**2)); rdr.feed_eof(); daemon.mem_event.clear()
-        await asyncio.wait_for(daemon.handle_vsock_mem_client(rdr, _DW()), timeout=2.0)
-        assert daemon.guest_free_bytes == 1536 * 1024**2 and daemon.mem_event.is_set(), f"5003 <Q stream hiba: {daemon.guest_free_bytes}"
-        _rdr_trunc = asyncio.StreamReader()
-        _rdr_trunc.feed_data(b"\x01\x02\x03\x04\x05"); _rdr_trunc.feed_eof()
-        await asyncio.wait_for(daemon.handle_vsock_mem_client(_rdr_trunc, _DW()), timeout=2.0)
-        assert daemon.guest_free_bytes == 1536 * 1024**2, "5003 csonka (<8B) EOF módosította a guest_free_bytes értéket!"
         subprocess.run(["sudo", "modprobe", "vsock_loopback"], capture_output=True)
         _orig_mp = mod.VSOCK_PORT_MEM; mod.VSOCK_PORT_MEM = 15003
         _vs_task = None
@@ -316,7 +297,7 @@ async def run_tests():
                         _ln5 = await asyncio.wait_for(_r5.readline(), timeout=2.0)
                         if _ln5:
                             _ctrl_rx.append(_ln5.decode().strip())
-                            _w5.write(b"OPEN_HEAD 7 1280 720 test-app TestApp\nCLIPBOARD_HOST aGk=\n")
+                            _w5.write(b"\n   \nOPEN_HEAD\nUNKNOWN_CTRL 1 2\nOPEN_HEAD 7 1280 720 test-app TestApp\nCLOSE_HEAD 2\nCLIPBOARD_HOST aGk=\n")
                             await _w5.drain()
                     finally:
                         _w5.close()
@@ -333,6 +314,7 @@ async def run_tests():
                     await asyncio.sleep(0.15)
                     assert "WAKE_ACTIVE" in _ctrl_rx, f"5002 AF_VSOCK send_guest_ctrl nem érkezett meg: {_ctrl_rx}"
                     assert any("OPEN_HEAD 7 1280 720" in _vc for _vc in viewer_cmds), f"5002 AF_VSOCK reader OPEN_HEAD hiba: {viewer_cmds}"
+                    assert any(_vc == "CLOSE_HEAD 2" for _vc in viewer_cmds), f"5002 AF_VSOCK reader CLOSE_HEAD hiba: {viewer_cmds}"
                     assert any(_vc == "CLIPBOARD_SET aGk=" for _vc in viewer_cmds), f"5002 AF_VSOCK reader CLIPBOARD_HOST hiba: {viewer_cmds}"
                     # 1. guest-kapcsolat bontása után a 2. send_guest_ctrl()-nek automatikusan újra kell csatlakoznia!
                     await asyncio.wait_for(daemon.send_guest_ctrl("FOCUS_HEAD 1"), timeout=3.0)
@@ -561,6 +543,19 @@ async def run_tests():
         assert not (_sa_apps / "symbiont-win-stale.desktop").exists() and not (_sa_icons / "symbiont-win-stale.png").exists(), "sync_windows_apps() nem törölte a stale elemeket!"
         subprocess.run(["desktop-file-validate", str(_gen_df)], check=True)
 
+        # 7d.2 graceful_shutdown(): Ring 0 C6 visszakapcsolás, 14C/28T cgroup visszaállítás, socket takarítás
+        daemon.set_ring0_c6_disable(True)
+        daemon.set_compute_slices_cpus("8-13,24-29")
+        for _skp in (mod.FOCUS_SOCK, mod.GUEST_CTRL_SOCK):
+            if not _skp.exists():
+                _skp.write_text("", encoding="utf-8")
+        await daemon.graceful_shutdown()
+        assert daemon.running is False, "graceful_shutdown() nem állította False-ra daemon.running-ot!"
+        assert (_sys_tmp / "sys/devices/system/cpu/cpu0/cpuidle/state3/disable").read_text() == "0", "graceful_shutdown() nem oldotta fel Ring 0 C6-ot!"
+        assert (_cg_u / "app.slice/cpuset.cpus").read_text() == "0-13,16-29", "graceful_shutdown() nem állította vissza app.slice cpuset-et!"
+        assert (_cg_u / "background.slice/cpuset.cpus").read_text() == "0-13,16-29", "graceful_shutdown() nem állította vissza background.slice cpuset-et!"
+        assert not mod.FOCUS_SOCK.exists() and not mod.GUEST_CTRL_SOCK.exists(), "graceful_shutdown() nem takarította a socketeket!"
+
         ql_s4_src = pathlib.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
         for req_s4 in ("PREPARE_S4", "HIBERNATE_NOW", "system_powerdown"):
             assert req_s4 in ql_s4_src, f"Hiányzó S4 shutdown elem a qemu-launch.py-ból: {req_s4}"
@@ -652,6 +647,8 @@ _p7f.write_text(
     "        lo = subprocess.check_output(['losetup', '--find', '--show', str(img)], text=True).strip()\n"
     "        loops.append(lo)\n"
     "        pathlib.Path(f'/sys/block/zram{i}/backing_dev').write_text(lo, encoding='utf-8')\n"
+    "        rcp = pathlib.Path(f'/sys/block/zram{i}/recomp_algorithm')\n"
+    "        if rcp.exists(): rcp.write_text('algo=zstd priority=1', encoding='utf-8')\n"
     "        pathlib.Path(f'/sys/block/zram{i}/comp_algorithm').write_text('lz4', encoding='utf-8')\n"
     "        pathlib.Path(f'/sys/block/zram{i}/disksize').write_text('16777216', encoding='utf-8')\n"
     "    async def _run():\n"
@@ -668,6 +665,7 @@ _p7f.write_text(
     "        assert d._last_allow_wb is False\n"
     "        for i in (0, 1):\n"
     "            assert int(pathlib.Path(f'/sys/block/zram{i}/writeback_limit').read_text().strip()) == 0\n"
+    "        m.SymbiontHostDaemon._recompress_idle_zram()\n"
     "    asyncio.run(_run())\n"
     "    print('OK [7F] Valódi kernel /sys/block/zram0..1 writeback-gate (backing_dev + limit 65536 <-> 0) zöld!')\n"
     "finally:\n"

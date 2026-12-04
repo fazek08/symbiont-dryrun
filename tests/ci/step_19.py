@@ -150,19 +150,25 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                         _p = subprocess.Popen(["sleep", "60"])
                         _td_procs.append(("guesthouse", _p))
                         return _p
-                    def _fake_vfs(*_a, **_kw):
+                    _ql_td.VIRTIOFSD_BIN = vfsd
+                    _ql_td.SYMB_UID, _ql_td.SYMB_GID = os.getuid(), os.getgid()
+                    _orig_spawn_td = _ql_td.spawn_virtiofsd
+                    def _real_vfs_fail5(_core, _tag, _sdir, _ex, threads=4):
                         _vfs_calls[0] += 1
-                        _tag = _a[1] if len(_a) > 1 else _kw.get("sock_tag", f"t{_vfs_calls[0]}")
                         if _vfs_calls[0] == 5:
                             raise RuntimeError("CI_INJECTED_5TH_VIRTIOFSD_FAIL")
-                        (_td_root / "run" / f"virtiofs-{_tag}.sock").write_text("", encoding="utf-8")
-                        _p = subprocess.Popen(["sleep", "60"])
+                        if _orig_euid is not None:
+                            os.geteuid = _orig_euid
+                        try:
+                            _p = _orig_spawn_td(0, _tag, _sdir, _ex, threads=1)
+                        finally:
+                            os.geteuid = lambda: 0
                         _td_procs.append((f"virtiofsd-{_tag}", _p))
                         return _p
                     _ql_td.ensure_zram_disks = lambda: None
                     _ql_td.load_gpupv_flags = lambda: []
                     _ql_td.start_guesthouse_daemon = _fake_gh
-                    _ql_td.spawn_virtiofsd = _fake_vfs
+                    _ql_td.spawn_virtiofsd = _real_vfs_fail5
                     _orig_euid = getattr(os, "geteuid", None)
                     _orig_chown_td = os.chown
                     _orig_aff_td = os.sched_setaffinity

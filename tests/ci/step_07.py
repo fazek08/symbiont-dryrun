@@ -1200,6 +1200,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
                             out += _dwmsg(nid, 0, struct.pack("<I", 0x34325258))
                             if gv >= 3:
                                 out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0, 0))
+                                out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0x03000000, 0x00000010))
                                 out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0x00FFFFFF, 0xFFFFFFFF))
                     elif iface == "wl_compositor":
                         dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_surface" if op == 0 else "wl_region", ver)
@@ -1305,21 +1306,28 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
             _ds.settimeout(2.0); _ds.connect(str(dvsock))
             _ds.sendall(b"OPEN_HEAD 1 640 360 adobe-photoshop Photoshop\n")
         assert dm_surf_ev.wait(timeout=4.0), "9f viewer nem hozta létre az ablakot!"
-        dmfd = os.memfd_create("dmabuf-mock-slot", 0); os.ftruncate(dmfd, 64 * 64 * 4)
+        dmfd0 = os.memfd_create("dmabuf-mock-s0", 0); os.ftruncate(dmfd0, 64 * 64 * 4)
+        dmfd1 = os.memfd_create("dmabuf-mock-s1", 0); os.ftruncate(dmfd1, 64 * 64 * 4)
+        rel_slots = set()
         try:
-            dconn.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 1, 0)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", dmfd))])
+            dconn.sendmsg([struct.pack("<4sHHIIQ", b"GHFR", 2, 2, 1, 2, 64 * 64 * 4)], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("ii", dmfd0, dmfd1))])
             dconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 1, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+            for _ in range(12):
+                rp = dconn.recv(256)
+                if len(rp) >= 16 and struct.unpack_from("<4sHHII", rp, 0) == (b"GHFR", 2, 4, 1, 0):
+                    rel_slots.add(0); break
+            dconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 1, 2, 64, 64, 256, 0, 0x34325258, 0x0300000000000010, 0, 0, 0, 0))
+            for _ in range(12):
+                rp = dconn.recv(256)
+                if len(rp) >= 16 and struct.unpack_from("<4sHHII", rp, 0) == (b"GHFR", 2, 4, 1, 1):
+                    rel_slots.add(1); break
         finally:
-            os.close(dmfd)
-        got_dm_rel = False
-        for _ in range(12):
-            rp = dconn.recv(256)
-            if len(rp) >= 8 and struct.unpack_from("<4sHH", rp, 0) == (b"GHFR", 2, 4):
-                got_dm_rel = True; break
+            os.close(dmfd0); os.close(dmfd1)
         assert dm_state["dmabuf_bound"], "9f viewer nem bindolta a zwp_linux_dmabuf_v1 protokollt!"
-        assert dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][0][:4] == (True, 0, 0, 256), f"9f zwp_linux_buffer_params_v1::add (has_fd, plane=0, offset=0, stride=256) hibás: {dm_state['dmabuf_adds']}"
+        assert (True, 0, 0, 256, 0, 0) in dm_state["dmabuf_adds"], f"9f slot0 linear add hibás: {dm_state['dmabuf_adds']}"
+        assert (True, 0, 0, 256, 0x03000000, 0x00000010) in dm_state["dmabuf_adds"], f"9f slot1 64-bit modifier hi/lo eltérés: {dm_state['dmabuf_adds']}"
         assert any(c[2:] == (64, 64, 0x34325258) for c in dm_state["dmabuf_created"]), f"9f dma-buf wl_buffer méret/formátum eltérés (elvárt 64x64 XR24): {dm_state['dmabuf_created']}"
-        assert dm_state["dmabuf_attached"] >= 1 and got_dm_rel, f"9f dma-buf attach/release hiányzik: attached={dm_state['dmabuf_attached']}, rel={got_dm_rel}"
+        assert dm_state["dmabuf_attached"] >= 2 and rel_slots == {0, 1}, f"9f multi-slot dma-buf attach/release hiányos: attached={dm_state['dmabuf_attached']}, rel_slots={rel_slots}"
         assert dm_state["shm_pools"] == 0, f"9f SHM_FALLBACK=0 mellett tilos wl_shm_pool létrehozása: {dm_state['shm_pools']}"
         print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
     finally:

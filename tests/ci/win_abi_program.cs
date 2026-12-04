@@ -268,6 +268,10 @@ int curScale = (int)(progType.GetMethod("GetCurrentScalePercent", bf)?.Invoke(nu
 if (curScale < 100 || curScale > 500) throw new Exception($"Hibás DPI skála: {curScale}");
 bool focusZero = (bool)(progType.GetMethod("GiveFocusSafe", bf)?.Invoke(null, new object[] { IntPtr.Zero }) ?? throw new Exception("GiveFocusSafe hiányzik"));
 if (focusZero) throw new Exception("GiveFocusSafe(0) nem lehet true");
+bool badDpi = (bool)(progType.GetMethod("SetLiveDpiScale", bf)?.Invoke(null, new object[] { 111 }) ?? throw new Exception("SetLiveDpiScale hiányzik"));
+if (badDpi) throw new Exception("SetLiveDpiScale(111) nem lehet true!");
+bool noVdd = (bool)(progType.GetMethod("SendVddCommand", bf)?.Invoke(null, new object[] { "PING" }) ?? throw new Exception("SendVddCommand hiányzik"));
+if (noVdd) throw new Exception("SendVddCommand('PING') VDD nélkül nem lehet true!");
 (progType.GetMethod("FindPrimaryGuesthouseDisplay", bf) ?? throw new Exception("FindPrimaryGuesthouseDisplay hiányzik")).Invoke(null, null);
 string gSrc = System.IO.File.ReadAllText("guest/SymbiontGuestCore.cs");
 foreach (var k in new[]{"SET_SCALE","FOCUS_HEAD","HOLLOW_TILE","PREPARE_S4","SLEEP_S3","HIBERNATE_NOW","WAKE_ACTIVE"}) if (!gSrc.Contains($"case \"{k}\":")) throw new Exception($"Hiányzó parancs: {k}");

@@ -38,22 +38,7 @@ try:
     assert "--set=WCE --clear=RCD --save /dev/sda" in _sd_log and "/dev/nvme0n1" not in _sd_log, _sd_log
     print("OK [RT-1] scripts/msr-init.sh runtime teszt zöld!")
 
-    # --- 2. symbiont-update.sh runtime test (PASS + FAIL) ---
-    ubin = tdir / "ubin"
-    ubin.mkdir()
-    mk_shim(ubin, "zfs", f"echo \"$*\" >> {logs}/upd_zfs.log")
-    mk_shim(ubin, "pacman", f"echo \"$*\" >> {logs}/upd_pac.log")
-    mk_shim(ubin, "uname", "echo 6.12.0-cachyos-zfs")
-    mk_shim(ubin, "dkms", "if [[ \"${FAKE_DKMS_OK:-0}\" == \"1\" ]]; then echo \"nvidia/615.88, 6.12.0-cachyos-zfs, x86_64: installed\"; for d in /usr/lib/modules/*; do [[ -d \"$d\" ]] && echo \"nvidia/615.88, $(basename \"$d\"), x86_64: installed\"; done; else echo \"nvidia/615.88: broken\"; fi")
-    upath = f"{ubin}:{os.environ['PATH']}"
-    r_ok = subprocess.run(["sudo", "env", f"PATH={upath}", "FAKE_DKMS_OK=1", "bash", "scripts/symbiont-update.sh", "--noconfirm"], capture_output=True, text=True)
-    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
-    uz = (logs / "upd_zfs.log").read_text(encoding="utf-8")
-    assert "snapshot nitro/root/cachyos@pre-upd-" in uz and "snapshot nitro/vm_os@pre-upd-" in uz, uz
-    assert "-Syu --noconfirm" in (logs / "upd_pac.log").read_text(encoding="utf-8")
-    r_fail = subprocess.run(["sudo", "env", f"PATH={upath}", "FAKE_DKMS_OK=0", "bash", "scripts/symbiont-update.sh", "--noconfirm"], capture_output=True, text=True)
-    assert r_fail.returncode != 0 and "DKMS/NVIDIA" in (r_fail.stdout + r_fail.stderr), r_fail.stdout + r_fail.stderr
-    print("OK [RT-2] scripts/symbiont-update.sh runtime teszt (PASS + FAIL) zöld!")
+    # (RT-2 symbiont-update.sh PASS+FAIL valódi loopback ZFS-en fut a storage-and-daemon 3B lépésben)
 
     # --- 3. bootstrap.sh VALÓDI sparse loopback GPT + FAT32 + ZFS runtime teszt (2 NVMe + 8 SAS + excluded SATA) ---
     bbin = tdir / "bbin"; bbin.mkdir()
@@ -215,6 +200,9 @@ try:
                 _sl = _sl.strip()
                 if _sl and not _sl.startswith(("#", ";")):
                     assert "=" in _sl and _sl.split("=", 1)[0].strip() and _sl.split("=", 1)[1].strip(), f"Hibás sysctl.d sor ({_sc.name}): {_sl}"
+                    _sk = _sl.split("=", 1)[0].strip()
+                    if _sk.startswith(("vm.", "kernel.")):
+                        assert pathlib.Path("/proc/sys/" + _sk.replace(".", "/")).exists(), f"Nem létező kernel sysctl kulcs ({_sc.name}): {_sk}"
         assert (bmnt / "nitro/vm_os/win11_ltsc.raw").is_file()
         assert (bmnt / "etc/zfs/zpool.cache").stat().st_size > 0
         _gen_rules = sorted((bmnt / "etc/udev/rules.d").glob("*.rules"))
@@ -391,38 +379,7 @@ try:
         assert needle in r_hfail.stderr, f"health FAIL hiányzó üzenet: {needle}\n{r_hfail.stderr}"
     print("OK [RT-7] scripts/symbiont-health.sh runtime teszt (PASS + FAIL) zöld!")
 
-    # --- 6. [RT-8] symbiont-offsite-backup.sh runtime test (skip + PASS + FAIL) ---
-    obin, ovault, osnap = tdir / "obin", tdir / "vault_zpaq", tdir / "proj_snap"
-    for d in (obin, ovault, osnap): d.mkdir()
-    oconf, olock = tdir / "offsite.conf", tdir / "offsite.lock"
-    mk_shim(obin, "logger", "exit 0")
-    mk_shim(obin, "zfs", f'echo "$*" >> {logs}/off_zfs.log; exit 0')
-    mk_shim(obin, "rclone", 'echo "$*" >> ' + str(logs) + '/off_rclone.log; [[ "${FAKE_RCLONE_FAIL:-0}" == "1" ]] && exit 1; exit 0')
-    o_src = pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8")
-    o_src = o_src.replace("/etc/symbiont/offsite-backup.conf", str(oconf)).replace("/run/symbiont-offsite-backup.lock", str(olock)).replace("/pool/vault_zpaq", str(ovault)).replace("/nitro/creative_projects/.zfs/snapshot", str(osnap))
-    o_file = tdir / "offsite_sandbox.sh"; o_file.write_text(o_src, encoding="utf-8"); o_file.chmod(0o755)
-    opath = f"{obin}:{os.environ['PATH']}"
-    r_oskip = subprocess.run(["env", f"PATH={opath}", "bash", str(o_file)], capture_output=True, text=True)
-    assert r_oskip.returncode == 0 and not (logs / "off_rclone.log").exists(), r_oskip.stdout + r_oskip.stderr
-    oconf.write_text('RCLONE_REMOTE="gdrive_crypt:symbiont-v6"\nBWLIMIT="15M"\n', encoding="utf-8")
-    r_ook = subprocess.run(["env", f"PATH={opath}", "bash", str(o_file)], capture_output=True, text=True)
-    assert r_ook.returncode == 0, r_ook.stdout + r_ook.stderr
-    rc_log = (logs / "off_rclone.log").read_text(encoding="utf-8")
-    oz_log = (logs / "off_zfs.log").read_text(encoding="utf-8")
-    assert "copy " in rc_log and "gdrive_crypt:symbiont-v6/vault_zpaq" in rc_log and "--bwlimit=15M" in rc_log, rc_log
-    assert "sync " in rc_log and "gdrive_crypt:symbiont-v6/creative_projects" in rc_log, rc_log
-    assert "snapshot nitro/creative_projects@offsite-tmp" in oz_log and "destroy nitro/creative_projects@offsite-tmp" in oz_log, oz_log
-    r_ofail = subprocess.run(["env", f"PATH={opath}", "FAKE_RCLONE_FAIL=1", "bash", str(o_file)], capture_output=True, text=True)
-    assert r_ofail.returncode != 0, r_ofail.stdout + r_ofail.stderr
-    assert "flock" in o_src, "symbiont-offsite-backup.sh: kötelező a flock!"
-    if True:
-        import fcntl as _fl8
-        (logs / "off_rclone.log").unlink(missing_ok=True)
-        with open(olock, "w") as _lf8:
-            _fl8.flock(_lf8.fileno(), _fl8.LOCK_EX | _fl8.LOCK_NB)
-            _r_olock = subprocess.run(["env", f"PATH={opath}", "bash", str(o_file)], capture_output=True, text=True, timeout=5)
-        assert not (logs / "off_rclone.log").exists(), f"offsite-backup.sh futott aktív flock mellett (rc={_r_olock.returncode})!"
-    print("OK [RT-8] scripts/symbiont-offsite-backup.sh runtime teszt (skip + PASS + FAIL + flock) zöld!")
+    # (RT-8 symbiont-offsite-backup.sh skip+PASS+FAIL+flock valódi ZFS + valódi rclone crypt-tel fut a 3B lépésben)
 
     # --- 7. [RT-9] symbiont-ups-shutdown.sh runtime test (VM active + VM inactive) ---
     upsbin = tdir / "upsbin"; upsbin.mkdir()

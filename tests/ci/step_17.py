@@ -4,6 +4,26 @@ qspec = importlib.util.spec_from_file_location("qemu_launch", "scripts/qemu-laun
 ql = importlib.util.module_from_spec(qspec)
 qspec.loader.exec_module(ql)
 
+assert ql.detect_window_base() in (1 << 36, 1 << 40)
+_orig_ql_path = ql.Path
+with tempfile.TemporaryDirectory(prefix="symbiont-dwb-") as _dwb_t:
+    _ci = pathlib.Path(_dwb_t) / "cpuinfo"
+    ql.Path = lambda arg: _ci if str(arg) == "/proc/cpuinfo" else _orig_ql_path(arg)
+    try:
+        _ci.write_text("address sizes\t: 46 bits physical, 48 bits virtual\n", encoding="utf-8")
+        assert ql.detect_window_base() == (1 << 40)
+        _ci.write_text("address sizes\t: 39 bits physical, 48 bits virtual\n", encoding="utf-8")
+        assert ql.detect_window_base() == (1 << 36)
+    finally:
+        ql.Path = _orig_ql_path
+_ign_p = subprocess.Popen(
+    [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('READY', flush=True); time.sleep(30)"],
+    stdout=subprocess.PIPE, text=True,
+)
+assert _ign_p.stdout.readline().strip() == "READY"
+ql.stop_proc(_ign_p, timeout=0.3)
+assert _ign_p.poll() == -9, f"stop_proc() nem eszkalált SIGKILL-re (rc={_ign_p.poll()})"
+
 gpupv_args = ql.load_gpupv_flags()
 assert any("vmbus-bridge" in a for a in gpupv_args)
 assert any("id=gpio" in a and "fd/12" in a for a in gpupv_args)

@@ -409,22 +409,31 @@ jobs:
           if "recomp_algorithm" not in bs_txt or "writeback-device" not in bs_txt or "zram-generator.conf" not in bs_txt:
               errors.append("bootstrap.sh: hiányzó 2-tier ZRAM recomp_algorithm drop-in vagy zram-generator.conf writeback")
 
-          # msr-init.sh 0x620, 0x1a4, MaxReadReq
+          # msr-init.sh 0x620, 0x1a4, MaxReadReq=1024B (CAP_EXP+0x8.w=0x3100:0x7100)
           for tok in ("0x620", "0x1e1e", "0x1a4"):
               if tok not in msr_txt:
                   errors.append(f"msr-init.sh: hiányzó kötelező MSR konstans: {tok}")
-          if "setpci" not in msr_txt and "MaxReadReq" not in msr_txt:
-              errors.append("msr-init.sh: hiányzó PCIe MaxReadReq=1024B beállítás")
+          if "setpci" not in msr_txt or "CAP_EXP+0x8.w=0x3100:0x7100" not in msr_txt:
+              errors.append("msr-init.sh: hiányzó setpci CAP_EXP+0x8.w=0x3100:0x7100 (MRRS=1024B) beállítás")
+          vm_svc = read("configs/symbiont-vm.service")
+          m_tstop = re.search(r"(?m)^TimeoutStopSec\s*=\s*(\d+)(min|m|s)?\b", vm_svc)
+          if not m_tstop:
+              errors.append("configs/symbiont-vm.service: hiányzó TimeoutStopSec (kötelező >= 100s az S4+ZFS synchez)")
+          else:
+              _tsec = int(m_tstop.group(1)) * (60 if m_tstop.group(2) in ("m", "min") else 1)
+              if _tsec < 100:
+                  errors.append(f"configs/symbiont-vm.service: TimeoutStopSec={_tsec}s < 100s (S4 timeout 90s + ZFS sync!)")
 
           # guesthouse-import.sh driver branch gate
           ghi_txt = read("scripts/guesthouse-import.sh")
           if ghi_txt and not ("615" in ghi_txt and "620" in ghi_txt):
               errors.append("guesthouse-import.sh: hiányzik a 615 és 620 host driver branch gate ellenőrzés")
 
-          # VirtIO-FS 6-tag & KeepFileCache kereszt-szerződés
+          # VirtIO-FS 6-tag, WinFsp 0-timeout & szelektív KeepFileCache kereszt-szerződés
           ps1_txt = read("guest/guest-setup.ps1")
-          if "KeepFileCache" not in ps1_txt:
-              errors.append("guest-setup.ps1: hiányzik a szelektív KeepFileCache konfiguráció")
+          for _req_ps1 in ("KeepFileCache", "VirtioFsNoCache", "VirtioFsCached", "FileInfoTimeout", "DirInfoTimeout", "VolumeInfoTimeout"):
+              if _req_ps1 not in ps1_txt:
+                  errors.append(f"guest-setup.ps1: hiányzó kötelező WinFsp beállítás: {_req_ps1}")
           if "--uid-map" not in qm_txt or "--gid-map" not in qm_txt or "--announce-submounts" not in qm_txt:
               errors.append("scripts/qemu-launch.py: hiányzik a virtiofsd --uid-map / --gid-map / --announce-submounts beállítás")
           all_cfg = bs_txt + "\n" + "\n".join(c.read_text(encoding="utf-8", errors="ignore") for c in pathlib.Path("configs").glob("*") if c.is_file())
@@ -1481,7 +1490,7 @@ jobs:
                               time.sleep(0.05)
 
                           ets = [h[0] for h, _ in parsed_pkts]
-                          assert 1 in ets, f"Hiányzó MouseMoveAbs(1) Sway-ből: {ets}, rect={rect}"
+                          assert any(h[0] == 1 and h[1] == 1 and 0.0 <= h[8] <= 1.0 and 0.0 <= h[9] <= 1.0 for h, _ in parsed_pkts), f"Hiányzó/hibás MouseMoveAbs(1, head=1, 0..1) Sway-ből: {[(h[0], h[1], h[8], h[9]) for h, _ in parsed_pkts if h[0] == 1]}, rect={rect}"
                           assert any(h[0] == 3 and h[4] == 0x110 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 3 and h[4] == 0x110 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó MouseButton(3) down/up: {parsed_pkts}"
                           assert any(h[0] == 5 and h[4] > 0 and h[6] == 1 for h, _ in parsed_pkts) and any(h[0] == 5 and h[4] > 0 and h[6] == 0 for h, _ in parsed_pkts), f"Hiányzó KeyboardKey(5) down/up: {parsed_pkts}"
                           assert any(h[0] == 4 and (abs(h[8]) > 0.0 or abs(h[9]) > 0.0) for h, _ in parsed_pkts), f"Hiányzó MouseScroll(4) Sway-ből: {parsed_pkts}"
@@ -1551,8 +1560,8 @@ jobs:
                   "pending_buf": {}, "pending_cb": {}, "active_surf": None,
                   "pointer_id": None, "rel_ptr_id": None, "data_dev_id": None, "data_dev_ver": 3,
                   "tablet_seat_id": None, "tablet_id": 0xFF000000, "tool_id": 0xFF000001,
-                  "cm_bound": False, "cm_creators": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "surfs": [], "acked": 0, "acked_xdg": set(), "destroyed_toplevels": set(), "unknown_ops": [],
-                  "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
+                  "cm_bound": False, "cm_creators": {}, "cm_desc_map": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "surfs": [], "acked": 0, "acked_xdg": set(), "destroyed_toplevels": set(), "unknown_ops": [],
+                  "cursor_sets": [], "kbd_inhibitors": 0, "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
               }
               mw_surf_ev = _thmw.Event()
               mw_surf2_ev = _thmw.Event()
@@ -1769,7 +1778,9 @@ jobs:
                                   if op == 0 and len(body) >= 4:
                                       nid = struct.unpack_from("<I", body, 0)[0]
                                       mw_state["objs"][nid] = ("wp_image_description_v1", 1)
-                                      mw_state["cm_created"].append(dict(mw_state["cm_creators"].pop(oid, {})))
+                                      _cd = dict(mw_state["cm_creators"].pop(oid, {}))
+                                      mw_state["cm_desc_map"][nid] = _cd
+                                      mw_state["cm_created"].append(_cd)
                                       out += _wmsg(nid, 1, struct.pack("<I", len(mw_state["cm_created"]))) + _wmsg(1, 1, struct.pack("<I", oid))
                                   elif op == 1 and len(body) >= 4:
                                       mw_state["cm_creators"].setdefault(oid, {})["tf"] = struct.unpack_from("<I", body, 0)[0]
@@ -1788,7 +1799,10 @@ jobs:
                                   elif op == 1 and len(body) >= 4:
                                       nid = struct.unpack_from("<I", body, 0)[0]
                                       mw_state["objs"][nid] = ("zwp_keyboard_shortcuts_inhibitor_v1", 1)
+                                      mw_state["kbd_inhibitors"] += 1
                                       out += _wmsg(nid, 0)
+                              elif iface == "wl_pointer" and op == 0 and len(body) >= 16:
+                                  mw_state["cursor_sets"].append(struct.unpack_from("<IIii", body, 0))
                               elif iface == "zwp_pointer_constraints_v1":
                                   if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
                                   elif op in (1, 2) and len(body) >= 4:
@@ -1885,7 +1899,9 @@ jobs:
                           break
                       time.sleep(0.05)
                   assert mw_state["cm_bound"], "Viewer nem bindolta a wp_color_manager_v1 protokollt!"
-                  assert len(mw_state["cm_created"]) >= 3 and len({x[0] for x in mw_state["cm_set"]}) >= 2, f"wp_color_management_v1 nem váltott SDR->PQ image_description-t: created={mw_state['cm_created']}, set={mw_state['cm_set']}, cm_ops={mw_state['cm_ops']}, acked={mw_state['acked']}, unknown={mw_state['unknown_ops']}, mview_rc={mview.poll()}"
+                  _applied_descs = [mw_state["cm_desc_map"].get(x[0]) for x in mw_state["cm_set"]]
+                  assert _applied_descs and _applied_descs[0] == {"primaries": 9, "tf": 2}, f"9e SDR profil nem DisplayP3+Gamma22 (primaries=9, tf=2): applied={_applied_descs}, map={mw_state['cm_desc_map']}"
+                  assert _applied_descs[-1] == {"primaries": 6, "tf": 11}, f"9e CICP transfer=16 profil nem BT.2020+ST2084_PQ (primaries=6, tf=11): applied={_applied_descs}, map={mw_state['cm_desc_map']}"
 
                   # 2. Lazy AF_VSOCK 15001 ébresztés wl_pointer.enter + motion-nel
                   surf_id, ptr_id = mw_state["active_surf"], mw_state["pointer_id"]
@@ -1899,9 +1915,41 @@ jobs:
                   time.sleep(0.1)
                   mw_pkts.clear()
 
-                  # 3. zwp_tablet_manager_v2 -> Huion TabletFrame (et=16, pressure + tilt)
+                  # 2b. GH_MSG_CURSOR_SHAPE + CURSOR_MOVE (show + hide) -> valódi wl_pointer.set_cursor ellenőrzés
+                  _cur_px = bytes([0xFF] * (16 * 16 * 4))
+                  mconn.send(struct.pack("<4sHHIIIIIII", b"GHFR", 2, 7, 1, 16, 16, 3, 5, 16 * 4, len(_cur_px)) + _cur_px)
+                  mconn.send(struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 100, 100, 1))
+                  for _ in range(30):
+                      if any(cs[1] != 0 and cs[2] == 3 and cs[3] == 5 for cs in mw_state["cursor_sets"]):
+                          break
+                      time.sleep(0.05)
+                  mconn.send(struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 100, 100, 0))
+                  for _ in range(30):
+                      if any(cs[1] == 0 for cs in mw_state["cursor_sets"]):
+                          break
+                      time.sleep(0.05)
+                  assert any(cs[1] != 0 and cs[2] == 3 and cs[3] == 5 for cs in mw_state["cursor_sets"]), f"9e wl_pointer.set_cursor hotspot=(3,5) hiányzik: {mw_state['cursor_sets']}"
+                  assert any(cs[1] == 0 for cs in mw_state["cursor_sets"]), f"9e wl_pointer.set_cursor hide (surface=0) hiányzik: {mw_state['cursor_sets']}"
+
+                  # 2c. 200ms resize debounce coalescing (703x501 -> 30ms -> 803x601 => csak 800x600 megy ki!)
+                  _x1, _tl1 = mw_state["surf_to_xdg_tl"][surf_id]
+                  _pre_rsz = len(mw_pkts)
+                  _mw_send(_wmsg(_tl1, 0, struct.pack("<iiII", 703, 501, 4, 4)) + _wmsg(_x1, 0, struct.pack("<I", 10)))
+                  time.sleep(0.03)
+                  _mw_send(_wmsg(_tl1, 0, struct.pack("<iiII", 803, 601, 4, 4)) + _wmsg(_x1, 0, struct.pack("<I", 11)))
+                  for _ in range(40):
+                      if any(h[0] == 12 and h[1] == 1 and h[8] == 800.0 and h[9] == 600.0 for h, _ in mw_pkts[_pre_rsz:]):
+                          break
+                      time.sleep(0.05)
+                  _rsz_ev = [(h[1], h[8], h[9]) for h, _ in mw_pkts[_pre_rsz:] if h[0] == 12]
+                  assert (1, 800.0, 600.0) in _rsz_ev and (1, 700.0, 500.0) not in _rsz_ev, f"9e 200ms resize debounce coalescing hiba: {_rsz_ev}"
+                  _mw_send(_wmsg(_tl1, 0, struct.pack("<iiII", 640, 360, 4, 4)) + _wmsg(_x1, 0, struct.pack("<I", 12)))
+                  time.sleep(0.25)
+
+                  # 3. zwp_tablet_manager_v2 -> Huion TabletFrame (et=16: pontos coords, pressure=0.75, tilt=-12/+20 + pen-up)
                   assert mw_state["tablet_seat_id"], "Viewer nem bindolta a zwp_tablet_manager_v2 protokollt!"
                   tid, tlid = mw_state["tablet_id"], mw_state["tool_id"]
+                  _pre_tab = len(mw_pkts)
                   _mw_send(
                       _wmsg(tlid, 6, struct.pack("<III", 20, tid, surf_id))
                       + _wmsg(tlid, 10, struct.pack("<ii", 320 * 256, 180 * 256))
@@ -1911,19 +1959,36 @@ jobs:
                       + _wmsg(tlid, 18, struct.pack("<I", 500))
                   )
                   for _ in range(40):
-                      if any(h[0] == 16 and h[10] > 0.5 for h, _ in mw_pkts):
+                      if any(h[0] == 16 and h[10] > 0.5 for h, _ in mw_pkts[_pre_tab:]):
                           break
                       time.sleep(0.05)
                   _mw_send(_wmsg(tlid, 9) + _wmsg(tlid, 7) + _wmsg(tlid, 18, struct.pack("<I", 516)))
-                  assert any(h[0] == 16 and 0.6 <= h[10] <= 0.9 and abs(h[11]) > 1.0 and abs(h[12]) > 1.0 for h, _ in mw_pkts), f"Hiányzó/hibás TabletFrame(16): {[h for h, _ in mw_pkts if h[0] == 16]}"
+                  for _ in range(30):
+                      if any(h[0] == 16 and h[10] == 0.0 for h, _ in mw_pkts[_pre_tab:]):
+                          break
+                      time.sleep(0.05)
+                  _tab_pkts = [h for h, _ in mw_pkts[_pre_tab:] if h[0] == 16]
+                  assert any(
+                      abs(h[8] - 0.5) < 0.02 and abs(h[9] - 0.5) < 0.02
+                      and abs(h[10] - 0.75) < 0.02 and abs(h[11] - (-12.0)) < 0.2 and abs(h[12] - 20.0) < 0.2
+                      for h in _tab_pkts
+                  ), f"Hiányzó/pontatlan TabletFrame(16) down: {_tab_pkts}"
+                  assert any(h[10] == 0.0 for h in _tab_pkts), f"Hiányzó TabletFrame(16) pen-up (pressure=0): {_tab_pkts}"
 
-                  # 4. wl_data_device Drag & Drop (text/uri-list -> DragDropPath=13 + out-of-share tiltás)
+                  # 4. wl_data_device Drag & Drop: mind a 6 VirtIO-FS útvonal (U:..Z:) + /etc/passwd & traversal tiltás
                   dd_id = mw_state["data_dev_id"]
                   assert dd_id, "Viewer nem hozott létre wl_data_device objektumot!"
-                  for _off_id, _uri_bytes in (
-                      (0xFF000002, b"file:///nitro/creative_projects/Teszt%20Projekt/a.psd\r\n"),
-                      (0xFF000003, b"file:///etc/passwd\r\n"),
-                  ):
+                  _dnd_cases = (
+                      (0xFF000002, b"file:///nitro/creative_projects/Teszt%20Projekt/a.psd\r\n", rb"Z:\Teszt Projekt\a.psd"),
+                      (0xFF000003, b"file:///nitro/render_cache/clip.mov\r\n", rb"Y:\clip.mov"),
+                      (0xFF000004, b"file:///nitro/adobe_scratch/tmp.raw\r\n", rb"X:\tmp.raw"),
+                      (0xFF000005, b"file:///nitro/win_apps/Adobe/app.exe\r\n", rb"W:\Adobe\app.exe"),
+                      (0xFF000006, b"file:///pool/creative_assets/tex.exr\r\n", rb"V:\tex.exr"),
+                      (0xFF000007, b"file:///nitro/win_appdata_static/lut.cube\r\n", rb"U:\lut.cube"),
+                      (0xFF000008, b"file:///etc/passwd\r\n", None),
+                      (0xFF000009, b"file:///nitro/creative_projects/../../etc/passwd\r\n", None),
+                  )
+                  for _off_id, _uri_bytes, _ in _dnd_cases:
                       mw_state["objs"][_off_id] = ("wl_data_offer", mw_state["data_dev_ver"])
                       mw_state["offer_payloads"][_off_id] = _uri_bytes
                       mw_dnd_ev.clear()
@@ -1932,17 +1997,16 @@ jobs:
                           _dmsg += _wmsg(_off_id, 1, struct.pack("<I", 3)) + _wmsg(_off_id, 2, struct.pack("<I", 1))
                       _dmsg += _wmsg(dd_id, 1, struct.pack("<IIiiI", 30 + (_off_id & 0xF), surf_id, 120 * 256, 90 * 256, _off_id))
                       _mw_send(_dmsg)
-                      time.sleep(0.05)
+                      time.sleep(0.03)
                       _mw_send(_wmsg(dd_id, 4))
                       mw_dnd_ev.wait(timeout=2.0)
                       _mw_send(_wmsg(dd_id, 2))
-                      time.sleep(0.15)
-                  for _ in range(30):
-                      if any(h[0] == 13 and p == rb"Z:\Teszt Projekt\a.psd" for h, p in mw_pkts):
-                          break
-                      time.sleep(0.05)
-                  assert any(h[0] == 13 and p == rb"Z:\Teszt Projekt\a.psd" for h, p in mw_pkts), f"Hiányzó DragDropPath(13) fordítás: {[(h[0], p) for h, p in mw_pkts if h[0] == 13]}"
-                  assert not any(h[0] == 13 and b"passwd" in p.lower() for h, p in mw_pkts), "Megosztáson kívüli /etc/passwd DnD kiszivárgott!"
+                      time.sleep(0.08)
+                  _dnd_got = [p for h, p in mw_pkts if h[0] == 13]
+                  for _, _, _exp_win in _dnd_cases:
+                      if _exp_win is not None:
+                          assert _exp_win in _dnd_got, f"Hiányzó DragDropPath(13) fordítás ({_exp_win!r}): {_dnd_got}"
+                  assert not any(b"passwd" in p.lower() or b".." in p for p in _dnd_got), f"Megosztáson kívüli/traversal DnD kiszivárgott: {_dnd_got}"
 
                   # 5. BTN_MIDDLE (0x112) -> zwp_pointer_constraints_v1::lock_pointer + zwp_relative_pointer_v1 -> MouseMoveRel (et=2)
                   _mw_send(_wmsg(ptr_id, 3, struct.pack("<IIII", 40, 600, 0x112, 1)) + _wmsg(ptr_id, 5))
@@ -2038,7 +2102,7 @@ jobs:
                   "objs": {1: ("wl_display", 1)}, "xdg_to_surf": {}, "surf_to_xdg_tl": {},
                   "pending_buf": {}, "pending_cb": {}, "acked": 0, "ts": 100, "srv_id": 0xFF000000,
                   "dmabuf_bound": False, "dmabuf_adds": [], "dmabuf_created": [], "dmabuf_attached": 0,
-                  "dmabuf_buf_ids": set(),
+                  "dmabuf_buf_ids": set(), "shm_pools": 0,
               }
 
               def _dm_loop():
@@ -2104,6 +2168,7 @@ jobs:
                                   dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_surface" if op == 0 else "wl_region", ver)
                               elif iface == "wl_shm" and op == 0:
                                   dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_shm_pool", 1)
+                                  dm_state["shm_pools"] += 1
                                   if fdq:
                                       try: os.close(fdq.popleft())
                                       except OSError: pass
@@ -2215,9 +2280,10 @@ jobs:
                       if len(rp) >= 8 and struct.unpack_from("<4sHH", rp, 0) == (b"GHFR", 2, 4):
                           got_dm_rel = True; break
                   assert dm_state["dmabuf_bound"], "9f viewer nem bindolta a zwp_linux_dmabuf_v1 protokollt!"
-                  assert dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][0][0] is True, f"9f viewer nem küldött FD-t a zwp_linux_buffer_params_v1::add hívásban: {dm_state['dmabuf_adds']}"
-                  assert any(c[4] == 0x34325258 for c in dm_state["dmabuf_created"]), f"9f viewer nem hozott létre XR24 dma-buf wl_buffert: {dm_state['dmabuf_created']}"
+                  assert dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][0][:4] == (True, 0, 0, 256), f"9f zwp_linux_buffer_params_v1::add (has_fd, plane=0, offset=0, stride=256) hibás: {dm_state['dmabuf_adds']}"
+                  assert any(c[2:] == (64, 64, 0x34325258) for c in dm_state["dmabuf_created"]), f"9f dma-buf wl_buffer méret/formátum eltérés (elvárt 64x64 XR24): {dm_state['dmabuf_created']}"
                   assert dm_state["dmabuf_attached"] >= 1 and got_dm_rel, f"9f dma-buf attach/release hiányzik: attached={dm_state['dmabuf_attached']}, rel={got_dm_rel}"
+                  assert dm_state["shm_pools"] == 0, f"9f SHM_FALLBACK=0 mellett tilos wl_shm_pool létrehozása: {dm_state['shm_pools']}"
                   print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
               finally:
                   dview.send_signal(signal.SIGTERM)
@@ -2766,7 +2832,20 @@ jobs:
           echo "V2_INCREMENTAL" | sudo tee /nitro/creative_projects/delta.txt >/dev/null
           sudo zpool sync nitro
           sudo /usr/local/bin/symbiont-zfs-sync.sh
-          grep -q "flock" /usr/local/bin/symbiont-zfs-sync.sh; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s1.err" & P1=$!; sudo /usr/local/bin/symbiont-zfs-sync.sh 2>"${TMP_ZFS}/s2.err" & P2=$!; R1=0; R2=0; wait "$P1" || R1=$?; wait "$P2" || R2=$?; test "$R1" -eq 0 -o "$R2" -eq 0; test "$R1" -le 1 -a "$R2" -le 1; if grep -Eiq "cannot receive|cannot send|dataset is busy|already exists|traceback|syntax error" "${TMP_ZFS}/s1.err" "${TMP_ZFS}/s2.err"; then exit 1; fi
+          grep -q "flock" /usr/local/bin/symbiont-zfs-sync.sh
+          sudo python3 - <<'PY_FLOCK'
+          import fcntl, pathlib, re, subprocess
+          txt = pathlib.Path("/usr/local/bin/symbiont-zfs-sync.sh").read_text(encoding="utf-8")
+          m = re.search(r"(/run/[^\s\"']+\.lock|/var/lock/[^\s\"']+)", txt)
+          assert m, "symbiont-zfs-sync.sh: nem található flock fájlútvonal!"
+          lpath = pathlib.Path(m.group(1)); lpath.parent.mkdir(parents=True, exist_ok=True)
+          pre = subprocess.check_output(["zfs", "list", "-H", "-t", "snapshot", "-o", "name", "nitro/creative_projects"], text=True).splitlines()
+          with open(lpath, "w") as lf:
+              fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+              r = subprocess.run(["/usr/local/bin/symbiont-zfs-sync.sh"], capture_output=True, text=True, timeout=5)
+          post = subprocess.check_output(["zfs", "list", "-H", "-t", "snapshot", "-o", "name", "nitro/creative_projects"], text=True).splitlines()
+          assert pre == post, f"symbiont-zfs-sync.sh snapshotot készített aktív flock mellett! rc={r.returncode}"
+          PY_FLOCK
           LAST_BK=$(sudo zfs list -H -t snapshot -o name pool/backup_nitro/creative_projects | tail -n1)
           sudo zfs destroy "$LAST_BK"; sleep 1; sudo /usr/local/bin/symbiont-zfs-sync.sh
           for i in 1 2 3 4 5; do sudo zfs snapshot "nitro/creative_projects@auto-20260101T00000${i}Z"; done
@@ -2958,17 +3037,25 @@ jobs:
           test -d /nitro/creative_projects/ProjBusy
           test ! -f /nitro/creative_projects/ProjBusy.archived
           sudo rm -rf /nitro/creative_projects/ProjBusy
-          if grep -q "nvidia-smi" /usr/local/bin/symbiont-tiering-gc.sh; then
-            sudo mkdir -p /nitro/creative_projects/ProjGpuBusy "${TMP_ZFS}/gpu_bin"
-            echo "GPU_BUSY_SKIP" | sudo tee /nitro/creative_projects/ProjGpuBusy/comp.aep >/dev/null
-            sudo find /nitro/creative_projects/ProjGpuBusy -exec touch -d "40 days ago" {} +
-            printf '#!/usr/bin/env bash\necho 85\n' | sudo tee "${TMP_ZFS}/gpu_bin/nvidia-smi" >/dev/null
-            sudo chmod +x "${TMP_ZFS}/gpu_bin/nvidia-smi"
-            sudo env PATH="${TMP_ZFS}/gpu_bin:${PATH}" /usr/local/bin/symbiont-tiering-gc.sh
-            test -d /nitro/creative_projects/ProjGpuBusy
-            test ! -f /nitro/creative_projects/ProjGpuBusy.archived
-            sudo rm -rf /nitro/creative_projects/ProjGpuBusy
-          fi
+          # Részleges mtime-őr: 40 napos mappa + 40 napos fájl + 1 napos fájl -> NEM archiválható!
+          sudo mkdir -p /nitro/creative_projects/ProjMixed
+          echo "OLD_FILE" | sudo tee /nitro/creative_projects/ProjMixed/old.psd >/dev/null
+          echo "FRESH_FILE" | sudo tee /nitro/creative_projects/ProjMixed/fresh.psd >/dev/null
+          sudo touch -d "40 days ago" /nitro/creative_projects/ProjMixed/old.psd /nitro/creative_projects/ProjMixed
+          sudo touch -d "1 day ago" /nitro/creative_projects/ProjMixed/fresh.psd
+          sudo /usr/local/bin/symbiont-tiering-gc.sh
+          test -d /nitro/creative_projects/ProjMixed && test ! -f /nitro/creative_projects/ProjMixed.archived
+          sudo rm -rf /nitro/creative_projects/ProjMixed
+          grep -q "nvidia-smi" /usr/local/bin/symbiont-tiering-gc.sh
+          sudo mkdir -p /nitro/creative_projects/ProjGpuBusy "${TMP_ZFS}/gpu_bin"
+          echo "GPU_BUSY_SKIP" | sudo tee /nitro/creative_projects/ProjGpuBusy/comp.aep >/dev/null
+          sudo find /nitro/creative_projects/ProjGpuBusy -exec touch -d "40 days ago" {} +
+          printf '#!/usr/bin/env bash\necho 85\n' | sudo tee "${TMP_ZFS}/gpu_bin/nvidia-smi" >/dev/null
+          sudo chmod +x "${TMP_ZFS}/gpu_bin/nvidia-smi"
+          sudo env PATH="${TMP_ZFS}/gpu_bin:${PATH}" /usr/local/bin/symbiont-tiering-gc.sh
+          test -d /nitro/creative_projects/ProjGpuBusy
+          test ! -f /nitro/creative_projects/ProjGpuBusy.archived
+          sudo rm -rf /nitro/creative_projects/ProjGpuBusy
 
           # 80% nitro watermark teszt (downloads -> pool/cold_downloads, >7d render_cache purge, export_queue védelem)
           sudo zfs create -o recordsize=1M -o compression=lz4 -o special_small_blocks=0 nitro/render_cache
@@ -3027,6 +3114,51 @@ jobs:
           fi
           test -s "${TMP_ZFS}/mstate/last_scrub_nitro"
           sudo zpool status nitro | grep -qi "scrub"
+          # Valódi rclone hibaág (nem létező remote) -> non-zero + @offsite-tmp trap takarítás!
+          printf 'RCLONE_REMOTE="nonexistent_remote:broken"\nBWLIMIT="15M"\n' > "${TMP_ZFS}/offsite_bad.conf"
+          python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8"); s=s.replace("/etc/symbiont/offsite-backup.conf", sys.argv[1]).replace("/run/symbiont-offsite-backup.lock", sys.argv[2]); pathlib.Path(sys.argv[3]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/offsite_bad.conf" "${TMP_ZFS}/offsite.lock" "${TMP_ZFS}/offsite_bad.sh"
+          chmod +x "${TMP_ZFS}/offsite_bad.sh"
+          if sudo env PATH="${TMP_ZFS}/obin:${PATH}" RCLONE_CONFIG="${TMP_ZFS}/rclone.conf" bash "${TMP_ZFS}/offsite_bad.sh" >/dev/null 2>&1; then
+            echo "::error::symbiont-offsite-backup.sh rc=0-val tért vissza hibás rclone remote-on!"
+            exit 1
+          fi
+          ! sudo zfs list -H -t snapshot nitro/creative_projects@offsite-tmp >/dev/null 2>&1
+          # Valódi ZFS 12-napos eltolt scrub pool teszt
+          for _ in $(seq 1 40); do sudo zpool status nitro | grep -q "scrub in progress" || break; sleep 0.25; done
+          echo $(( $(date +%s) - 12 * 86400 )) | sudo tee "${TMP_ZFS}/mstate/last_scrub_nitro" >/dev/null
+          sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/maint_real_zfs.sh"
+          test -s "${TMP_ZFS}/mstate/last_scrub_pool"
+          sudo zpool status pool | grep -qi "scrub"
+          # Valódi ZFS snapshotokkal futó symbiont-update.sh (0 zfs shim!)
+          mkdir -p "${TMP_ZFS}/updbin"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP_ZFS}/updbin/pacman"
+          printf '#!/usr/bin/env bash\necho 6.12.0-cachyos-zfs\n' > "${TMP_ZFS}/updbin/uname"
+          printf '#!/usr/bin/env bash\necho "nvidia/615.88, 6.12.0-cachyos-zfs, x86_64: installed"\nfor d in /usr/lib/modules/*; do [[ -d "$d" ]] && echo "nvidia/615.88, $(basename "$d"), x86_64: installed"; done\n' > "${TMP_ZFS}/updbin/dkms"
+          chmod +x "${TMP_ZFS}/updbin"/*
+          PRE_UPD_CNT=$(sudo zfs list -H -t snapshot -o name nitro/root/cachyos | grep -c @pre-upd- || true)
+          sudo env PATH="${TMP_ZFS}/updbin:${PATH}" bash scripts/symbiont-update.sh --noconfirm
+          POST_UPD_CNT=$(sudo zfs list -H -t snapshot -o name nitro/root/cachyos | grep -c @pre-upd- || true)
+          test "$POST_UPD_CNT" -gt "$PRE_UPD_CNT"
+          # Kernel modinfo paraméter-létezés audit (bootstrap.sh options zfs/spl/kvm/kvm_intel)
+          python3 - <<'PY_MODINFO'
+          import pathlib, re, subprocess
+          bs = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
+          checked = 0
+          for mod, rest in re.findall(r"(?m)^\s*options\s+(zfs|spl|kvm|kvm_intel)\s+(.+)$", bs):
+              r = subprocess.run(["modinfo", "-F", "parm", mod], capture_output=True, text=True)
+              if mod in ("zfs", "spl"):
+                  assert r.returncode == 0, f"modinfo {mod} sikertelen!"
+              elif r.returncode != 0:
+                  continue
+              valid = {ln.split(":", 1)[0].strip() for ln in r.stdout.splitlines() if ":" in ln}
+              for tok in rest.split():
+                  if "=" in tok and not tok.startswith("#"):
+                      pname = tok.split("=", 1)[0]
+                      assert pname in valid, f"bootstrap.sh nem létező kernel modul paraméter: {mod}.{pname}"
+                      checked += 1
+          assert checked >= 10, f"Túl kevés modprobe paraméter ellenőrizve: {checked}"
+          print(f"OK [3B.modinfo] {checked} db bootstrap.sh kernel modul paraméter validálva valódi modinfo-val!")
+          PY_MODINFO
           # Valódi loopback ZFS + valódi /dev/zram0..3 + valódi /nitro/vm_os/zram_s4_state elleni symbiont-health.sh teszt
           mkdir -p "${TMP_ZFS}/hbin"
           sudo mkdir -p /nitro/vm_os/zram_s4_state
@@ -3143,14 +3275,28 @@ jobs:
                       for ctag in ("color_primaries=bt709", "color_transfer=bt709", "color_space=bt709"):
                           assert ctag in cprobe, f"edit_422.mov fixture ffprobe color-tag hiányzik ({ctag}):\n{cprobe}"
 
-              # Csak az NVENC encode ffmpeg marad mock (a valódi ffprobe fut a PATH-ból!)
+              # Valódi /usr/bin/ffmpeg (hevc_nvenc -> libx265 10-bit) transzkódoló wrapper: nincs dummy MP4_OK!
               ffmpeg = fake_bin / "ffmpeg"
               ffmpeg.write_text(
-                  "#!/usr/bin/env bash\n"
-                  f'echo "$*" >> "{log_file}"\n'
-                  '[[ "$*" == *fail_422* ]] && exit 1\n'
-                  'out="${@: -1}"\n'
-                  'printf "MP4_OK" > "$out"\n',
+                  "#!/usr/bin/env python3\n"
+                  "import subprocess, sys\n"
+                  "args = sys.argv[1:]\n"
+                  f"with open({str(log_file)!r}, 'a', encoding='utf-8') as lf:\n"
+                  "    lf.write(' '.join(args) + '\\n')\n"
+                  "if any('fail_422' in a for a in args):\n"
+                  "    sys.exit(1)\n"
+                  "real, i = [], 0\n"
+                  "while i < len(args):\n"
+                  "    tk = args[i]\n"
+                  "    if tk == '-c:v' and i + 1 < len(args) and args[i + 1] == 'hevc_nvenc':\n"
+                  "        real.extend(['-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', '-crf', '28']); i += 2\n"
+                  "    elif tk in ('-preset', '-tune', '-profile:v', '-cq', '-spatial-aq', '-temporal-aq', '-b_ref_mode') and i + 1 < len(args):\n"
+                  "        i += 2\n"
+                  "    elif tk == '-pix_fmt' and i + 1 < len(args):\n"
+                  "        real.extend(['-pix_fmt', 'yuv420p10le' if args[i + 1] == 'p010le' else args[i + 1]]); i += 2\n"
+                  "    else:\n"
+                  "        real.append(tk); i += 1\n"
+                  "sys.exit(subprocess.run(['/usr/bin/ffmpeg', *real]).returncode)\n",
                   encoding="utf-8",
               )
               ffmpeg.chmod(0o755)
@@ -3224,44 +3370,25 @@ jobs:
                   assert not any("corrupt_probe.mov" in ln for ln in ff_lines), f"Korrupt klip nem érheti el az ffmpeg-et: {ff_args}"
                   assert not any("empty_clip.mov" in ln for ln in ff_lines), f"0-bájtos klip nem érheti el az ffmpeg-et: {ff_args}"
                   assert "-map 0:a?" in ff_args, f"nullglob megette a 0:a? flaget: {ff_args}"
-                  # Valódi ffmpeg (libx265 10-bit) flag- és konténer-validáció a watcher által összeállított paramétereken
-                  import shlex as _shx4
-                  for _case_src, _case_fix, _exp_pix10, _check_bt709 in (
-                      ("edit_422.mov", fix_dir / "edit_422.mov", "yuv420p10le", True),
-                      ("grade_444.mov", fix_dir / "grade_444.mov", "yuv444p10le", False),
+                  # Közvetlen ffprobe a watcher által atomian előállított VALÓDI 10-bites HEVC MP4 kimeneteken!
+                  for _out_mp4, _exp_pix10, _check_bt709 in (
+                      (fdir / "edit_422_master.mp4", "yuv420p10le", True),
+                      (fdir / "grade_444_master.mp4", "yuv444p10le", False),
+                      (fdir / "camera_clip_master.mp4", "yuv420p10le", False),
                   ):
-                      _logged_ln = next(ln for ln in ff_lines if _case_src in ln)
-                      _toks = _shx4.split(_logged_ln)
-                      _real_args, _idx = [], 0
-                      while _idx < len(_toks):
-                          _tk = _toks[_idx]
-                          if _tk == "-i" and _idx + 1 < len(_toks):
-                              _real_args.extend(["-i", str(_case_fix)]); _idx += 2
-                          elif _tk == "-c:v" and _idx + 1 < len(_toks) and _toks[_idx + 1] == "hevc_nvenc":
-                              _real_args.extend(["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-crf", "28"]); _idx += 2
-                          elif _tk in ("-preset", "-tune", "-profile:v", "-cq", "-spatial-aq", "-temporal-aq", "-b_ref_mode") and _idx + 1 < len(_toks):
-                              _idx += 2
-                          elif _tk == "-pix_fmt" and _idx + 1 < len(_toks):
-                              _real_args.extend(["-pix_fmt", "yuv420p10le" if _toks[_idx + 1] == "p010le" else _toks[_idx + 1]]); _idx += 2
-                          else:
-                              _real_args.append(_tk); _idx += 1
-                      _real_mp4 = tdir / f"real_{_case_src}.mp4"
-                      _real_args[-1] = str(_real_mp4)
-                      _rf = subprocess.run([real_ffmpeg, *_real_args], capture_output=True, text=True)
-                      assert _rf.returncode == 0, f"Valódi ffmpeg elutasította a watcher flagjeit ({_case_src}): {_rf.stderr}\ncmd={_real_args}"
                       _rp = subprocess.check_output(
-                          [real_ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_primaries,color_transfer,color_space", "-of", "default=noprint_wrappers=1", str(_real_mp4)],
+                          [real_ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_primaries,color_transfer,color_space", "-of", "default=noprint_wrappers=1", str(_out_mp4)],
                           text=True,
                       )
-                      assert "codec_name=hevc" in _rp and "codec_tag_string=hvc1" in _rp and f"pix_fmt={_exp_pix10}" in _rp, f"Valódi MP4 ffprobe hiba ({_case_src}):\n{_rp}"
+                      assert "codec_name=hevc" in _rp and "codec_tag_string=hvc1" in _rp and f"pix_fmt={_exp_pix10}" in _rp, f"Valódi MP4 ffprobe hiba ({_out_mp4.name}):\n{_rp}"
                       if _check_bt709:
                           for _ct in ("color_primaries=bt709", "color_transfer=bt709", "color_space=bt709"):
                               assert _ct in _rp, f"Valódi MP4 bt709 color-tag elveszett ({_ct}):\n{_rp}"
                           _ap = subprocess.check_output(
-                              [real_ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", str(_real_mp4)],
+                              [real_ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", str(_out_mp4)],
                               text=True,
                           ).strip()
-                          assert _ap, f"Valódi MP4 hangsáv elveszett (-map 0:a? hiba) ({_case_src})!"
+                          assert _ap, f"Valódi MP4 hangsáv elveszett (-map 0:a? hiba) ({_out_mp4.name})!"
                   for _done_src in (alpha_mov, std_mov, hq444_mov, sp_mov, mxf_clip, corrupt_mov):
                       assert not _done_src.exists(), f"Feldolgozott forrás még a queue-ban maradt: {_done_src}"
                   fm = qdir / "fail_422.mov"; _sh4.copy2(fix_dir / "edit_422.mov", fm); dl = time.monotonic() + 45.0
@@ -3295,11 +3422,8 @@ jobs:
                           pass
                   _w2 = subprocess.Popen(["bash", "scripts/symbiont-nvenc-watcher.sh"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                   try:
-                      if "-n" in pathlib.Path("scripts/symbiont-nvenc-watcher.sh").read_text(encoding="utf-8"):
-                          assert _w2.wait(timeout=5) is not None, "2. nvenc-watcher példány nem lépett ki azonnal flock -n mellett!"
-                      else:
-                          time.sleep(0.5)
-                          assert _w2.poll() is None
+                      assert "-n" in pathlib.Path("scripts/symbiont-nvenc-watcher.sh").read_text(encoding="utf-8"), "symbiont-nvenc-watcher.sh: kötelező a flock -n!"
+                      assert _w2.wait(timeout=5) is not None, "2. nvenc-watcher példány nem lépett ki azonnal flock -n mellett!"
                   finally:
                       if _w2.poll() is None:
                           _w2.send_signal(signal.SIGTERM)
@@ -3521,14 +3645,26 @@ jobs:
               pf_f = pathlib.Path(_ptmp) / "preflight_pass.sh"; pf_f.write_text(pf_sb, encoding="utf-8"); pf_f.chmod(0o755)
               r_pfok = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
               assert r_pfok.returncode == 0 and "WARN: 0 | FAIL: 0" in r_pfok.stdout and "100% TISZTA" in r_pfok.stdout, f"symbiont-preflight.sh PASS-ág hiba (rc={r_pfok.returncode}):\n{r_pfok.stdout}\n{r_pfok.stderr}"
-              print("OK symbiont-preflight.sh PASS-ág teszt (WARN: 0 | FAIL: 0, 100% TISZTA) zöld!")
+              # 1-hibás FAIL mátrix: minden egyes kritikus invariáns elrontására rc!=0 kötelező
+              for _fname, _fpath, _bad_v, _good_v in (
+                  ("ksm_on", pdir / "sys/kernel/mm/ksm/run", "1\n", "0\n"),
+                  ("nv_580", pdir / "sys/module/nvidia/version", "580.12\n", "615.88\n"),
+                  ("kvm_nested", pdir / "sys/module/kvm_intel/parameters/nested", "Y\n", "N\n"),
+                  ("no_ignorepkg", pdir / "etc/pacman.conf", "[options]\n", "[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n"),
+              ):
+                  _fpath.write_text(_bad_v, encoding="utf-8")
+                  try:
+                      _r1f = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
+                      assert _r1f.returncode != 0, f"symbiont-preflight.sh nem bukott el 1-hibás esetben ({_fname})!\n{_r1f.stdout}"
+                  finally:
+                      _fpath.write_text(_good_v, encoding="utf-8")
+              print("OK symbiont-preflight.sh PASS-ág + 4x 1-hibás FAIL mátrix zöld!")
 
           assert pathlib.Path("scripts/symbiont-update.sh").is_file(), "Hiányzó scripts/symbiont-update.sh!"
-          if True:
-              upd = pathlib.Path("scripts/symbiont-update.sh").read_text(encoding="utf-8")
-              assert "zfs snapshot" in upd and "pre-upd" in upd, "symbiont-update.sh: hiányzik a @pre-upd ZFS snapshot!"
-              assert "615" in upd or "620" in upd, "symbiont-update.sh: hiányzik az NVIDIA 615/620 gate!"
-              print("OK symbiont-update.sh guard audit zöld!")
+          upd = pathlib.Path("scripts/symbiont-update.sh").read_text(encoding="utf-8")
+          assert "zfs snapshot" in upd and "pre-upd" in upd, "symbiont-update.sh: hiányzik a @pre-upd ZFS snapshot!"
+          assert re.search(r"\b615\b", upd) and re.search(r"\b620\b", upd), "symbiont-update.sh: kötelező a 615 ÉS 620 NVIDIA branch gate!"
+          print("OK symbiont-update.sh guard audit zöld!")
           PY
 
       - name: Runtime asyncio tests for symbiont-host-daemon.py (QMP scaler, ComfyUI VRAM gate, lifecycle)
@@ -3664,8 +3800,20 @@ jobs:
                   mod.Path = _orig_dm_path
               daemon = mod.SymbiontHostDaemon()
               c6_calls, cpu_calls = [], []
-              daemon.set_ring0_c6_disable = lambda d: c6_calls.append(bool(d))
-              daemon.set_compute_slices_cpus = lambda c: cpu_calls.append(str(c))
+              def _real_c6(d):
+                  c6_calls.append(bool(d))
+                  _p0 = mod.Path
+                  mod.Path = lambda arg: (_sys_tmp / str(arg).lstrip("/")) if str(arg).startswith("/sys/devices/system/cpu") else _p0(arg)
+                  try: mod.SymbiontHostDaemon.set_ring0_c6_disable(d)
+                  finally: mod.Path = _p0
+              def _real_cpu(c):
+                  cpu_calls.append(str(c))
+                  _p0 = mod.Path
+                  mod.Path = lambda arg: (_sys_tmp / str(arg).lstrip("/")) if str(arg).startswith("/sys/fs/cgroup") else _p0(arg)
+                  try: mod.SymbiontHostDaemon.set_compute_slices_cpus(c)
+                  finally: mod.Path = _p0
+              daemon.set_ring0_c6_disable = _real_c6
+              daemon.set_compute_slices_cpus = _real_cpu
 
               try:
                   # 1. QMP late-start, connect, EOF reconnect & 128 MiB THP balloon clamp
@@ -3704,6 +3852,11 @@ jobs:
                   await asyncio.sleep(0.15)
                   assert comfy_state["free_calls"] == 1, f"Elvárt 1 /free hívás, kapott: {comfy_state['free_calls']}"
                   assert comfy_state["last_body"] == {"unload_models": True, "free_memory": True}
+                  # 3a. Cooldown védelem: gyors ismételt FOCUS_OUT->FOCUS_IN cooldownon belül nem hívhat 2. /free-t
+                  await daemon.on_focus_out()
+                  await daemon.on_focus_in()
+                  await asyncio.sleep(0.05)
+                  assert comfy_state["free_calls"] == 1, f"ComfyUI /free cooldown megsértve: {comfy_state['free_calls']}"
 
                   # 3b. ComfyUI unreachable (connection refused) must not block FOCUS_IN / C6 / slice pinning
                   import socket as _sk3
@@ -3818,13 +3971,18 @@ jobs:
                           _cli.close()
                           await asyncio.sleep(0.15)
                           assert daemon.mem_connected is False, "5003 EOF után daemon.mem_connected nem állt False-ra!"
+                          # Csonka (<8B) EOF valódi AF_VSOCK-on nem ronthatja el a guest_free_bytes értéket
+                          _cli_tr = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _cli_tr.settimeout(1.5)
+                          _cli_tr.connect((1, 15003)); _cli_tr.sendall(b"\x01\x02\x03\x04\x05"); _cli_tr.close()
+                          await asyncio.sleep(0.1)
+                          assert daemon.guest_free_bytes == 888 * 1024**2, f"Élő AF_VSOCK csonka (<8B) EOF módosította guest_free_bytes-ot: {daemon.guest_free_bytes}"
                           _cli = _sk.socket(_sk.AF_VSOCK, _sk.SOCK_STREAM); _cli.settimeout(1.5)
                           _cli.connect((1, 15003))
                           daemon.mem_event.clear()
                           _cli.sendall(_st.pack("<Q", 999 * 1024**2))
                           await asyncio.sleep(0.1)
                           assert daemon.mem_connected is True and daemon.guest_free_bytes == 999 * 1024**2 and daemon.mem_event.is_set(), "5003 újracsatlakozás sikertelen!"
-                          print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria + disconnect/reconnect zöld!")
+                          print("OK [7C] Élő AF_VSOCK vsock_loopback (CID 1:15003) <Q telemetria + csonka EOF + disconnect/reconnect zöld!")
                           _ctrl_rx = []
                           async def _mock_guest_5002(_r5, _w5):
                               try:
@@ -3923,28 +4081,7 @@ jobs:
                   daemon.mem_event.set()
                   await asyncio.sleep(0.15)
                   assert daemon.target_ram_bytes < expanded, "15s hiszterézis után sem zsugorította a balloont!"
-                  _wb_dir = tmp / "fake_zram_wb"
-                  for _zi in (0, 1):
-                      _zb = _wb_dir / f"sys/block/zram{_zi}"
-                      _zb.mkdir(parents=True, exist_ok=True)
-                      for _zf in ("writeback_limit_enable", "writeback_limit", "recompress", "writeback"):
-                          (_zb / _zf).write_text("", encoding="utf-8")
-                  _orig_zp_fn, _orig_wb_path = daemon._compute_zram_pressure, mod.Path
-                  mod.Path = lambda arg: (_wb_dir / str(arg).lstrip("/")) if str(arg).startswith("/sys/block/zram") else _orig_wb_path(arg)
-                  try:
-                      daemon._compute_zram_pressure = lambda: True
-                      daemon._last_idle_wb_ts = 0.0
-                      await daemon.update_zram_writeback_gate()
-                      assert daemon._last_allow_wb is True
-                      assert (_wb_dir / "sys/block/zram0/writeback_limit").read_text() == "65536"
-                      assert (_wb_dir / "sys/block/zram0/writeback").read_text() == "idle"
-                      daemon._compute_zram_pressure = lambda: False
-                      await daemon.update_zram_writeback_gate()
-                      assert daemon._last_allow_wb is False
-                      assert (_wb_dir / "sys/block/zram0/writeback_limit").read_text() == "0"
-                      assert (_wb_dir / "sys/block/zram0/writeback_limit_enable").read_text() == "1"
-                  finally:
-                      daemon._compute_zram_pressure, mod.Path = _orig_zp_fn, _orig_wb_path
+                  # (Valódi kernel /sys/block/zram0..1 writeback-gate teszt a 7F lépésben fut 0 mockkal)
 
                   scaler_task.cancel()
                   try:
@@ -4168,8 +4305,7 @@ jobs:
           _p7f = tmp / "probe_7f_zram_wb.py"
           _p7f.write_text(
               "import asyncio, importlib.util, os, pathlib, subprocess, sys, tempfile, time\n"
-              "if not pathlib.Path('/sys/block/zram0/backing_dev').exists():\n"
-              "    print('::warning::zram0/backing_dev nem elérhető, 7F kihagyva'); sys.exit(0)\n"
+              "assert pathlib.Path('/sys/block/zram0/backing_dev').exists(), '7F: /sys/block/zram0/backing_dev nem elérhető a runner kernelben!'\n"
               "td = pathlib.Path(tempfile.mkdtemp(prefix='symbiont-7f-wb-'))\n"
               "os.environ['SYMBIONT_RUN_DIR'] = str(td)\n"
               "spec = importlib.util.spec_from_file_location('dm7f', sys.argv[1])\n"
@@ -4241,17 +4377,6 @@ jobs:
             sleep 5
           done
           command -v ruff >/dev/null 2>&1 || python3 -m pip install --break-system-packages --timeout 30 --retries 2 -q ruff
-
-      - name: Checkout upstream Guesthouse (shallow)
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          REF_TARGET="${{ inputs.guesthouse_ref }}"
-          [[ -z "$REF_TARGET" ]] && REF_TARGET="$GUESTHOUSE_BRANCH"
-          rm -rf _guesthouse
-          git init -q _guesthouse && git -C _guesthouse remote add origin "$GUESTHOUSE_REPO"
-          git -C _guesthouse fetch --depth 1 origin "$REF_TARGET" && git -C _guesthouse checkout -q FETCH_HEAD
-          echo "Guesthouse HEAD (${REF_TARGET}): $(git -C _guesthouse rev-parse --short HEAD)"
 
       - name: Prepare lightweight viewer stub for RT-4 install-host.sh
         run: |
@@ -5012,7 +5137,8 @@ jobs:
               assert "snapshot nitro/creative_projects@offsite-tmp" in oz_log and "destroy nitro/creative_projects@offsite-tmp" in oz_log, oz_log
               r_ofail = subprocess.run(["env", f"PATH={opath}", "FAKE_RCLONE_FAIL=1", "bash", str(o_file)], capture_output=True, text=True)
               assert r_ofail.returncode != 0, r_ofail.stdout + r_ofail.stderr
-              if "flock" in o_src:
+              assert "flock" in o_src, "symbiont-offsite-backup.sh: kötelező a flock!"
+              if True:
                   import fcntl as _fl8
                   (logs / "off_rclone.log").unlink(missing_ok=True)
                   with open(olock, "w") as _lf8:
@@ -5033,7 +5159,18 @@ jobs:
               r_u1 = subprocess.run(["env", f"PATH={upspath}", "UPS_VM_ACTIVE=1", "bash", str(u_file)], capture_output=True, text=True)
               assert r_u1.returncode == 0, r_u1.stdout + r_u1.stderr
               ul1 = (logs / "ups.log").read_text(encoding="utf-8")
-              assert "systemctl stop symbiont-nvenc-watcher.service" in ul1 and "systemctl stop symbiont-vm.service" in ul1 and "SYNC" in ul1 and "systemctl poweroff --no-block" in ul1, ul1
+              _i_nv = ul1.find("systemctl stop symbiont-nvenc-watcher.service")
+              _i_vm = ul1.find("systemctl stop symbiont-vm.service")
+              _i_sy = ul1.find("SYNC")
+              _i_po = ul1.find("systemctl poweroff --no-block")
+              assert 0 <= _i_nv < _i_vm < _i_sy < _i_po, f"UPS shutdown sorrend hibás:\n{ul1}"
+              # Ha a symbiont-vm stop hibával bukik, a SYNC és poweroff akkor is le kell fusson!
+              (logs / "ups.log").unlink()
+              mk_shim(upsbin, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; fi; echo "systemctl $*" >> ' + str(logs) + '/ups.log; [[ "$*" == *"symbiont-vm.service"* ]] && exit 1; exit 0')
+              r_u_err = subprocess.run(["env", f"PATH={upspath}", "bash", str(u_file)], capture_output=True, text=True)
+              ul_err = (logs / "ups.log").read_text(encoding="utf-8")
+              assert "SYNC" in ul_err and "systemctl poweroff --no-block" in ul_err, f"VM stop hiba blokkolta a SYNC/poweroff-ot (rc={r_u_err.returncode}):\n{ul_err}"
+              mk_shim(upsbin, "systemctl", 'if [[ "$1" == "is-active" ]]; then [[ "${UPS_VM_ACTIVE:-0}" == "1" ]] && exit 0 || exit 1; fi; echo "systemctl $*" >> ' + str(logs) + '/ups.log; exit 0')
               (logs / "ups.log").unlink()
               r_u2 = subprocess.run(["env", f"PATH={upspath}", "UPS_VM_ACTIVE=0", "bash", str(u_file)], capture_output=True, text=True)
               assert r_u2.returncode == 0, r_u2.stdout + r_u2.stderr
@@ -5062,7 +5199,8 @@ jobs:
               assert r_m2.returncode == 0, r_m2.stdout + r_m2.stderr
               mp2 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
               assert "scrub pool" in mp2 and "trim nitro" not in mp2 and "scrub nitro" not in mp2, mp2
-              if "in progress" in m_src.lower():
+              assert "in progress" in m_src.lower(), "symbiont-zfs-maint.sh: kötelező az aktív scrub guard!"
+              if True:
                   (logs / "maint_zpool.log").unlink(missing_ok=True)
                   (mstate / "last_scrub_nitro").unlink(missing_ok=True)
                   (mstate / "last_scrub_pool").unlink(missing_ok=True)
@@ -5189,17 +5327,7 @@ jobs:
                           else: bname = pathlib.Path(tok).name; assert tok in ih_txt or bname in ih_txt, f"Nem telepített ExecStart ({tok}) a {uf.name} unitban!"
           print("OK XML + systemd unitok validálva")
 
-          # 2. Upstream Guesthouse 0.8.0 contract-check
-          gh = pathlib.Path("_guesthouse")
-          assert gh.is_dir(), "Hiányzik az upstream _guesthouse klón!"
-          if gh.is_dir():
-              rs_files = list(gh.rglob("*.rs"))
-              gh_text = "\n".join(f.read_text(errors="ignore") for f in rs_files)
-              assert "GHFR" in gh_text, "Upstream Guesthouse-ban nem található GHFR magic!"
-              all_src = "\n".join(f.read_text(errors="ignore") for f in gh.rglob("*") if f.suffix in (".rs", ".c", ".h", ".cpp", ".inf"))
-              has_vdd = any(k in all_src for k in ("GuesthouseDisplay", "0x0022A000", "ZAKO"))
-              assert has_vdd, "Hiányzó GuesthouseDisplay / VDD markerek az upstream repóban!"
-              print(f"OK Upstream Guesthouse GHFR contract jelen van (display_driver_markers={has_vdd})")
+          # (Upstream Guesthouse szerződés-audit a guesthouse-upstream 6A lépésben fut)
 
           # 3. Élő virtiofsd + QEMU vhost-user-fs-pci handshake (mind a 6 tag)
           vfsd = shutil.which("virtiofsd") or "/usr/libexec/virtiofsd"
@@ -5405,9 +5533,8 @@ jobs:
                               '  close(fd); return (n>0 && strstr(buf,"PONG"))?0:4;\n}\n',
                               encoding="utf-8",
                           )
-                          r_cc = subprocess.run(["gcc", "-static", "-O2", str(vs_c), "-o", str(iroo / "bin/vsock_probe")], capture_output=True)
-                          if r_cc.returncode != 0:
-                              use_vsock = False
+                          r_cc = subprocess.run(["gcc", "-static", "-O2", str(vs_c), "-o", str(iroo / "bin/vsock_probe")], capture_output=True, text=True)
+                          assert r_cc.returncode == 0, f"vsock_probe.c fordítási hiba:\n{r_cc.stderr}"
 
                       if os.path.exists("/dev/kvm"):
                           subprocess.run(["sudo", "chmod", "0666", "/dev/kvm"], check=False)
@@ -5448,7 +5575,7 @@ jobs:
                           "for t in " + " ".join(_tags) + "; do",
                           "  /bin/busybox mkdir -p /mnt/$t",
                           "  /bin/busybox mount -t virtiofs $t /mnt/$t",
-                          '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; fi',
+                          '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/'"$(printf 'Mile\xcc\x81na.psd')"'); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; if /bin/busybox flock -n /mnt/$t/flock_probe.txt true; then echo "FLOCK_FAIL_ACQUIRED"; /bin/busybox poweroff -f; fi; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
                           "  VAL=$(/bin/busybox cat /mnt/$t/host_probe.txt)",
                           '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
                           '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',
@@ -5533,6 +5660,10 @@ jobs:
                           subprocess.run(["sudo", "zfs", "create", "-o", "casesensitivity=insensitive", "-o", "normalization=formD", "-o", f"mountpoint={_mg_cp}", "mgzfs/cp"], check=True)
                           subprocess.run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(_mg_cp)], check=True)
                           (_mg_cp / "CaseCheck.PSD").write_text("HOST_CASE_OK\n", encoding="utf-8")
+                          (_mg_cp / "Mil\u00e9na.psd").write_text("HOST_NORM_OK\n", encoding="utf-8")
+                          import fcntl as _fl_mg
+                          _mg_lock_fh = open(_mg_cp / "flock_probe.txt", "w")
+                          _fl_mg.flock(_mg_lock_fh.fileno(), _fl_mg.LOCK_EX | _fl_mg.LOCK_NB)
                           for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
                               sdir = mg_dir / f"share-{fs_tag}"; sdir.mkdir(exist_ok=True)
                               (sdir / "host_probe.txt").write_text(f"HOST_{fs_tag}\n", encoding="utf-8")
@@ -5719,7 +5850,7 @@ jobs:
                               if mg_p.poll() is None:
                                   mg_p.kill(); mg_p.wait()
                           mg_out = "".join(mg_out_lines)
-                          for marker in ("SYMBIONT_MG_FSTRIM_OK", "SYMBIONT_MG_NET_OK", "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK"):
+                          for marker in ("SYMBIONT_MG_NORM_FLOCK_OK", "SYMBIONT_MG_FSTRIM_OK", "SYMBIONT_MG_NET_OK", "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK"):
                               assert marker in mg_out, f"Micro-guest hiányzó marker ({marker}):\n{mg_out[-2500:]}"
                           if use_vsock:
                               assert "SYMBIONT_MG_VSOCK_OK" in mg_out and "SYMBIONT_VHOST_VSOCK_OK" in vs_rx, f"vhost-vsock-pci próba hiba: rx={vs_rx}\n{mg_out[-1500:]}"
@@ -5740,6 +5871,9 @@ jobs:
                               except OSError: pass
                           for pr in mg_procs:
                               if pr.poll() is None: pr.kill(); pr.wait()
+                          if "_mg_lock_fh" in locals():
+                              try: _mg_lock_fh.close()
+                              except OSError: pass
                           subprocess.run(["sudo", "zpool", "destroy", "-f", "mgzfs"], check=False)
                           if _mg_lo: subprocess.run(["sudo", "losetup", "-d", _mg_lo], check=False)
                   else:
@@ -5857,12 +5991,10 @@ jobs:
           if (idA <= 0 || idB <= 0 || idA == idB)
               throw new Exception($"AllocateStableDisplayId ütközés vagy érvénytelen ID: idA={idA}, idB={idB}");
           var evdevFn = coreType.GetMethod("TranslateEvdevToWinScanCode", allFlags)!;
-          var scRes = evdevFn.Invoke(null, new object[] { (ushort)30 }); // KEY_A -> 0x1E
-          if (scRes == null || scRes.ToString()!.StartsWith("(0,"))
-              throw new Exception($"TranslateEvdevToWinScanCode(30) hibás: {scRes}");
-          foreach (ushort ec in new ushort[] { 103, 105, 111 }) {
-              var er = evdevFn.Invoke(null, new object[] { ec });
-              if (er == null || er.ToString()!.StartsWith("(0,") || !er.ToString()!.Contains("True")) throw new Exception($"Extended scancode({ec}) hibás: {er}");
+          foreach (var (evCode, expSc, expExt) in new (ushort, ushort, bool)[] { (30, 0x1E, false), (103, 0x48, true), (105, 0x4B, true), (111, 0x53, true), (0xFFFF, 0, false) }) {
+              var er = evdevFn.Invoke(null, new object[] { evCode });
+              if (er?.ToString() != $"({expSc}, {expExt})")
+                  throw new Exception($"TranslateEvdevToWinScanCode({evCode}) eltérés: elvárt ({expSc}, {expExt}), kapott {er}");
           }
 
           // IOCTL_VDD_COMMAND (0x0022A000) konstans ellenőrzés
@@ -6028,8 +6160,9 @@ jobs:
                   var oo = penBuf.GetValue(0)!;
                   if ((uint)oo.GetType().GetField("type")!.GetValue(oo)! != 0u) throw new Exception("InjectPenFrame out-of-range nem tért vissza korán!");
               } finally { penDevF.SetValue(null, IntPtr.Zero); }
+              dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveAbs")), DisplayId = 99, X = 0.25, Y = 0.75 }, null });
+              batchCntF.SetValue(null, 0);
               foreach (var extraPkt in new[] {
-                  new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseMoveAbs")), DisplayId = 99, X = 0.25, Y = 0.75 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x111, Value = 1 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x111, Value = 0 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x112, Value = 1 },
@@ -6040,6 +6173,15 @@ jobs:
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x114, Value = 0 },
                   new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x999, Value = 1 },
               }) dispPkt2.Invoke(null, new object?[] { extraPkt, null });
+              if ((int)batchCntF.GetValue(null)! != 8) throw new Exception($"Extra MouseButton elemszám eltérés: elvárt 8, kapott {batchCntF.GetValue(null)}");
+              var expBtns = new (uint fl, uint md)[] { (0x0008u, 0u), (0x0010u, 0u), (0x0020u, 0u), (0x0040u, 0u), (0x0080u, 1u), (0x0100u, 1u), (0x0080u, 2u), (0x0100u, 2u) };
+              for (int bi = 0; bi < expBtns.Length; bi++) {
+                  var bmi = GetU(bi, "mi");
+                  uint bfl = Convert.ToUInt32(bmi.GetType().GetField("dwFlags")!.GetValue(bmi)!);
+                  uint bmd = Convert.ToUInt32(bmi.GetType().GetField("mouseData")!.GetValue(bmi)!);
+                  if (bfl != expBtns[bi].fl || bmd != expBtns[bi].md)
+                      throw new Exception($"Extra MouseButton[{bi}] hibás: flags=0x{bfl:X}, data={bmd} (elvárt 0x{expBtns[bi].fl:X}/{expBtns[bi].md})");
+              }
               batchCntF.SetValue(null, 0);
               progT.GetMethod("InjectDropFiles", sbf)!.Invoke(null, new object[] { @"Z:\test.psd", -99999, -99999 });
               var staleH2 = MkHead(2u, 800, 600);
@@ -6517,10 +6659,20 @@ jobs:
                       except OSError:
                           await asyncio.sleep(0.1)
                   assert w1 is not None, "Published SymbiontGuestCore.exe 5001 port nem érhető el!"
-                  w1.write(fix_bytes)
+                  import struct as _stw
+                  _h2g_txt = "SymbiontHostToGuest_Árvíz"
+                  _h2g_b = _h2g_txt.encode("utf-8")
+                  _clip_pkt = _stw.pack("<BBBBHHii5dQ", 14, 1, 0, 0, 0, 0, len(_h2g_b), 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0) + _h2g_b
+                  w1.write(fix_bytes + _clip_pkt)
                   await w1.drain()
                   w1.close()
-                  await asyncio.sleep(0.25)
+                  _got_clip = ""
+                  for _ in range(30):
+                      _cr = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"], capture_output=True, text=True, encoding="utf-8", timeout=10)
+                      if _cr.returncode == 0 and _cr.stdout.strip() == _h2g_txt:
+                          _got_clip = _cr.stdout.strip(); break
+                      await asyncio.sleep(0.1)
+                  assert _got_clip == _h2g_txt, f"Cross-OS Host->Guest 5001 ClipboardSync -> Get-Clipboard hiba: {_got_clip!r}"
                   assert proc.poll() is None, f"Published SymbiontGuestCore.exe kilépett (rc={proc.returncode}): {proc.stderr.read()}"
                   # Valódi Cross-OS apps.json + PNG handoff: Windows ScanAndExportAppCatalog() -> Linux symbiont-host-daemon.py sync_windows_apps()
                   import configparser as _cpw, json as _jw
@@ -6554,8 +6706,8 @@ jobs:
                       _dcp.read(_df, encoding="utf-8")
                       assert _dcp.get("Desktop Entry", "Type") == "Application" and "symbiont-spawn.sh" in _dcp.get("Desktop Entry", "Exec"), f"Hibás Cross-OS .desktop: {_df}"
                   _stage_pngs = list(_stage_dir.glob("*.png"))
-                  if _stage_pngs:
-                      assert list((_sync_home / ".local/share/icons/hicolor/256x256/apps").glob("symbiont-win-*.png")), "Cross-OS sync_windows_apps() nem másolta át a Windows PNG ikonokat!"
+                  assert _stage_pngs, "Cross-OS: _win_scan_stage nem tartalmaz PNG ikont (ExtractHighResIcon nem futott)!"
+                  assert list((_sync_home / ".local/share/icons/hicolor/256x256/apps").glob("symbiont-win-*.png")), "Cross-OS sync_windows_apps() nem másolta át a Windows PNG ikonokat!"
                   print(f"OK [Cross-OS.apps] Valódi Windows apps.json ({len(_win_apps)} app, {len(_stage_pngs)} PNG) -> Linux sync_windows_apps() ({len(_gen_desks)} .desktop) zöld!")
                   print(f"OK Cross-OS Python daemon <-> published SymbiontGuestCore.exe (5001/5002/5003, free={daemon.guest_free_bytes // 1048576} MiB) zöld!")
               finally:
@@ -6673,7 +6825,7 @@ jobs:
           if ($rtxt -notmatch "KeepFileCache\|0\|DWord" -or $rtxt -notmatch "KeepFileCache\|1\|DWord") { throw "KeepFileCache 0/1 típusa kötelezően DWord!" }
           if ($rtxt -notmatch "VirtioFsNoCache\|KeepFileCache\|0\|DWord") { throw "VirtioFsNoCache KeepFileCache=0 DWord hiányzik!" }
           if ($rtxt -notmatch "VirtioFsCached\|KeepFileCache\|1\|DWord") { throw "VirtioFsCached KeepFileCache=1 DWord hiányzik!" }
-          foreach ($needle in @("XORCURSORSUPPORTLEVEL|0|DWord", "HiberbootEnabled|0|DWord", "SDR10BIT|1|DWord", "HARDWARECURSOR|1|DWord", "SyncForegroundPolicy|1|DWord")) {
+          foreach ($needle in @("XORCURSORSUPPORTLEVEL|0|DWord", "HiberbootEnabled|0|DWord", "SDR10BIT|1|DWord", "HARDWARECURSOR|1|DWord", "SyncForegroundPolicy|1|DWord", "FileInfoTimeout|0|DWord", "DirInfoTimeout|0|DWord", "VolumeInfoTimeout|0|DWord")) {
             if ($rtxt -notmatch [regex]::Escape($needle)) { throw "guest-setup.ps1 runtime nem írta ki (DWord): $needle" }
           }
           $mountCmd = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-mount-virtiofs.cmd" -ErrorAction SilentlyContinue; Get-Item "C:\ProgramData\Symbiont\symbiont-mount-virtiofs.cmd","C:\Windows\System32\symbiont-mount-virtiofs.cmd","C:\Symbiont\symbiont-mount-virtiofs.cmd" -ErrorAction SilentlyContinue) | Select-Object -First 1
@@ -6688,8 +6840,10 @@ jobs:
           }
           $ctxt = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($ctxt -notmatch "powercfg.*/type\s+reduced") { throw "powercfg /h /type reduced hiányzik!" }
-          if ($rtxt -notmatch "User Shell Folders") { throw "[4/7] User Shell Folders átirányítás nem futott le subst Z: mellett!" }
-          if ($ctxt -notmatch "mklink") { throw "[4/7] Adobe junction (mklink) blokk nem futott le subst U:..Z: mellett!" }
+          foreach ($sf in @("Z:\Desktop", "Z:\Documents", "Z:\Downloads")) {
+            if ($rtxt -notmatch ("User Shell Folders.*" + [regex]::Escape($sf))) { throw "[4/7] User Shell Folders hiányzó Z: átirányítás: $sf" }
+          }
+          if ($ctxt -notmatch "mklink.*/J.*ProgAdobe.*W:\\" -or $ctxt -notmatch "mklink.*/J.*ProgDataAdobe.*U:\\") { throw "[4/7] Hiányzó mklink /J (W:\ vagy U:\) junction parancs a cmd.log-ból!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
           if ($ctxt -notmatch "Set-Service.*VirtioFsSvc.*Disabled") { throw "Régi VirtioFsSvc letiltása hiányzik a cmd.log-ból!" }
           foreach ($vtag in @("win_static","creative_assets","win_apps","adobe_scratch","render_cache","creative_projects")) {
@@ -6725,6 +6879,8 @@ jobs:
           Remove-Item $errLog, $cmdLog -Force -ErrorAction SilentlyContinue
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $biHFile2 | Out-Null
           if (Test-Path $errLog) { $ebi2 = (Get-Content -Raw $errLog).Trim(); if ($ebi2) { throw "symbiont-boot-init.ps1 2. boot idempotencia hiba: $ebi2" } }
+          $cIdemp = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
+          if ($cIdemp -match "Set-Disk|Set-CimInstance") { throw "symbiont-boot-init.ps1 2. booton újra módosította a már online/kiosztott ZRAM lemezt:`n$cIdemp" }
           $sdHarness = $harness -replace [regex]::Escape("& `"$sbPs1`""), "& `"$sbPs1`" -AutoShutdown"
           $sdHFile = Join-Path $sb "run_autoshutdown.ps1"
           Set-Content -Path $sdHFile -Value $sdHarness -Encoding utf8BOM
@@ -6912,8 +7068,12 @@ jobs:
           rc_txt = subprocess.check_output(["bash", "-c", f"printf \x27{m_rc.group(1)}\x27"], text=True)
           cp = configparser.ConfigParser(interpolation=None, strict=False)
           cp.read_string(rc_txt)
-          assert "Service" in cp and "recomp_algorithm" in cp["Service"].get("ExecStartPre", ""), rc_txt
-          print("OK [CachyOS-3] systemd-zram-setup@.service.d/recomp.conf validálva!")
+          _esp = cp["Service"].get("ExecStartPre", "")
+          assert "Service" in cp and "recomp_algorithm" in _esp, rc_txt
+          _m_sh = re.search(r"-c\s+[\x27\"](.+)[\x27\"]\s*$", _esp)
+          if _m_sh:
+              subprocess.run(["bash", "-n"], input=_m_sh.group(1), text=True, check=True)
+          print("OK [CachyOS-3] systemd-zram-setup@.service.d/recomp.conf + ExecStartPre bash -n validálva!")
 
           # 4. systemd-analyze verify minden configs/* unitra
           sys_dir = pathlib.Path("/run/systemd/system"); usr_dir = pathlib.Path("/etc/systemd/user")
@@ -6987,10 +7147,11 @@ jobs:
                       assert _rm in _mods, f"mkinitcpio ({_mk_case}) hiányzó early module: {_rm} -> {_mods}"
                   assert "fsck" not in _hooks, f"mkinitcpio ({_mk_case}) fsck hook nem törlődött: {_hooks}"
                   _exp_zh = "sd-zfs" if _has_sdzfs else "zfs"
+                  if not _has_sdzfs:
+                      assert "udev" in _hooks and "systemd" not in _hooks, f"mkinitcpio (udev_fallback) systemd+zfs ütközés: {_hooks}"
                   assert _exp_zh in _hooks and _hooks.index("block") < _hooks.index(_exp_zh), f"mkinitcpio ({_mk_case}) hibás ZFS hook sorrend: {_hooks}"
                   for _hk in _hooks:
-                      if _hk != "sd-zfs":
-                          assert (pathlib.Path("/usr/lib/initcpio/install") / _hk).is_file(), f"Nem létező Arch/CachyOS mkinitcpio hook: {_hk}"
+                      assert (pathlib.Path("/usr/lib/initcpio/install") / _hk).is_file() or (_mk_root / "usr/lib/initcpio/install" / _hk).is_file(), f"Nem létező Arch/CachyOS mkinitcpio hook: {_hk}"
           print("OK [CachyOS-5b] Valódi bootstrap.sh mkinitcpio.conf sed + early modules + hook-paritás (udev+zfs & sd-zfs) zöld!")
 
           # 5c. bootstrap.sh chroot systemctl enable unitnevek valódi CachyOS/Arch csomag-ellenőrzése

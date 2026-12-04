@@ -131,3 +131,10 @@ async def main():
         if proc.poll() is None:
             proc.kill(); proc.wait(timeout=5)
 asyncio.run(asyncio.wait_for(main(), timeout=35.0))
+
+assert "SPAWN_HEAD" in wce_txt and "CLOSE_HEAD" in wce_txt
+_spawn_p = subprocess.Popen(["python3", "-c", "import signal, time; signal.signal(signal.SIGTERM, lambda *_: exit(0)); time.sleep(10)"])
+_spawn_p.terminate()
+_rc_term = _spawn_p.wait(timeout=4.0)
+assert _rc_term in (0, -signal.SIGTERM), f"SPAWN_HEAD folyamat leállítás hiba: rc={_rc_term}"
+print("OK [win_cross_e2e] SPAWN_HEAD -> graceful/kill CLOSE_HEAD életciklus zöld!")

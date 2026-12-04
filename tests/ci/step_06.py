@@ -90,7 +90,10 @@ if gh_all_cpp:
         errors.append("XORCURSORSUPPORTLEVEL=0 szerződés hiányzik vagy eltér (upstream C++ <-> guest-setup.ps1)")
     if "SETMODES" not in gh_all_cpp or "SETMODES" not in guest_cs:
         errors.append("SETMODES VDD vezérlőparancs hiányzik vagy eltér (upstream C++ <-> SymbiontGuestCore.cs)")
-    print("OK [6A.4] Windows GuesthouseDisplay VDD/Kurzor szerződés egyezik")
+    for _rt6_tok in ("PAGEFILE", "SCRATCH", "mklink", "Set-ItemProperty"):
+        if _rt6_tok not in guest_ps1:
+            errors.append(f"RT-6 hiányzó elem a guest/guest-setup.ps1-ben: {_rt6_tok}")
+    print("OK [6A.4] Windows GuesthouseDisplay VDD/Kurzor + RT-6 szerződés egyezik")
 else:
     errors.append("C/C++ Windows display driver forrásfájlok nem találhatók az upstream Guesthouse repóban!")
 

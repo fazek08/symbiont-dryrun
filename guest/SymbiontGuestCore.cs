@@ -990,7 +990,8 @@ namespace SymbiontGuestCore
 
         private static async Task RunComfyVsockProxyAsync(CancellationToken ct)
         {
-            var listener = new TcpListener(IPAddress.Loopback, 8188);
+            int listenPort = int.TryParse(Environment.GetEnvironmentVariable("SYMBIONT_TEST_COMFY_LISTEN_PORT"), out int lp) && lp > 0 ? lp : 8188;
+            var listener = new TcpListener(IPAddress.Loopback, listenPort);
             listener.Start(16);
             using var reg = ct.Register(() => { try { listener.Stop(); } catch { } });
 
@@ -1014,16 +1015,30 @@ namespace SymbiontGuestCore
             {
                 try
                 {
-                    using var vsock = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
-                    await vsock.ConnectAsync(new VSockEndPoint(VSockEndPoint.VmaddrCidHost, 8188), ct);
+                    Stream upstreamStream;
+                    Socket? vsock = null;
+                    if (int.TryParse(Environment.GetEnvironmentVariable("SYMBIONT_TEST_COMFY_TCP_PORT"), out int upPort) && upPort > 0)
+                    {
+                        var upTcp = new TcpClient();
+                        await upTcp.ConnectAsync(IPAddress.Loopback, upPort, ct);
+                        upTcp.NoDelay = true;
+                        upstreamStream = upTcp.GetStream();
+                    }
+                    else
+                    {
+                        vsock = new Socket(VSockEndPoint.AfVsock, SocketType.Stream, ProtocolType.Unspecified);
+                        await vsock.ConnectAsync(new VSockEndPoint(VSockEndPoint.VmaddrCidHost, 8188), ct);
+                        upstreamStream = new NetworkStream(vsock, ownsSocket: false);
+                    }
+                    using var _vsockGuard = vsock;
 
                     using var tcpStream = tcpClient.GetStream();
-                    using var vsockStream = new NetworkStream(vsock, ownsSocket: false);
+                    using var _upGuard = upstreamStream;
                     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
                     await Task.WhenAll(
-                        PumpStreamAsync(tcpStream, vsockStream, linkedCts),
-                        PumpStreamAsync(vsockStream, tcpStream, linkedCts)
+                        PumpStreamAsync(tcpStream, upstreamStream, linkedCts),
+                        PumpStreamAsync(upstreamStream, tcpStream, linkedCts)
                     );
                 }
                 catch { }

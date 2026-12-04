@@ -1117,8 +1117,9 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
             if any(h[0] == 1 and h[1] == 1 for h, _ in mw_pkts[_pre_h1:]):
                 break
             time.sleep(0.05)
+        assert mw_state["kbd_inhibitors"] >= 1, f"9e zwp_keyboard_shortcuts_inhibitor_v1 nem aktiválódott: {mw_state['kbd_inhibitors']}"
         assert any(h[0] == 1 and h[1] == 1 for h, _ in mw_pkts[_pre_h1:]), f"9e CLOSE_HEAD 2 után a head 1 pointer routing megszakadt: {[(h[0], h[1]) for h, _ in mw_pkts[_pre_h1:]]}"
-        print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, tablet=OK, dnd=OK, head2_routing+close=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
+        print(f"OK [9e] Mock Wayland E2E zöld (color_created={mw_state['cm_created']}, color_set={len(mw_state['cm_set'])}, kbd_inhib={mw_state['kbd_inhibitors']}, tablet=OK, dnd=OK, head2_routing+close=OK, rel_ptr={bool(mw_state['rel_ptr_id'])})!")
     finally:
         mview.send_signal(signal.SIGTERM)
         try: mvout, _ = mview.communicate(timeout=3)
@@ -1345,7 +1346,15 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
         assert any(c[2:] == (64, 64, 0x34325258) for c in dm_state["dmabuf_created"]), f"9f dma-buf wl_buffer méret/formátum eltérés (elvárt 64x64 XR24): {dm_state['dmabuf_created']}"
         assert dm_state["dmabuf_attached"] >= 2 and rel_slots == {0, 1}, f"9f multi-slot dma-buf attach/release hiányos: attached={dm_state['dmabuf_attached']}, rel_slots={rel_slots}"
         assert dm_state["shm_pools"] == 0, f"9f SHM_FALLBACK=0 mellett tilos wl_shm_pool létrehozása: {dm_state['shm_pools']}"
-        print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
+        _bad_p_id = 9100 + len(dm_state["objs"])
+        dm_state["objs"][_bad_p_id] = ("zwp_linux_buffer_params_v1", 3)
+        dconn.sendall(_dwmsg(7, 2, struct.pack("<I", _bad_p_id)))
+        dconn.sendall(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 9, 99, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+        time.sleep(0.05)
+        dconn.sendall(_dwmsg(_bad_p_id, 0))
+        time.sleep(0.05)
+        assert dm_state["shm_pools"] == 0, f"9f dma-buf hiba után sem keletkezhet wl_shm_pool: {dm_state['shm_pools']}"
+        print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, negatív failed=OK, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
     finally:
         dview.send_signal(signal.SIGTERM)
         try: dvout, _ = dview.communicate(timeout=3)

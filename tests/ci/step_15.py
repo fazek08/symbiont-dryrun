@@ -162,6 +162,9 @@ async def run_tests():
         assert daemon.target_ram_bytes == mod.MAX_RAM_BYTES
         await daemon.set_balloon_bytes(1 * 1024**3, wait_ack=True)
         assert daemon.target_ram_bytes == mod.BASE_RAM_BYTES
+        qmp_state["actual"] = qmp_state["actual"]
+        await asyncio.wait_for(daemon.set_balloon_bytes(8 * 1024**3, wait_ack=False), timeout=1.5)
+        assert daemon.target_ram_bytes == 8 * 1024**3
 
         # 2. ComfyUI busy guard + Ring 0 C6 lock & 6C/12T slice assert
         comfy_state["busy"] = True

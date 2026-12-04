@@ -221,7 +221,7 @@ class SymbiontHostDaemon:
             app_dir.mkdir(parents=True, exist_ok=True)
             icon_dir.mkdir(parents=True, exist_ok=True)
             try:
-                apps = json.loads(manifest.read_text(encoding="utf-8"))
+                apps = json.loads(manifest.read_text(encoding="utf-8-sig"))
             except Exception:
                 return
 

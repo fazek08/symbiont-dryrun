@@ -1913,7 +1913,7 @@ namespace SymbiontGuestCore
                 string json = JsonSerializer.Serialize(appList, new JsonSerializerOptions { WriteIndented = true });
                 string tmpJson = Path.Combine(iconsDir, "apps.json.tmp");
                 string finalJson = Path.Combine(iconsDir, "apps.json");
-                File.WriteAllText(tmpJson, json, Encoding.UTF8);
+                File.WriteAllText(tmpJson, json, new System.Text.UTF8Encoding(false));
                 File.Move(tmpJson, finalJson, overwrite: true);
                 SendControlReply("SYNC_APPS");
             }

@@ -2568,7 +2568,7 @@ jobs:
           for attempt in 1 2 3; do
             timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
             if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
-              g++ zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g btrfs-progs xfsprogs ffmpeg desktop-file-utils virtiofsd genisoimage; then
+              g++ zfsutils-linux attr rsync psmisc inotify-tools ntfs-3g btrfs-progs xfsprogs ffmpeg desktop-file-utils virtiofsd genisoimage rclone; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 100
@@ -2659,17 +2659,30 @@ jobs:
                       fs_t = subprocess.check_output(["blkid", "-p", "-s", "TYPE", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
                       fs_l = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
                       assert fs_t == "ntfs" and fs_l == lbl, f"Valódi zram{idx} S4 restore után NTFS hiba: {fs_t}/{fs_l}"
+                  # Valódi részleges S4 snapshot (1 db .zst + félkész .tmp) -> takarítás + tiszta mkfs.ntfs fallback
+                  _zkeys = sorted(ql.ZRAM_LABELS.keys())
+                  ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
+                  (ql.ZRAM_SNAP_DIR / f"zram{_zkeys[0]}.img.zst").write_bytes(b"PARTIAL_ORPHAN")
+                  (ql.ZRAM_SNAP_DIR / f"zram{_zkeys[-1]}.img.zst.tmp").write_bytes(b"HALF_WRITTEN")
+                  _reset_guest_zram()
+                  ql.ensure_zram_disks()
+                  assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Részleges S4 snapshot nem törlődött!"
+                  for idx, lbl in ql.ZRAM_LABELS.items():
+                      fs_t = subprocess.check_output(["blkid", "-p", "-s", "TYPE", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      fs_l = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
+                      assert fs_t == "ntfs" and fs_l == lbl, f"Valódi zram{idx} részleges S4 fallback NTFS hiba: {fs_t}/{fs_l}"
                   # Valódi korrupt S4 snapshot -> tiszta mkfs.ntfs fallback valódi /dev/zram2..3 eszközökön
                   ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
                   for idx in ql.ZRAM_LABELS:
                       (ql.ZRAM_SNAP_DIR / f"zram{idx}.img.zst").write_bytes(b"CORRUPT_REAL_ZRAM_ZST")
                   _reset_guest_zram()
                   ql.ensure_zram_disks()
+                  assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Korrupt S4 snapshot nem törlődött!"
                   for idx, lbl in ql.ZRAM_LABELS.items():
                       fs_t = subprocess.check_output(["blkid", "-p", "-s", "TYPE", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
                       fs_l = subprocess.check_output(["blkid", "-p", "-s", "LABEL", "-o", "value", f"/dev/zram{idx}"], text=True).strip()
                       assert fs_t == "ntfs" and fs_l == lbl, f"Valódi zram{idx} korrupt fallback NTFS hiba: {fs_t}/{fs_l}"
-                  print("OK [3A.2] Valódi kernel /dev/zram2..3 + valódi mkfs.ntfs + S4 zstd save/restore/corrupt fallback zöld!")
+                  print("OK [3A.2] Valódi kernel /dev/zram2..3 + valódi mkfs.ntfs + S4 zstd save/restore/partial/corrupt fallback zöld!")
               finally:
                   _reset_guest_zram()
           PY
@@ -2977,20 +2990,28 @@ jobs:
           test -f /pool/cold_downloads/big_payload.bin
           test ! -f /nitro/downloads/big_payload.bin
           sudo zpool sync nitro; CAP2=$(sudo zpool list -H -o cap nitro | tr -d "%"); echo "Info [3B] nitro telítettség watermark után: ${CAP2}%"; test "$CAP2" -lt 80
-          # Valódi loopback ZFS-en symbiont-offsite-backup.sh (árva @offsite-tmp takarítással) + symbiont-zfs-maint.sh
-          mkdir -p "${TMP_ZFS}/obin" "${TMP_ZFS}/mstate"
-          printf '#!/usr/bin/env bash\necho "$*" >> "%s/real_rclone.log"\nexit 0\n' "${TMP_ZFS}" > "${TMP_ZFS}/obin/rclone"
+          # Valódi loopback ZFS-en VALÓDI rclone (crypt+local remote) symbiont-offsite-backup.sh (árva @offsite-tmp + exclude-ok!) + symbiont-zfs-maint.sh
+          mkdir -p "${TMP_ZFS}/obin" "${TMP_ZFS}/mstate" "${TMP_ZFS}/offsite_crypt"
           printf '#!/usr/bin/env bash\nexit 0\n' > "${TMP_ZFS}/obin/logger"
           chmod +x "${TMP_ZFS}/obin"/*
+          RCL_PASS="$(rclone obscure "symbiont-ci-crypt-pass")"
+          printf '[local_dst]\ntype = local\n\n[gdrive_crypt]\ntype = crypt\nremote = local_dst:%s/offsite_crypt\nfilename_encryption = standard\npassword = %s\n' "${TMP_ZFS}" "${RCL_PASS}" > "${TMP_ZFS}/rclone.conf"
           printf 'RCLONE_REMOTE="gdrive_crypt:symbiont-v6"\nBWLIMIT="15M"\n' > "${TMP_ZFS}/offsite.conf"
           python3 -c 'import pathlib, sys; s=pathlib.Path("scripts/symbiont-offsite-backup.sh").read_text(encoding="utf-8"); s=s.replace("/etc/symbiont/offsite-backup.conf", sys.argv[1]).replace("/run/symbiont-offsite-backup.lock", sys.argv[2]); pathlib.Path(sys.argv[3]).write_text(s, encoding="utf-8")' "${TMP_ZFS}/offsite.conf" "${TMP_ZFS}/offsite.lock" "${TMP_ZFS}/offsite_real_zfs.sh"
           chmod +x "${TMP_ZFS}/offsite_real_zfs.sh"
-          # Előző megszakadt futásból maradt árva @offsite-tmp snapshot -> valódi ZFS-en túl kell élnie és takarítania kell!
+          echo "SKIP_STUB" | sudo tee /nitro/creative_projects/skip_me.archived >/dev/null
+          echo "SKIP_TMP" | sudo tee /nitro/creative_projects/skip_me.tmp >/dev/null
+          # Előző megszakadt futásból maradt árva @offsite-tmp snapshot -> valódi ZFS-en + valódi rclone crypt-tel túl kell élnie és takarítania kell!
           sudo zfs snapshot nitro/creative_projects@offsite-tmp
-          sudo env PATH="${TMP_ZFS}/obin:${PATH}" bash "${TMP_ZFS}/offsite_real_zfs.sh"
-          grep -q "gdrive_crypt:symbiont-v6/vault_zpaq" "${TMP_ZFS}/real_rclone.log"
-          grep -q "gdrive_crypt:symbiont-v6/creative_projects" "${TMP_ZFS}/real_rclone.log"
+          sudo env PATH="${TMP_ZFS}/obin:${PATH}" RCLONE_CONFIG="${TMP_ZFS}/rclone.conf" bash "${TMP_ZFS}/offsite_real_zfs.sh"
           ! sudo zfs list -H -t snapshot nitro/creative_projects@offsite-tmp >/dev/null 2>&1
+          rclone lsf --config "${TMP_ZFS}/rclone.conf" -R gdrive_crypt:symbiont-v6/vault_zpaq | grep -q "projects.zpaq"
+          RCL_PROJ_LS="$(rclone lsf --config "${TMP_ZFS}/rclone.conf" -R gdrive_crypt:symbiont-v6/creative_projects)"
+          grep -q "ProjOld/scene.blend" <<<"$RCL_PROJ_LS"
+          if grep -Eq "skip_me\.(archived|tmp)" <<<"$RCL_PROJ_LS"; then echo "::error::rclone --exclude (*.archived/*.tmp) nem működött!"; exit 1; fi
+          test ! -e "${TMP_ZFS}/offsite_crypt/symbiont-v6/vault_zpaq/projects.zpaq"
+          test -n "$(find "${TMP_ZFS}/offsite_crypt" -type f -print -quit)"
+          sudo rm -f /nitro/creative_projects/skip_me.archived /nitro/creative_projects/skip_me.tmp
           for _mi in 1 2 3 4 5 6 7; do
             sudo zfs snapshot "nitro/root/cachyos@pre-upd-2026110${_mi}"
             sudo zfs snapshot "nitro/vm_os@pre-upd-2026110${_mi}"
@@ -4000,12 +4021,24 @@ jobs:
                       pw_gid = os.getgid()
                   mod.Path = lambda arg: (_sa_root / str(arg).lstrip("/")) if str(arg).startswith("/nitro/win_appdata_static") else _orig_p_sa(arg)
                   mod.pwd.getpwuid = lambda _uid: _FakePw()
-                  mod.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a[0], 0)
+                  import shutil as _sh7d
+                  _udd_calls = []
+                  def _sp_sa(cmd, *a, **kw):
+                      if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "update-desktop-database":
+                          _r = _orig_sp_sa(cmd, *a, **kw)
+                          assert _r.returncode == 0, f"Valódi update-desktop-database hiba: rc={_r.returncode}"
+                          _udd_calls.append(cmd)
+                          return _r
+                      if isinstance(cmd, (list, tuple)) and cmd and _sh7d.which(str(cmd[0])):
+                          return _orig_sp_sa(cmd, *a, **kw)
+                      return subprocess.CompletedProcess(cmd, 0)
+                  mod.subprocess.run = _sp_sa
                   mod.SymbiontHostDaemon._last_manifest_mtime = 0.0
                   try:
                       mod.SymbiontHostDaemon.sync_windows_apps()
                   finally:
                       mod.Path, mod.pwd.getpwuid, mod.subprocess.run = _orig_p_sa, _orig_pw_sa, _orig_sp_sa
+                  assert _udd_calls, "sync_windows_apps() nem hívta meg a valódi update-desktop-database parancsot!"
                   _gen_df = _sa_apps / "symbiont-win-ps.desktop"
                   assert _gen_df.is_file() and (_sa_icons / "symbiont-win-ps.png").is_file(), "sync_windows_apps() nem generálta a .desktop/.png fájlokat!"
                   assert not (_sa_apps / "symbiont-win-stale.desktop").exists() and not (_sa_icons / "symbiont-win-stale.png").exists(), "sync_windows_apps() nem törölte a stale elemeket!"
@@ -4077,6 +4110,58 @@ jobs:
               subprocess.run(["sudo", "systemctl", "stop", "symbiont-host-daemon.service"], check=False)
               subprocess.run(["sudo", "rm", "-rf", str(_sd_sys / "symbiont-host-daemon.service"), str(_sd_d_ov)], check=False)
               subprocess.run(["sudo", "systemctl", "daemon-reload"], check=False)
+
+          # 7F. Valódi kernel /sys/block/zram0..1 writeback-gate teszt (0 sysfs mock!)
+          _p7f = tmp / "probe_7f_zram_wb.py"
+          _p7f.write_text(
+              "import asyncio, importlib.util, os, pathlib, subprocess, sys, tempfile, time\n"
+              "if not pathlib.Path('/sys/block/zram0/backing_dev').exists():\n"
+              "    print('::warning::zram0/backing_dev nem elérhető, 7F kihagyva'); sys.exit(0)\n"
+              "td = pathlib.Path(tempfile.mkdtemp(prefix='symbiont-7f-wb-'))\n"
+              "os.environ['SYMBIONT_RUN_DIR'] = str(td)\n"
+              "spec = importlib.util.spec_from_file_location('dm7f', sys.argv[1])\n"
+              "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+              "loops = []\n"
+              "def _reset():\n"
+              "    subprocess.run(['udevadm', 'settle', '--timeout=5'], check=False)\n"
+              "    for i in (0, 1):\n"
+              "        rp = pathlib.Path(f'/sys/block/zram{i}/reset')\n"
+              "        for _ in range(30):\n"
+              "            try: rp.write_text('1', encoding='utf-8'); break\n"
+              "            except OSError: time.sleep(0.1)\n"
+              "try:\n"
+              "    _reset()\n"
+              "    for i in (0, 1):\n"
+              "        img = td / f'wb{i}.img'; img.write_bytes(b''); os.truncate(img, 16 * 1024**2)\n"
+              "        lo = subprocess.check_output(['losetup', '--find', '--show', str(img)], text=True).strip()\n"
+              "        loops.append(lo)\n"
+              "        pathlib.Path(f'/sys/block/zram{i}/backing_dev').write_text(lo, encoding='utf-8')\n"
+              "        pathlib.Path(f'/sys/block/zram{i}/comp_algorithm').write_text('lz4', encoding='utf-8')\n"
+              "        pathlib.Path(f'/sys/block/zram{i}/disksize').write_text('16777216', encoding='utf-8')\n"
+              "    async def _run():\n"
+              "        d = m.SymbiontHostDaemon()\n"
+              "        d._compute_zram_pressure = lambda: True\n"
+              "        d._last_idle_wb_ts = 0.0\n"
+              "        await d.update_zram_writeback_gate()\n"
+              "        assert d._last_allow_wb is True\n"
+              "        for i in (0, 1):\n"
+              "            assert pathlib.Path(f'/sys/block/zram{i}/writeback_limit_enable').read_text().strip() == '1'\n"
+              "            assert int(pathlib.Path(f'/sys/block/zram{i}/writeback_limit').read_text().strip()) == 65536\n"
+              "        d._compute_zram_pressure = lambda: False\n"
+              "        await d.update_zram_writeback_gate()\n"
+              "        assert d._last_allow_wb is False\n"
+              "        for i in (0, 1):\n"
+              "            assert int(pathlib.Path(f'/sys/block/zram{i}/writeback_limit').read_text().strip()) == 0\n"
+              "    asyncio.run(_run())\n"
+              "    print('OK [7F] Valódi kernel /sys/block/zram0..1 writeback-gate (backing_dev + limit 65536 <-> 0) zöld!')\n"
+              "finally:\n"
+              "    _reset()\n"
+              "    for lo in loops: subprocess.run(['losetup', '-d', lo], check=False)\n",
+              encoding="utf-8",
+          )
+          _r7f = subprocess.run(["sudo", "python3", str(_p7f), str(_repo_dm)], capture_output=True, text=True)
+          assert _r7f.returncode == 0, f"7F valódi kernel ZRAM writeback-gate hiba:\n{_r7f.stdout}\n{_r7f.stderr}"
+          print(_r7f.stdout.strip())
           PY
 
   qemu-rt-and-parity:
@@ -4449,85 +4534,6 @@ jobs:
               run_s4_scenario(trigger_timeout=False)
               run_s4_scenario(trigger_timeout=True)
               run_s4_scenario(trigger_timeout=True, missing_ctrl=True)
-              import builtins as _bi
-              with tempfile.TemporaryDirectory(prefix="symbiont-zram-s4-") as _ztmp:
-                  _zdir = pathlib.Path(_ztmp)
-                  _payloads = {_idx: f"SYMBIONT_ZRAM_S4_{_idx}_".encode() * (64 * 1024) for _idx in ql.ZRAM_LABELS}
-                  for _idx, _pay in _payloads.items():
-                      (_zdir / f"dummy_zram{_idx}.bin").write_bytes(_pay)
-                      _sb = _zdir / f"sys/block/zram{_idx}"
-                      (_sb / "queue").mkdir(parents=True, exist_ok=True)
-                      (_sb / "recomp_algorithm").write_text("", encoding="utf-8")
-                      (_sb / "queue/read_ahead_kb").write_text("128", encoding="utf-8")
-                      (_sb / "disksize").write_text("0", encoding="utf-8")
-                      (_sb / "comp_algorithm").write_text("", encoding="utf-8")
-                  _orig_dir, _orig_open, _orig_path, _orig_exists = ql.ZRAM_SNAP_DIR, _bi.open, ql.Path, os.path.exists
-                  ql.ZRAM_SNAP_DIR = _zdir / "snap"
-                  def _mock_open(file, *a, **kw):
-                      if isinstance(file, str) and file.startswith("/dev/zram"):
-                          return _orig_open(_zdir / f"dummy_{os.path.basename(file)}.bin", *a, **kw)
-                      return _orig_open(file, *a, **kw)
-                  _bi.open = _mock_open
-                  ql.Path = lambda p: (_zdir / p.lstrip("/")) if isinstance(p, str) and p.startswith("/sys/block/zram") else _orig_path(p)
-                  os.path.exists = lambda p: True if isinstance(p, str) and p.startswith("/dev/zram") else _orig_exists(p)
-                  try:
-                      ql.save_zram_s4_state()
-                      for _idx, _pay in _payloads.items():
-                          _dst = ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst"
-                          _tmp = ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst.tmp"
-                          assert _dst.is_file() and _dst.stat().st_size > 0, f"Hiányzó ZRAM S4 mentés: {_dst}"
-                          assert not _tmp.exists(), f"Hátramaradt .tmp fájl: {_tmp}"
-                          subprocess.run(["zstd", "-t", "-q", str(_dst)], check=True)
-                          assert subprocess.check_output(["zstd", "-d", "-c", "-q", str(_dst)]) == _pay
-                          (_zdir / f"dummy_zram{_idx}.bin").write_bytes(b"\x00" * 16)
-                      ql.ensure_zram_disks()
-                      for _idx, _pay in _payloads.items():
-                          _sb = _zdir / f"sys/block/zram{_idx}"
-                          assert (_sb / "recomp_algorithm").read_text(encoding="utf-8") == "algo=zstd priority=1"
-                          assert (_sb / "queue/read_ahead_kb").read_text(encoding="utf-8") == "0"
-                          assert (_sb / "comp_algorithm").read_text(encoding="utf-8") == "lz4"
-                          assert (_sb / "disksize").read_text(encoding="utf-8") == "10737418240"
-                          assert (_zdir / f"dummy_zram{_idx}.bin").read_bytes() == _pay, f"ensure_zram_disks() nem állította vissza: zram{_idx}"
-                          assert not (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").exists(), "ensure_zram_disks() nem törölte a mentést!"
-                      # Mid-S4 partial snapshot recovery (only first zram snapshot present + stale .tmp)
-                      _zkeys = sorted(ql.ZRAM_LABELS.keys())
-                      ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
-                      (ql.ZRAM_SNAP_DIR / f"zram{_zkeys[0]}.img.zst").write_bytes(b"PARTIAL_ORPHAN")
-                      (ql.ZRAM_SNAP_DIR / f"zram{_zkeys[-1]}.img.zst.tmp").write_bytes(b"HALF_WRITTEN")
-                      for _idx in _zkeys:
-                          (_zdir / f"dummy_zram{_idx}.bin").write_bytes(b"\x00" * 16)
-                          (_zdir / f"sys/block/zram{_idx}/disksize").write_text("0", encoding="utf-8")
-                      _mkfs_calls = []
-                      _orig_ql_run = ql.subprocess.run
-                      def _mock_ql_run(cmd, *a, **kw):
-                          if isinstance(cmd, (list, tuple)) and cmd and "mkfs.ntfs" in str(cmd[0]):
-                              _mkfs_calls.append(list(cmd))
-                              return subprocess.CompletedProcess(cmd, 0, "", "")
-                          return _orig_ql_run(cmd, *a, **kw)
-                      ql.subprocess.run = _mock_ql_run
-                      try:
-                          ql.ensure_zram_disks()
-                      finally:
-                          ql.subprocess.run = _orig_ql_run
-                      assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Részleges S4 snapshot nem törlődött!"
-                      assert (_zdir / f"dummy_zram{_zkeys[-1]}.bin").read_bytes() == b"\x00" * 16, "Hiányzó S4 snapshotnál nem történhet restore!"
-                      assert len(_mkfs_calls) == len(_zkeys), f"Részleges S4 fallback nem formázta újra az összes ZRAM-ot ({len(_mkfs_calls)}/{len(_zkeys)}): {_mkfs_calls}"
-                      # Korrupt S4 snapshot teszt: mindkét .img.zst létezik, de sérült zstd -> tiszta mkfs.ntfs fallback, nincs boot-abort
-                      ql.ZRAM_SNAP_DIR.mkdir(parents=True, exist_ok=True)
-                      for _idx in _zkeys:
-                          (ql.ZRAM_SNAP_DIR / f"zram{_idx}.img.zst").write_bytes(b"CORRUPT_NOT_ZSTD_PAYLOAD_1234")
-                          (_zdir / f"dummy_zram{_idx}.bin").write_bytes(b"\x00" * 16)
-                          (_zdir / f"sys/block/zram{_idx}/disksize").write_text("0", encoding="utf-8")
-                      _mkfs_calls.clear()
-                      ql.subprocess.run = _mock_ql_run
-                      try:
-                          ql.ensure_zram_disks()
-                      finally:
-                          ql.subprocess.run = _orig_ql_run
-                      assert not list(ql.ZRAM_SNAP_DIR.glob("*.zst")), "Korrupt S4 snapshot nem törlődött!"
-                      assert len(_mkfs_calls) == len(_zkeys), f"Korrupt S4 snapshot fallback nem pontosan {len(_zkeys)} ZRAM-ot formázott újra: {_mkfs_calls}"
-                  finally:
-                      _bi.open, ql.ZRAM_SNAP_DIR, ql.Path, os.path.exists = _orig_open, _orig_dir, _orig_path, _orig_exists
               print("OK Futásidejű S4/SIGTERM lifecycle (S3 wakeup + 8G balloon + ZFS sync + timeout fallback) zöld!")
 
           PY
@@ -4665,7 +4671,6 @@ jobs:
                       f'touch "{bmnt}/etc/fstab"'
                   ))
                   mk_shim(bbin, "genfstab", 'echo "UUID=FAKE-EFI /boot/efi vfat defaults 0 2"')
-                  mk_shim(bbin, "curl", 'out=""; while [[ $# -gt 0 ]]; do if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi; done; [[ -n "$out" ]] && truncate -s 11000000 "$out"')
                   for tool in ("swapoff", "pacman", "zgenhostid", "dd", "efibootmgr", "chroot", "systemctl", "fuser"):
                       mk_shim(bbin, tool, f'echo "{tool} $*" >> {logs}/bs_misc.log')
                   mk_shim(bbin, "arch-chroot", f'echo "arch-chroot $*" >> {logs}/bs_misc.log\nif [ ! -t 0 ]; then cat > {logs}/chroot_in.sh; [ -s {logs}/chroot_in.sh ] && bash -n {logs}/chroot_in.sh; fi')
@@ -4767,9 +4772,49 @@ jobs:
                       assert req_ch in ch_txt, f"chroot_in.sh hiányzó parancs: {req_ch}"
                   assert f'efibootmgr -c -d "{lo_nvme[0]}" -p 1 -L "ZFSBootMenu Primary" -l "\\EFI\\ZBM\\VMLINUZ.EFI"' in ch_txt, f"Primary efibootmgr hívás hibás:\n{ch_txt}"
                   assert f'efibootmgr -c -d "{lo_nvme[1]}" -p 1 -L "ZFSBootMenu Mirror" -l "\\EFI\\ZBM\\VMLINUZ.EFI"' in ch_txt, f"Mirror efibootmgr hívás hibás:\n{ch_txt}"
-                  # Élő ZFSBootMenu EFI letöltési URL ellenőrzése (HTTP 200)
-                  _zbm_hdr = subprocess.run(["/usr/bin/curl", "-fsIL", "--max-time", "15", "https://get.zfsbootmenu.org/efi"], capture_output=True, text=True)
-                  assert _zbm_hdr.returncode == 0, f"ZFSBootMenu EFI URL nem elérhető: {_zbm_hdr.stderr}"
+                  # Valódi letöltött ZFSBootMenu EFI PE32+ és primary/mirror SHA-256 egyezés + valódi OVMF UEFI boot próba
+                  import hashlib as _hl3
+                  _zbm_p = bmnt / "boot/efi/EFI/ZBM/VMLINUZ.EFI"
+                  _zbm_ft = subprocess.check_output(["file", str(_zbm_p)], text=True)
+                  assert "PE32+" in _zbm_ft and "EFI" in _zbm_ft, f"Valódi ZFSBootMenu EFI nem érvényes PE32+ EFI: {_zbm_ft}"
+                  _zbm_sha = _hl3.sha256(_zbm_p.read_bytes()).hexdigest()
+                  for _ep in (bmnt / "boot/efi/EFI/BOOT/BOOTX64.EFI", befi_mir / "EFI/ZBM/VMLINUZ.EFI", befi_mir / "EFI/BOOT/BOOTX64.EFI"):
+                      assert _hl3.sha256(_ep.read_bytes()).hexdigest() == _zbm_sha, f"EFI tükör SHA-256 eltérés: {_ep}"
+                  subprocess.run(["sudo", "umount", str(befi_mir)], check=False)
+                  subprocess.run(["sudo", "umount", str(bmnt / "boot/efi")], check=False)
+                  subprocess.run(["sync"], check=True)
+                  _ov_c = "/usr/share/OVMF/OVMF_CODE_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_CODE_4M.fd") else "/usr/share/OVMF/OVMF_CODE.fd"
+                  _ov_v_src = "/usr/share/OVMF/OVMF_VARS_4M.fd" if os.path.exists("/usr/share/OVMF/OVMF_VARS_4M.fd") else "/usr/share/OVMF/OVMF_VARS.fd"
+                  _ov_v = tdir / "rt3_ovmf_vars.fd"; _ov_v.write_bytes(pathlib.Path(_ov_v_src).read_bytes())
+                  _ov_dbg, _ov_ser = tdir / "rt3_ovmf_dbg.log", tdir / "rt3_ovmf_ser.log"
+                  if os.path.exists("/dev/kvm"): subprocess.run(["sudo", "chmod", "0666", "/dev/kvm"], check=False)
+                  _ov_acc = "kvm" if (os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)) else "tcg"
+                  _ov_p = subprocess.Popen([
+                      "qemu-system-x86_64", "-machine", f"q35,accel={_ov_acc}", "-cpu", "host" if _ov_acc == "kvm" else "max",
+                      "-m", "512M", "-display", "none", "-no-reboot",
+                      "-drive", f"if=pflash,format=raw,readonly=on,file={_ov_c}",
+                      "-drive", f"if=pflash,format=raw,file={_ov_v}",
+                      "-drive", f"file={bimgs}/nvme0.img,format=raw,if=virtio,snapshot=on",
+                      "-serial", f"file:{_ov_ser}",
+                      "-debugcon", f"file:{_ov_dbg}", "-global", "isa-debugcon.iobase=0x402",
+                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  try:
+                      _ov_ok = False
+                      for _ in range(100):
+                          if _ov_dbg.is_file():
+                              _dt = _ov_dbg.read_text(encoding="utf-8", errors="ignore")
+                              if "BdsDxe: starting Boot" in _dt:
+                                  _ov_ok = True; break
+                          if _ov_p.poll() is not None: break
+                          time.sleep(0.2)
+                      _dt_all = _ov_dbg.read_text(encoding="utf-8", errors="ignore") if _ov_dbg.is_file() else ""
+                      _st_all = _ov_ser.read_text(encoding="utf-8", errors="ignore") if _ov_ser.is_file() else ""
+                      if _dt_all:
+                          assert _ov_ok and ("BOOTX64.EFI" in _dt_all or "UEFI Misc Device" in _dt_all or "BdsDxe: starting Boot" in _dt_all), f"OVMF UEFI boot nem indította el a GPT FAT32 ZFSBootMenu EFI-t:\n{_dt_all[-1500:]}"
+                      assert "UEFI Interactive Shell" not in _st_all and "Start PXE" not in _st_all, f"OVMF nem tudta betölteni a BOOTX64.EFI-t (PXE/Shell fallback):\n{_st_all[-1000:]}"
+                      print(f"OK [RT-3.ovmf] Valódi OVMF ({_ov_acc}) GPT+FAT32+BOOTX64.EFI (ZFSBootMenu) UEFI boot-indítás zöld!")
+                  finally:
+                      if _ov_p.poll() is None: _ov_p.kill(); _ov_p.wait()
               finally:
                   subprocess.run(["sudo", "umount", "-lf", str(befi_mir)], check=False, stderr=subprocess.DEVNULL)
                   subprocess.run(["sudo", "umount", "-Rlf", str(bmnt)], check=False, stderr=subprocess.DEVNULL)
@@ -4829,7 +4874,6 @@ jobs:
               ibin.mkdir()
               mk_shim(ibin, "sudo", "while [[ $# -gt 0 ]]; do case \"$1\" in -u) shift 2;; -H|-E|-n) shift;; *) break;; esac; done; exec \"$@\"")
               mk_shim(ibin, "systemctl", f"echo \"$*\" >> {logs}/inst_systemctl.log")
-              mk_shim(ibin, "update-desktop-database", "exit 0")
               mk_shim(ibin, "symbiont-preflight.sh", "echo \"PREFLIGHT_OK\"")
               subprocess.run(["sudo", "install", "-m", "0755", "/bin/true", "/usr/local/bin/guesthouse-daemon"], check=True)
               subprocess.run(["sudo", "install", "-m", "0755", "viewer/target/release/symbiont-wayland-viewer", "/usr/local/bin/symbiont-wayland-viewer"], check=True)
@@ -6797,6 +6841,27 @@ jobs:
                       if _hk != "sd-zfs":
                           assert (pathlib.Path("/usr/lib/initcpio/install") / _hk).is_file(), f"Nem létező Arch/CachyOS mkinitcpio hook: {_hk}"
           print("OK [CachyOS-5b] Valódi bootstrap.sh mkinitcpio.conf sed + early modules + hook-paritás (udev+zfs & sd-zfs) zöld!")
+
+          # 5c. bootstrap.sh chroot systemctl enable unitnevek valódi CachyOS/Arch csomag-ellenőrzése
+          m_en = re.search(r"(?m)^systemctl\s+enable\s+(.+)$", bs)
+          assert m_en, "bootstrap.sh: systemctl enable sor nem található!"
+          en_units = [u if "." in u else f"{u}.service" for u in m_en.group(1).split() if not u.startswith("-")]
+          missing_units = []
+          need_fdb = False
+          for u in en_units:
+              if (pathlib.Path("/usr/lib/systemd/system") / u).exists():
+                  continue
+              need_fdb = True
+          if need_fdb:
+              subprocess.run(["pacman", "-Fy"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              for u in en_units:
+                  if (pathlib.Path("/usr/lib/systemd/system") / u).exists():
+                      continue
+                  fl = subprocess.run(["pacman", "-F", f"usr/lib/systemd/system/{u}"], capture_output=True, text=True)
+                  if fl.returncode != 0 or u not in fl.stdout:
+                      missing_units.append(u)
+          assert not missing_units, f"bootstrap.sh nem létező systemd unitot engedélyez az élő CachyOS/Arch repóban: {missing_units}"
+          print(f"OK [CachyOS-5c] bootstrap.sh chroot systemctl enable unitok léteznek az élő repóban: {en_units}")
 
           # 6. Élő CachyOS/Arch nvidia-utils & linux-cachyos-zfs verzió-jelentés a 615/620 Guesthouse gate-hez
           nv_info = subprocess.check_output(["pacman", "-Si", "nvidia-utils"], text=True)

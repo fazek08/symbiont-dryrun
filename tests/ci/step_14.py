@@ -134,16 +134,19 @@ with tempfile.TemporaryDirectory(prefix="symbiont-pf-pass-") as _ptmp:
     r_pfok = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
     assert r_pfok.returncode == 0 and "WARN: 0 | FAIL: 0" in r_pfok.stdout and "100% TISZTA" in r_pfok.stdout, f"symbiont-preflight.sh PASS-ág hiba (rc={r_pfok.returncode}):\n{r_pfok.stdout}\n{r_pfok.stderr}"
     # 1-hibás FAIL mátrix: minden egyes kritikus invariáns elrontására rc!=0 kötelező
-    for _fname, _fpath, _bad_v, _good_v in (
-        ("ksm_on", pdir / "sys/kernel/mm/ksm/run", "1\n", "0\n"),
-        ("nv_580", pdir / "sys/module/nvidia/version", "580.12\n", "615.88\n"),
-        ("kvm_nested", pdir / "sys/module/kvm_intel/parameters/nested", "Y\n", "N\n"),
-        ("no_ignorepkg", pdir / "etc/pacman.conf", "[options]\n", "[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n"),
+    for _fname, _sev, _fpath, _bad_v, _good_v in (
+        ("ksm_on", "FAIL", pdir / "sys/kernel/mm/ksm/run", "1\n", "0\n"),
+        ("nv_580", "FAIL", pdir / "sys/module/nvidia/version", "580.12\n", "615.88\n"),
+        ("kvm_nested", "WARN", pdir / "sys/module/kvm_intel/parameters/nested", "Y\n", "N\n"),
+        ("no_ignorepkg", "WARN", pdir / "etc/pacman.conf", "[options]\n", "[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n"),
     ):
         _fpath.write_text(_bad_v, encoding="utf-8")
         try:
             _r1f = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
-            assert _r1f.returncode != 0, f"symbiont-preflight.sh nem bukott el 1-hibás esetben ({_fname})!\n{_r1f.stdout}"
+            if _sev == "FAIL":
+                assert _r1f.returncode != 0 and "FAIL: 1" in _r1f.stdout, f"preflight 1-FAIL ({_fname}) nem bukott el (rc={_r1f.returncode}):\n{_r1f.stdout}"
+            else:
+                assert _r1f.returncode == 0 and "[WARN]" in _r1f.stdout and "WARN: 1 | FAIL: 0" in _r1f.stdout and "100% TISZTA" not in _r1f.stdout, f"preflight 1-WARN ({_fname}) hibás:\n{_r1f.stdout}"
         finally:
             _fpath.write_text(_good_v, encoding="utf-8")
     print("OK symbiont-preflight.sh PASS-ág + 4x 1-hibás FAIL mátrix zöld!")

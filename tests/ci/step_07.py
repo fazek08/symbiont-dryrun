@@ -383,12 +383,28 @@ with tempfile.TemporaryDirectory(prefix="symbiont-sway-e2e-") as stmp:
                 return None
 
             ps_node = None
-            for _ in range(60):
+            _seq_9d = 1
+            for _it in range(100):
+                if sview.poll() is not None:
+                    raise RuntimeError(f"Sway viewer leállt mapelés előtt (rc={sview.returncode}):\n{sview.stdout.read()}")
                 ps_node = _find_ps_node(_jsw_seat.loads(_swaymsg("-t", "get_tree").stdout))
                 if ps_node is not None:
                     break
+                if _it % 4 == 3:
+                    _seq_9d += 1
+                    try:
+                        sconn.setblocking(False)
+                        try:
+                            while sconn.recv(256):
+                                pass
+                        except BlockingIOError:
+                            pass
+                        sconn.setblocking(True); sconn.settimeout(3.0)
+                        sconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, _seq_9d, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+                    except OSError:
+                        pass
                 time.sleep(0.05)
-            assert ps_node is not None, "Sway nem mapelte a symbiont-wayland-viewer ablakot!"
+            assert ps_node is not None, f"Sway nem mapelte a symbiont-wayland-viewer ablakot! (sview_rc={sview.poll()}, sway_rc={sway.poll()}, frames_sent={_seq_9d})"
             _swaymsg('[app_id="adobe-photoshop"] floating enable, move position 0 0, focus')
             for _ in range(40):
                 if "FOCUS_IN" in focus_events: break

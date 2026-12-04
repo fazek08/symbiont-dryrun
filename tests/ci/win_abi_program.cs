@@ -1,17 +1,3 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
-    <PlatformTarget>x64</PlatformTarget>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
-  <ItemGroup>
-    <Reference Include="..\out\win-check\SymbiontGuestCore.dll" />
-  </ItemGroup>
-</Project>
-'@ | Set-Content _win_abi_test/AbiTest.csproj
-
-@'
 using System;
 using System.Collections.Generic;
 using System.Linq;

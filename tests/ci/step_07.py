@@ -55,14 +55,16 @@ with tempfile.TemporaryDirectory(prefix="symbiont-wayland-wire-") as tmp:
             assert _sp.returncode == 0, f"symbiont-spawn.sh live (viewer+daemon) hiba: {_sp.stderr}"
             assert daemon_proc.poll() is None, "symbiont-host-daemon.py leállt a live SPAWN_HEAD után!"
 
-            # GH_MSG_CURSOR_SHAPE (kind=7, 36B header + 16x16 RGBA) & GH_MSG_CURSOR_MOVE (kind=8, 21B)
-            cursor_pixels = bytes([0xFF] * (16 * 16 * 4))
-            cursor_shape = struct.pack("<4sHHIIIIIII", b"GHFR", 2, 7, 1, 16, 16, 0, 0, 16 * 4, len(cursor_pixels)) + cursor_pixels
-            conn.send(cursor_shape)
-            cursor_move = struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 120, 80, 1)
-            conn.send(cursor_move)
-            cursor_hide = struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 120, 80, 0)
-            conn.send(cursor_hide)
+            # GH_MSG_CURSOR_SHAPE (kind=7, 36B + SCM_RIGHTS memfd) & GH_MSG_CURSOR_MOVE (kind=8, 21B)
+            cmfd = os.memfd_create("gh-cur-9a", 0)
+            try:
+                os.write(cmfd, bytes([0xFF] * (16 * 16 * 4)))
+                cursor_shape = struct.pack("<4sHHIIIIIII", b"GHFR", 2, 7, 1, 16, 16, 16 * 4, 0, 0, 16 * 16 * 4)
+                conn.sendmsg([cursor_shape], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", cmfd))])
+            finally:
+                os.close(cmfd)
+            conn.send(struct.pack("<4sHHiiBI", b"GHFR", 2, 8, 120, 80, 1, 200))
+            conn.send(struct.pack("<4sHHiiBI", b"GHFR", 2, 8, 120, 80, 0, 200))
 
 
             # GH_MSG_RING (kind=2, SCM_RIGHTS memfd) + GH_MSG_FRAME SDR & CICP ST.2084 PQ (transfer=16)
@@ -943,15 +945,22 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
         time.sleep(0.1)
         mw_pkts.clear()
 
-        # 2b. GH_MSG_CURSOR_SHAPE + CURSOR_MOVE (show + hide) -> valódi wl_pointer.set_cursor ellenőrzés
-        _cur_px = bytes([0xFF] * (16 * 16 * 4))
-        mconn.send(struct.pack("<4sHHIIIIIII", b"GHFR", 2, 7, 1, 16, 16, 3, 5, 16 * 4, len(_cur_px)) + _cur_px)
-        mconn.send(struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 100, 100, 1))
+        # 2b. GH_MSG_CURSOR_SHAPE (36B + SCM_RIGHTS memfd) + CURSOR_MOVE (21B show + hide) -> valódi wl_pointer.set_cursor
+        _cmfd = os.memfd_create("gh-cur-9e", 0)
+        try:
+            os.write(_cmfd, bytes([0xFF] * (16 * 16 * 4)))
+            mconn.sendmsg(
+                [struct.pack("<4sHHIIIIIII", b"GHFR", 2, 7, 1, 16, 16, 16 * 4, 3, 5, 16 * 16 * 4)],
+                [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", _cmfd))],
+            )
+        finally:
+            os.close(_cmfd)
+        mconn.send(struct.pack("<4sHHiiBI", b"GHFR", 2, 8, 100, 100, 1, 200))
         for _ in range(30):
             if any(cs[1] != 0 and cs[2] == 3 and cs[3] == 5 for cs in mw_state["cursor_sets"]):
                 break
             time.sleep(0.05)
-        mconn.send(struct.pack("<4sHHIiiB", b"GHFR", 2, 8, 1, 100, 100, 0))
+        mconn.send(struct.pack("<4sHHiiBI", b"GHFR", 2, 8, 100, 100, 0, 200))
         for _ in range(30):
             if any(cs[1] == 0 for cs in mw_state["cursor_sets"]):
                 break

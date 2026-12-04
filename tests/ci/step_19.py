@@ -291,7 +291,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 "for t in " + " ".join(_tags) + "; do",
                 "  /bin/busybox mkdir -p /mnt/$t",
                 "  /bin/busybox mount -t virtiofs $t /mnt/$t",
-                '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/'"$(printf 'Mile\xcc\x81na.psd')"'); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; if /bin/busybox flock -n /mnt/$t/flock_probe.txt true; then echo "FLOCK_FAIL_ACQUIRED"; /bin/busybox poweroff -f; fi; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
+                '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/Mile\u0301na.psd); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; if /bin/busybox flock -n /mnt/$t/flock_probe.txt true; then echo "FLOCK_FAIL_ACQUIRED"; /bin/busybox poweroff -f; fi; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
                 "  VAL=$(/bin/busybox cat /mnt/$t/host_probe.txt)",
                 '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
                 '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',

@@ -946,6 +946,19 @@ jobs:
           dotnet build guest/SymbiontGuestCore.csproj -c Release -p:TreatWarningsAsErrors=true -o out/win-check
 
           New-Item -ItemType Directory -Force -Path _win_abi_test | Out-Null
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net8.0-windows</TargetFramework>
+              <PlatformTarget>x64</PlatformTarget>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <Reference Include="..\out\win-check\SymbiontGuestCore.dll" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content _win_abi_test/AbiTest.csproj
           Copy-Item tests/ci/win_abi_program.cs _win_abi_test/Program.cs -Force
 
           dotnet run --project _win_abi_test/AbiTest.csproj -c Release

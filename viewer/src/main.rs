@@ -437,6 +437,13 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
 fn translate_host_to_guest_path(uri: &str) -> Option<String> {
     let clean = uri.trim();
     let host_path = url_decode(clean.strip_prefix("file://")?);
+    if !host_path.starts_with('/')
+        || host_path.contains('\0')
+        || host_path.contains('\\')
+        || host_path.split('/').any(|seg| seg == "..")
+    {
+        return None;
+    }
     let mappings = [
         ("/nitro/creative_projects", "Z:"),
         ("/nitro/render_cache", "Y:"),
@@ -446,7 +453,10 @@ fn translate_host_to_guest_path(uri: &str) -> Option<String> {
         ("/nitro/win_appdata_static", "U:"),
     ];
     for (prefix, drive) in mappings {
-        if let Some(sub) = host_path.strip_prefix(prefix) {
+        let Some(sub) = host_path.strip_prefix(prefix) else {
+            continue;
+        };
+        if sub.is_empty() || sub.starts_with('/') {
             return Some(format!("{}{}", drive, sub.replace('/', "\\")));
         }
     }
@@ -2412,6 +2422,9 @@ mod symbiont_extra_tests {
         assert_eq!(translate_host_to_guest_path("file:///nitro/win_appdata_static/lut.cube").as_deref(), Some(r"U:\lut.cube"));
         assert!(translate_host_to_guest_path("file:///etc/passwd").is_none());
         assert!(translate_host_to_guest_path("https://example.com/a.psd").is_none());
+        assert!(translate_host_to_guest_path("file:///nitro/creative_projects/../../etc/passwd").is_none());
+        assert!(translate_host_to_guest_path("file:///nitro/creative_projects/%2e%2e/etc/passwd").is_none());
+        assert!(translate_host_to_guest_path("file:///nitro/creative_projects_evil/a.psd").is_none());
     }
 
     #[test]

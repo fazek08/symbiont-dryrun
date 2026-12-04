@@ -1049,7 +1049,7 @@ namespace SymbiontGuestCore
             100 => (0x38, true), 102 => (0x47, true), 103 => (0x48, true), 104 => (0x49, true),
             105 => (0x4B, true), 106 => (0x4D, true), 107 => (0x4F, true), 108 => (0x50, true),
             109 => (0x51, true), 110 => (0x52, true), 111 => (0x53, true), 125 => (0x5B, true),
-            126 => (0x5C, true), 127 => (0x5D, true), _ => (evdev, false)
+            126 => (0x5C, true), 127 => (0x5D, true), _ => evdev is >= 1 and <= 0x58 ? (evdev, false) : ((ushort)0, false)
         };
 
         private static async Task Run64HzMemoryTelemetryAsync(CancellationToken ct)
@@ -1533,6 +1533,7 @@ namespace SymbiontGuestCore
                 case InputEventType.KeyboardKey:
                 {
                     var (scanCode, isExtended) = TranslateEvdevToWinScanCode(pkt.Code);
+                    if (scanCode == 0) break;
                     uint flags = 0x0008 | (isExtended ? 0x0001u : 0u) | (pkt.Value == 0 ? 0x0002u : 0u);
                     var inp = new NativeMethods.INPUT { type = 1, U = new NativeMethods.InputUnion { ki = new NativeMethods.KEYBDINPUT { wScan = scanCode, dwFlags = flags } } };
                     SendSingleInput(inp);

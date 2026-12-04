@@ -299,8 +299,7 @@ options zfs zfs_vdev_scrub_min_active=1
 options zfs zfs_vdev_scrub_max_active=4
 
 options kvm ignore_msrs=1
-options kvm nested=0
-options kvm_intel ple_gap=0 ple_window=0 enable_apicv=1
+options kvm_intel nested=0 ple_gap=0 ple_window=0 enable_apicv=1
 
 options nvidia_drm modeset=1 fbdev=1
 options zram num_devices=4

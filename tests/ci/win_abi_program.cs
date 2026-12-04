@@ -187,6 +187,8 @@ try {
     batchCntF.SetValue(null, 0);
     dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "MouseButton")), DisplayId = 1, Code = 0x999, Value = 1 }, null });
     if ((int)batchCntF.GetValue(null)! != 0) throw new Exception("Ismeretlen MouseButton (0x999) nem kerülhet a BatchInputBuf-ba!");
+    dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "KeyboardKey")), DisplayId = 1, Code = 0xFFFF, Value = 1 }, null });
+    if ((int)batchCntF.GetValue(null)! != 0) throw new Exception("Ismeretlen KeyboardKey (0xFFFF) nem kerülhet a BatchInputBuf-ba!");
     var clipBytes = System.Text.Encoding.UTF8.GetBytes("SymbiontClipOK");
     dispPkt2.Invoke(null, new object?[] { new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT, "ClipboardSync")), DisplayId = 1, Value = clipBytes.Length }, clipBytes });
     if ((string?)progT.GetField("_lastClipboardText", sbf)!.GetValue(null) != "SymbiontClipOK") throw new Exception("DispatchInputPacket ClipboardSync nem frissítette a _lastClipboardText mezőt!");

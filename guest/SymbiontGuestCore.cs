@@ -1443,8 +1443,14 @@ namespace SymbiontGuestCore
                         InputPacket pkt = MemoryMarshal.Read<InputPacket>(headerBuf);
 
                         byte[]? payload = null;
+                        if (pkt.EventType == (byte)InputEventType.DragDropPath ||
+                            pkt.EventType == (byte)InputEventType.ClipboardSync)
+                        {
+                            if (pkt.Value < 0 || pkt.Value >= 1048576)
+                                throw new InvalidDataException($"Oversized payload: {pkt.Value}");
+                        }
                         if ((pkt.EventType == (byte)InputEventType.DragDropPath ||
-                             pkt.EventType == (byte)InputEventType.ClipboardSync) && pkt.Value > 0 && pkt.Value < 1048576)
+                             pkt.EventType == (byte)InputEventType.ClipboardSync) && pkt.Value > 0)
                         {
                             payload = new byte[pkt.Value];
                             int pRead = 0;

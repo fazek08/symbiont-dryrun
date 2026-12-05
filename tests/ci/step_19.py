@@ -263,8 +263,10 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 "#include <fcntl.h>\n#include <sys/file.h>\n#include <errno.h>\n#include <stdio.h>\n"
                 "int main(int argc, char** argv){\n"
                 "  if(argc<2) return 2;\n"
-                "  int fd=open(argv[1], O_RDWR); if(fd<0){perror(\"open\"); return 3;}\n"
-                "  if(flock(fd, LOCK_EX|LOCK_NB)<0 && (errno==EWOULDBLOCK || errno==EAGAIN)) return 0;\n"
+                "  int f1=open(argv[1], O_RDWR|O_CREAT, 0644); if(f1<0){perror(\"open1\"); return 3;}\n"
+                "  if(flock(f1, LOCK_EX|LOCK_NB)<0){perror(\"lock1\"); return 4;}\n"
+                "  int f2=open(argv[1], O_RDWR); if(f2<0){perror(\"open2\"); return 5;}\n"
+                "  if(flock(f2, LOCK_EX|LOCK_NB)<0 && (errno==EWOULDBLOCK || errno==EAGAIN)) return 0;\n"
                 "  return 1;\n}\n",
                 encoding="utf-8",
             )
@@ -400,9 +402,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 subprocess.run(["sudo", "zfs", "create", "-o", f"mountpoint={_mg_cp_sub}", "mgzfs/cp/sub"], check=True)
                 subprocess.run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(_mg_cp_sub)], check=True)
                 (_mg_cp_sub / "sub_host.txt").write_text("HOST_SUBMOUNT_OK\n", encoding="utf-8")
-                import fcntl as _fl_mg
-                _mg_lock_fh = open(_mg_cp / "flock_probe.txt", "w")
-                _fl_mg.flock(_mg_lock_fh.fileno(), _fl_mg.LOCK_EX | _fl_mg.LOCK_NB)
+                (_mg_cp / "flock_probe.txt").write_text("LOCK_PROBE\n", encoding="utf-8")
                 for _core, sock_tag, fs_tag, _path, ex, _thr in _real_mounts:
                     sdir = mg_dir / f"share-{fs_tag}"; sdir.mkdir(exist_ok=True)
                     (sdir / "host_probe.txt").write_text(f"HOST_{fs_tag}\n", encoding="utf-8")

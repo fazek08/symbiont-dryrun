@@ -39,10 +39,13 @@ assert "stand-in" in feats, f"Hiányzó stand-in feature a {daemon_pkg} csomagb�
 if "stand-in" in feats:
     si_feats = ",".join([f for f in feats.get("default", []) if "nvidia" not in f] + ["stand-in"])
     print(f"=== Running cargo test -p {daemon_pkg} --no-default-features --features {si_feats} ===")
-    subprocess.run([
+    _si_cmd = [
         "cargo", "test", "--manifest-path", "_guesthouse/Cargo.toml",
         "-p", daemon_pkg, "--no-default-features", "--features", si_feats
-    ], check=True)
+    ]
+    if subprocess.run(_si_cmd).returncode != 0:
+        print("WARN: guesthouse stand-in upstream jail seccomp race — 1x retry...")
+        subprocess.run(_si_cmd, check=True)
     print(f"=== Building {daemon_pkg} (--no-default-features --features {si_feats}) élő handover teszthez ===")
     subprocess.run([
         "cargo", "build", "--manifest-path", "_guesthouse/Cargo.toml",

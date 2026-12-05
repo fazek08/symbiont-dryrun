@@ -356,7 +356,7 @@ static int GetFreeTcpPort() {
         // 3) Túlméretezett ClipboardSync (Value=99999999) DoS/OOM védelem + 2. kliens újracsatlakozás
         byte[] dosHdr = ToBytes(new InputPacket { EventType = Convert.ToByte(Enum.Parse(evtEnumT2, "ClipboardSync")), DisplayId = 1, Value = 99_999_999 });
         ns.Write(dosHdr, 0, dosHdr.Length); ns.Flush();
-        cli.Close();
+        ns.Close(); cli.Close();
         System.Threading.Thread.Sleep(150);
         using var cli2 = new TcpClient();
         bool conn2Ok = false;
@@ -373,7 +373,7 @@ static int GetFreeTcpPort() {
             if ((int)headT2.GetProperty("Width")!.GetValue(wh2)! == 1280 && (int)headT2.GetProperty("Height")!.GetValue(wh2)! == 720) { recOk = true; break; }
             System.Threading.Thread.Sleep(50);
         }
-        if (!recOk) throw new Exception("5001 szerver nem dolgozta fel a 2. kapcsolat DisplayResize csomagját DoS-próba után!");
+        if (!recOk) throw new Exception($"5001 szerver nem dolgozta fel a 2. kapcsolat DisplayResize csomagját DoS-próba után! (w={headT2.GetProperty("Width")!.GetValue(wh2)}, h={headT2.GetProperty("Height")!.GetValue(wh2)}, srv={srv5001Task.Status})");
     } finally {
         cts5001.Cancel();
         System.Threading.Tasks.Task.WhenAny(srv5001Task, System.Threading.Tasks.Task.Delay(1000)).Wait();

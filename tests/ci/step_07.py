@@ -693,7 +693,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
                             if gv >= 4: out += _wmsg(nid, 4, _wstr("MOCK-1")) + _wmsg(nid, 5, _wstr("Mock Output"))
                             if gv >= 2: out += _wmsg(nid, 2)
                         elif gi == "wl_seat":
-                            out += _wmsg(nid, 0, struct.pack("<I", 1))
+                            out += _wmsg(nid, 0, struct.pack("<I", 3))
                             if gv >= 2: out += _wmsg(nid, 1, _wstr("seat0"))
                         elif gi == "wp_color_manager_v1":
                             mw_state["cm_bound"] = True
@@ -766,6 +766,10 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
                             nid = struct.unpack_from("<I", body, 0)[0]
                             mw_state["objs"][nid] = ("wl_pointer", ver)
                             mw_state["pointer_id"] = nid
+                        elif op == 1 and len(body) >= 4:
+                            nid = struct.unpack_from("<I", body, 0)[0]
+                            mw_state["objs"][nid] = ("wl_keyboard", ver)
+                            mw_state["kbd_id"] = nid
                         elif op == 3:
                             out += _wmsg(1, 1, struct.pack("<I", oid))
                     elif iface == "wl_data_device_manager":
@@ -858,7 +862,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
                     elif iface == "wl_subcompositor":
                         if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
                         elif op == 1 and len(body) >= 4: mw_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_subsurface", 1)
-                    elif (iface in ("wl_buffer", "wp_viewport", "xdg_toplevel", "zwp_relative_pointer_v1", "wp_image_description_v1", "zwp_tablet_v2", "zwp_tablet_seat_v2", "wl_region", "wl_subsurface", "zwp_locked_pointer_v1", "zwp_confined_pointer_v1", "zwp_keyboard_shortcuts_inhibitor_v1") and op == 0) or (iface in ("wl_pointer", "zwp_tablet_tool_v2") and op == 1):
+                    elif (iface in ("wl_buffer", "wl_keyboard", "wp_viewport", "xdg_toplevel", "zwp_relative_pointer_v1", "wp_image_description_v1", "zwp_tablet_v2", "zwp_tablet_seat_v2", "wl_region", "wl_subsurface", "zwp_locked_pointer_v1", "zwp_confined_pointer_v1", "zwp_keyboard_shortcuts_inhibitor_v1") and op == 0) or (iface in ("wl_pointer", "zwp_tablet_tool_v2") and op == 1):
                         if iface == "xdg_toplevel" and op == 0:
                             mw_state["destroyed_toplevels"].add(oid)
                         out += _wmsg(1, 1, struct.pack("<I", oid))
@@ -1115,6 +1119,16 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
         )
         for _ in range(40):
             if any(h[0] == 1 and h[1] == 1 for h, _ in mw_pkts[_pre_h1:]):
+                break
+            time.sleep(0.05)
+        for _ in range(30):
+            if mw_state.get("kbd_id"):
+                break
+            time.sleep(0.05)
+        assert mw_state.get("kbd_id"), "9e viewer nem kért wl_keyboard objektumot!"
+        _mw_send(_wmsg(mw_state["kbd_id"], 1, struct.pack("<III", 900, mw_state["surfs"][0], 0)))
+        for _ in range(30):
+            if mw_state["kbd_inhibitors"] >= 1:
                 break
             time.sleep(0.05)
         assert mw_state["kbd_inhibitors"] >= 1, f"9e zwp_keyboard_shortcuts_inhibitor_v1 nem aktiválódott: {mw_state['kbd_inhibitors']}"

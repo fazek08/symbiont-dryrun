@@ -111,7 +111,7 @@ try:
             f'touch "{bmnt}/etc/fstab"'
         ))
         # genfstab (arch-install-scripts) és zgenhostid (zfsutils-linux) VALÓDI!
-        for tool in ("swapoff", "pacman", "dd", "efibootmgr", "chroot", "systemctl", "fuser"):
+        for tool in ("swapoff", "pacman", "efibootmgr", "chroot", "systemctl", "fuser"):
             mk_shim(bbin, tool, f'echo "{tool} $*" >> {logs}/bs_misc.log')
         mk_shim(bbin, "arch-chroot", f'echo "arch-chroot $*" >> {logs}/bs_misc.log\nif [ ! -t 0 ]; then cat > {logs}/chroot_in.sh; [ -s {logs}/chroot_in.sh ] && bash -n {logs}/chroot_in.sh; fi')
 
@@ -369,16 +369,20 @@ try:
     print("OK [RT-4] scripts/install-host.sh 2x idempotens + teljes unit-lefedettség teszt zöld!")
 
     # --- 5. [RT-7] symbiont-health.sh runtime test (PASS valódi OpenZFS + FAIL injektált) ---
-    hbin, hbin_real, hs4, hzram = tdir / "hbin", tdir / "hbin_real", tdir / "hs4", tdir / "hzram"
-    for d in (hbin, hbin_real, hs4, hzram): d.mkdir()
-    for idx in range(4): (hzram / f"zram{idx}").write_text("", encoding="utf-8")
+    hbin, hbin_real, hs4 = tdir / "hbin", tdir / "hbin_real", tdir / "hs4"
+    for d in (hbin, hbin_real, hs4): d.mkdir()
+    subprocess.run(["sudo", "modprobe", "zram", "num_devices=4"], check=True)
+    for idx in range(4):
+        if not pathlib.Path(f"/dev/zram{idx}").exists():
+            subprocess.run(["sudo", "cat", "/sys/class/zram-control/hot_add"], check=True, stdout=subprocess.DEVNULL)
+        assert pathlib.Path(f"/dev/zram{idx}").is_block_device(), f"Hiányzó valódi /dev/zram{idx}!"
     for _bd in (hbin, hbin_real):
         mk_shim(_bd, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then if [[ "${FAKE_SYNC_OLD:-0}" == "1" ]]; then echo 1; else echo 86400000000; fi; fi')
         mk_shim(_bd, "pgrep", 'if [[ "$*" == *virtiofsd* ]]; then echo "${FAKE_VFS:-6}"; else exit "${FAKE_GH_RC:-0}"; fi')
         mk_shim(_bd, "logger", "exit 0")
     mk_shim(hbin, "zpool", 'if [[ "$1" == "status" ]]; then echo "${FAKE_ZPOOL_HEALTH:-all pools are healthy}"; elif [[ "$*" == *nitro* ]]; then echo "${FAKE_NITRO_CAP:-40}%"; else echo "${FAKE_POOL_CAP:-50}%"; fi')
     h_src = pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8")
-    (tdir / "uptime").write_text("86400.00 86400.00\n", encoding="utf-8"); h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', '[[ ! -e "' + str(hzram) + '/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4)).replace("/proc/uptime", str(tdir / "uptime"))
+    (tdir / "uptime").write_text("86400.00 86400.00\n", encoding="utf-8"); h_src = h_src.replace("/nitro/vm_os/zram_s4_state", str(hs4)).replace("/proc/uptime", str(tdir / "uptime"))
     h_file = tdir / "health_sandbox.sh"; h_file.write_text(h_src, encoding="utf-8"); h_file.chmod(0o755)
     _z_los = []
     try:

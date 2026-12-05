@@ -20,7 +20,7 @@ def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-p5001, p5002, p5003 = free_port(), free_port(), free_port()
+p5001, p5002, p5003, p8188_in, p8188_up = free_port(), free_port(), free_port(), free_port(), free_port()
 exe = pathlib.Path("_published_guest/SymbiontGuestCore.exe").resolve()
 fix_bytes = pathlib.Path("_abi_fixture/input_packet_fixture.bin").read_bytes()
 assert exe.is_file() and len(fix_bytes) == 64
@@ -29,11 +29,24 @@ async def main():
     daemon.set_ring0_c6_disable = lambda _: None
     daemon.set_compute_slices_cpus = lambda _: None
     mem_srv = await asyncio.start_server(daemon.handle_vsock_mem_client, "127.0.0.1", p5003)
+    _comfy_reqs = []
+    async def _comfy_up(reader, writer):
+        try:
+            data = await asyncio.wait_for(reader.read(4096), timeout=3.0)
+            _comfy_reqs.append(data)
+            body = b'{"ok":true,"id":42}'
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+            await writer.drain()
+        finally:
+            writer.close()
+    comfy_srv = await asyncio.start_server(_comfy_up, "127.0.0.1", p8188_up)
     env = os.environ.copy()
     env.update({
         "SYMBIONT_TEST_INPUT_TCP_PORT": str(p5001),
         "SYMBIONT_TEST_CTRL_TCP_PORT": str(p5002),
         "SYMBIONT_TEST_MEM_TCP_PORT": str(p5003),
+        "SYMBIONT_TEST_COMFY_LISTEN_PORT": str(p8188_in),
+        "SYMBIONT_TEST_COMFY_TCP_PORT": str(p8188_up),
     })
     proc = subprocess.Popen([str(exe)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -89,6 +102,21 @@ async def main():
                 _got_clip = _cr.stdout.strip(); break
             await asyncio.sleep(0.1)
         assert _got_clip == _h2g_txt, f"Cross-OS Host->Guest 5001 ClipboardSync -> Get-Clipboard hiba: {_got_clip!r}"
+        _cr8, _cw8 = None, None
+        for _ in range(40):
+            try:
+                _cr8, _cw8 = await asyncio.open_connection("127.0.0.1", p8188_in)
+                break
+            except OSError:
+                await asyncio.sleep(0.1)
+        assert _cw8 is not None, "Published SymbiontGuestCore.exe ComfyUI 8188 proxy port nem érhető el!"
+        _cw8.write(b'POST /prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{"seed":77}')
+        await _cw8.drain()
+        _cresp = await asyncio.wait_for(_cr8.read(4096), timeout=5.0)
+        _cw8.close()
+        assert b"200 OK" in _cresp and b'{"ok":true,"id":42}' in _cresp, f"ComfyUI 8188 proxy válaszhiba: {_cresp!r}"
+        assert any(b'{"seed":77}' in r for r in _comfy_reqs), f"ComfyUI 8188 upstream nem kapta meg a bodyt: {_comfy_reqs}"
+        print("OK [Cross-OS.comfy8188] SymbiontGuestCore.exe élő HTTP proxy (POST /prompt -> 200 OK) zöld!")
         assert proc.poll() is None, f"Published SymbiontGuestCore.exe kilépett (rc={proc.returncode}): {proc.stderr.read()}"
         # Valódi Cross-OS apps.json + PNG handoff: Windows ScanAndExportAppCatalog() -> Linux symbiont-host-daemon.py sync_windows_apps()
         import configparser as _cpw, json as _jw
@@ -128,6 +156,7 @@ async def main():
         print(f"OK Cross-OS Python daemon <-> published SymbiontGuestCore.exe (5001/5002/5003, free={daemon.guest_free_bytes // 1048576} MiB) zöld!")
     finally:
         mem_srv.close()
+        comfy_srv.close()
         if proc.poll() is None:
             proc.kill(); proc.wait(timeout=5)
 asyncio.run(asyncio.wait_for(main(), timeout=35.0))

@@ -81,7 +81,8 @@ async def run_tests():
                     writer.write(json.dumps({"event": "BALLOON_CHANGE", "data": {"actual": qmp_state["actual"]}}).encode() + b"\n")
                     writer.write(json.dumps({"return": {"actual": qmp_state["actual"]}}).encode() + b"\n")
                 elif ex == "balloon":
-                    qmp_state["actual"] = int(cmd["arguments"]["value"])
+                    if not qmp_state.get("stall_balloon"):
+                        qmp_state["actual"] = int(cmd["arguments"]["value"])
                     writer.write(json.dumps({"event": "BALLOON_CHANGE", "data": {"actual": qmp_state["actual"]}}).encode() + b"\n")
                     writer.write(b'{"return": {}}\n')
                 else:
@@ -162,9 +163,13 @@ async def run_tests():
         assert daemon.target_ram_bytes == mod.MAX_RAM_BYTES
         await daemon.set_balloon_bytes(1 * 1024**3, wait_ack=True)
         assert daemon.target_ram_bytes == mod.BASE_RAM_BYTES
-        qmp_state["actual"] = qmp_state["actual"]
-        await asyncio.wait_for(daemon.set_balloon_bytes(8 * 1024**3, wait_ack=False), timeout=1.5)
-        assert daemon.target_ram_bytes == 8 * 1024**3
+        qmp_state["stall_balloon"] = True
+        try:
+            await asyncio.wait_for(daemon.set_balloon_bytes(8 * 1024**3, wait_ack=True), timeout=8.0)
+        finally:
+            qmp_state["stall_balloon"] = False
+        assert qmp_state["actual"] == mod.BASE_RAM_BYTES, "Stalled QMP balloon mégis frissült!"
+        await daemon.set_balloon_bytes(mod.BASE_RAM_BYTES, wait_ack=True)
 
         # 2. ComfyUI busy guard + Ring 0 C6 lock & 6C/12T slice assert
         comfy_state["busy"] = True

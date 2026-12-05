@@ -297,7 +297,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 "for t in " + " ".join(_tags) + "; do",
                 "  /bin/busybox mkdir -p /mnt/$t",
                 "  /bin/busybox mount -t virtiofs $t /mnt/$t",
-                '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/Mile\u0301na.psd); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; if /bin/busybox flock -n /mnt/$t/flock_probe.txt true; then echo "FLOCK_FAIL_ACQUIRED"; /bin/busybox poweroff -f; fi; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
+                '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/Mile\u0301na.psd); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; if /bin/busybox flock -n /mnt/$t/flock_probe.txt true; then echo "FLOCK_FAIL_ACQUIRED"; /bin/busybox poweroff -f; fi; D1=$(/bin/busybox stat -c %d /mnt/$t); D2=$(/bin/busybox stat -c %d /mnt/$t/sub); [ "$D1" != "$D2" ] || { echo "SUBMOUNT_DEV_COLLISION:$D1=$D2"; /bin/busybox poweroff -f; }; SVAL=$(/bin/busybox cat /mnt/$t/sub/sub_host.txt); [ "$SVAL" = "HOST_SUBMOUNT_OK" ] || { echo "SUBMOUNT_READ_FAIL:$SVAL"; /bin/busybox poweroff -f; }; echo "GUEST_SUBMOUNT_OK" > /mnt/$t/sub/sub_guest.txt; echo SYMBIONT_MG_SUBMOUNT_OK; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
                 "  VAL=$(/bin/busybox cat /mnt/$t/host_probe.txt)",
                 '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
                 '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',
@@ -383,6 +383,10 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 subprocess.run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(_mg_cp)], check=True)
                 (_mg_cp / "CaseCheck.PSD").write_text("HOST_CASE_OK\n", encoding="utf-8")
                 (_mg_cp / "Mil\u00e9na.psd").write_text("HOST_NORM_OK\n", encoding="utf-8")
+                _mg_cp_sub = _mg_cp / "sub"; _mg_cp_sub.mkdir()
+                subprocess.run(["sudo", "zfs", "create", "-o", f"mountpoint={_mg_cp_sub}", "mgzfs/cp/sub"], check=True)
+                subprocess.run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(_mg_cp_sub)], check=True)
+                (_mg_cp_sub / "sub_host.txt").write_text("HOST_SUBMOUNT_OK\n", encoding="utf-8")
                 import fcntl as _fl_mg
                 _mg_lock_fh = open(_mg_cp / "flock_probe.txt", "w")
                 _fl_mg.flock(_mg_lock_fh.fileno(), _fl_mg.LOCK_EX | _fl_mg.LOCK_NB)
@@ -572,7 +576,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                     if mg_p.poll() is None:
                         mg_p.kill(); mg_p.wait()
                 mg_out = "".join(mg_out_lines)
-                for marker in ("SYMBIONT_MG_NORM_FLOCK_OK", "SYMBIONT_MG_FSTRIM_OK", "SYMBIONT_MG_NET_OK", "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK"):
+                for marker in ("SYMBIONT_MG_SUBMOUNT_OK", "SYMBIONT_MG_NORM_FLOCK_OK", "SYMBIONT_MG_FSTRIM_OK", "SYMBIONT_MG_NET_OK", "SYMBIONT_MICROGUEST_6X_VIRTIOFS_OK"):
                     assert marker in mg_out, f"Micro-guest hiányzó marker ({marker}):\n{mg_out[-2500:]}"
                 if use_vsock:
                     assert "SYMBIONT_MG_VSOCK_OK" in mg_out and "SYMBIONT_VHOST_VSOCK_OK" in vs_rx, f"vhost-vsock-pci próba hiba: rx={vs_rx}\n{mg_out[-1500:]}"
@@ -583,7 +587,11 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                     assert gw.is_file() and gw.read_text(encoding="utf-8").strip() == f"GUEST_{fs_tag}", f"Micro-guest írás hiányzik: {fs_tag}"
                     st_gw = gw.stat()
                     assert st_gw.st_uid == os.getuid() and st_gw.st_gid == os.getgid(), f"UID/GID mapping eltérés ({fs_tag}): {st_gw.st_uid}:{st_gw.st_gid}"
-                print(f"OK Valódi Linux micro-guest ({mg_accel}, aio={mg_aio}, fstrim {vda_blocks_before}->{vda_blocks_after} blk, 6x virtiofsd + net + balloon + vsock={use_vsock}) zöld!")
+                _sgw = _mg_cp / "sub" / "sub_guest.txt"
+                assert _sgw.is_file() and _sgw.read_text(encoding="utf-8").strip() == "GUEST_SUBMOUNT_OK", f"Submount guest írás hiányzik: {_sgw}"
+                _st_sgw = _sgw.stat()
+                assert _st_sgw.st_uid == os.getuid() and _st_sgw.st_gid == os.getgid(), f"Submount UID/GID eltérés: {_st_sgw.st_uid}:{_st_sgw.st_gid}"
+                print(f"OK Valódi Linux micro-guest ({mg_accel}, aio={mg_aio}, fstrim {vda_blocks_before}->{vda_blocks_after} blk, 6x virtiofsd + ZFS submount + net + balloon + vsock={use_vsock}) zöld!")
             finally:
                 ql.RUN_DIR = tdir
                 try: os.close(mg_fd_ram)

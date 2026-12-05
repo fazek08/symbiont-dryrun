@@ -607,7 +607,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
         "pointer_id": None, "rel_ptr_id": None, "data_dev_id": None, "data_dev_ver": 3,
         "tablet_seat_id": None, "tablet_id": 0xFF000000, "tool_id": 0xFF000001,
         "cm_bound": False, "cm_creators": {}, "cm_desc_map": {}, "cm_created": [], "cm_set": [], "cm_ops": [], "output_id": None, "surf_to_xdg_tl": {}, "surfs": [], "acked": 0, "acked_xdg": set(), "destroyed_toplevels": set(), "unknown_ops": [],
-        "cursor_sets": [], "kbd_inhibitors": 0, "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
+        "cursor_sets": [], "kbd_inhibitors": 0, "vp_src": [], "vp_dst": [], "offer_payloads": {}, "dnd_receives": 0, "ts": 100,
     }
     mw_surf_ev = _thmw.Event()
     mw_surf2_ev = _thmw.Event()
@@ -844,6 +844,13 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
                     elif iface == "wp_viewporter":
                         if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
                         elif op == 1 and len(body) >= 4: mw_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wp_viewport", 1)
+                    elif iface == "wp_viewport":
+                        if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
+                        elif op == 1 and len(body) >= 16:
+                            _vx, _vy, _vw, _vh = struct.unpack_from("<iiii", body, 0)
+                            mw_state["vp_src"].append((oid, _vx / 256.0, _vy / 256.0, _vw / 256.0, _vh / 256.0))
+                        elif op == 2 and len(body) >= 8:
+                            mw_state["vp_dst"].append((oid, *struct.unpack_from("<ii", body, 0)))
                     elif iface == "zwp_keyboard_shortcuts_inhibit_manager_v1":
                         if op == 0: out += _wmsg(1, 1, struct.pack("<I", oid))
                         elif op == 1 and len(body) >= 4:
@@ -1100,6 +1107,9 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
                 break
             time.sleep(0.05)
         assert any(h[0] == 1 and h[1] == 2 for h, _ in mw_pkts[_pre_h2:]), f"9e multi-head DisplayId=2 pointer routing hiba: {[(h[0], h[1]) for h, _ in mw_pkts[_pre_h2:]]}"
+        mconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 3, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
+        time.sleep(0.1)
+        assert len(mw_state["vp_dst"]) >= 1, f"9e wp_viewport.set_destination nem érkezett: {mw_state['vp_dst']}"
         # 7. CLOSE_HEAD 2 -> 2. xdg_toplevel destroy + pointer visszairányítás DisplayId=1-re
         tl2_id = mw_state["surf_to_xdg_tl"][surf2_id][1]
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as _ms_cl2:
@@ -1250,6 +1260,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
                             if gv >= 3:
                                 out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0, 0))
                                 out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0x03000000, 0x00000010))
+                                out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0x03000000, 0x00000020))
                                 out += _dwmsg(nid, 1, struct.pack("<III", 0x34325258, 0x00FFFFFF, 0xFFFFFFFF))
                     elif iface == "wl_compositor":
                         dm_state["objs"][struct.unpack_from("<I", body, 0)[0]] = ("wl_surface" if op == 0 else "wl_region", ver)
@@ -1281,7 +1292,11 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
                             dm_state["objs"][bid] = ("wl_buffer", 1)
                             dm_state["dmabuf_buf_ids"].add(bid)
                             dm_state["dmabuf_created"].append(("create", bid, w, h, fmt))
-                            out += _dwmsg(oid, 0, struct.pack("<I", bid))
+                            if dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][-1][4:6] == (0x03000000, 0x00000020):
+                                dm_state["dmabuf_failed"] = dm_state.get("dmabuf_failed", 0) + 1
+                                out += _dwmsg(oid, 1)
+                            else:
+                                out += _dwmsg(oid, 0, struct.pack("<I", bid))
                         elif op == 3 and len(body) >= 20:
                             bid, w, h, fmt, fl = struct.unpack_from("<IiiII", body, 0)
                             dm_state["objs"][bid] = ("wl_buffer", 1)
@@ -1378,14 +1393,14 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
         assert any(c[2:] == (64, 64, 0x34325258) for c in dm_state["dmabuf_created"]), f"9f dma-buf wl_buffer méret/formátum eltérés (elvárt 64x64 XR24): {dm_state['dmabuf_created']}"
         assert dm_state["dmabuf_attached"] >= 2 and rel_slots == {0, 1}, f"9f multi-slot dma-buf attach/release hiányos: attached={dm_state['dmabuf_attached']}, rel_slots={rel_slots}"
         assert dm_state["shm_pools"] == 0, f"9f SHM_FALLBACK=0 mellett tilos wl_shm_pool létrehozása: {dm_state['shm_pools']}"
-        _bad_p_id = 9100 + len(dm_state["objs"])
-        dm_state["objs"][_bad_p_id] = ("zwp_linux_buffer_params_v1", 3)
-        dconn.sendall(_dwmsg(7, 2, struct.pack("<I", _bad_p_id)))
-        dconn.sendall(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 9, 99, 64, 64, 256, 0, 0x34325258, 0, 0, 0, 0, 0))
-        time.sleep(0.05)
-        dconn.sendall(_dwmsg(_bad_p_id, 0))
-        time.sleep(0.05)
-        assert dm_state["shm_pools"] == 0, f"9f dma-buf hiba után sem keletkezhet wl_shm_pool: {dm_state['shm_pools']}"
+        dconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 3, 64, 64, 256, 0, 0x34325258, 0x0300000000000020, 0, 0, 0, 0))
+        for _ in range(30):
+            if dm_state.get("dmabuf_failed", 0) >= 1:
+                break
+            time.sleep(0.05)
+        assert dm_state.get("dmabuf_failed", 0) >= 1, f"9f zwp_linux_buffer_params_v1::failed nem futott le: {dm_state['dmabuf_adds']}"
+        assert dview.poll() is None, f"9f viewer összeomlott params::failed után (rc={dview.returncode})"
+        assert dm_state["shm_pools"] == 0, f"9f dma-buf failed után sem keletkezhet wl_shm_pool: {dm_state['shm_pools']}"
         print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, negatív failed=OK, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
     finally:
         dview.send_signal(signal.SIGTERM)

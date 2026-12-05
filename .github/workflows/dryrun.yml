@@ -1271,6 +1271,48 @@ jobs:
           $failCalls = @(Get-Content $lctlFailLog -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
           if ($failCalls.Count -lt 6) { throw "symbiont-mount-virtiofs.cmd negatív ág nem próbálta meg mind a 6 mountot: $($failCalls.Count)" }
           Write-Host "OK [RT-6b] Valódi cmd.exe /c symbiont-mount-virtiofs.cmd (6x launchctl + wait_drives + boot-init + fail non-hang) zöld!"
+          # [RT-6c] Valódi Windows kernel-teszt (0 mock): 2x 20MB diskpart VHD -> symbiont-boot-init.ps1 online+P:/Q: + mklink /J + valódi Registry
+          $vhd1 = Join-Path $sb "zram_pagefile.vhd"; $vhd2 = Join-Path $sb "zram_scratch.vhd"
+          $dpCreate = @"
+          create vdisk file="$vhd1" maximum=20 type=fixed
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick label=PAGEFILE
+          remove noerr
+          offline disk
+          create vdisk file="$vhd2" maximum=20 type=fixed
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick label=SCRATCH
+          remove noerr
+          offline disk
+          "@
+          $dpCreate | diskpart.exe | Out-Null
+          try {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootInit.FullName
+            if ($LASTEXITCODE -ne 0) { throw "RT-6c valódi symbiont-boot-init.ps1 exit=$LASTEXITCODE" }
+            if (-not (Test-Path "P:\") -or -not (Test-Path "Q:\")) { throw "RT-6c VHD-k nem csatolódtak P:/Q: alá!" }
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootInit.FullName
+            if ($LASTEXITCODE -ne 0) { throw "RT-6c 2. boot idempotencia exit=$LASTEXITCODE" }
+          } finally {
+            $dpClean = "select vdisk file=`"$vhd1`"`ndetach vdisk noerr`nselect vdisk file=`"$vhd2`"`ndetach vdisk noerr"
+            $dpClean | diskpart.exe | Out-Null
+          }
+          $jSrc = Join-Path $sb "j_target"; $jLnk = Join-Path $sb "j_link"
+          New-Item -ItemType Directory -Path $jSrc -Force | Out-Null
+          Set-Content -Path (Join-Path $jSrc "ok.txt") -Value "symbiont"
+          cmd.exe /c "mklink /J `"$jLnk`" `"$jSrc`"" | Out-Null
+          if (-not (((Get-Item $jLnk -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Get-Content (Join-Path $jLnk "ok.txt")) -eq "symbiont")) { throw "RT-6c valódi NTFS junction hiba!" }
+          $regTest = "HKCU:\Software\SymbiontCITest"
+          New-Item -Path $regTest -Force | Out-Null
+          try {
+            New-ItemProperty -Path $regTest -Name "XORCURSORSUPPORTLEVEL" -Value 0 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $regTest -Name "KeepFileCache" -Value 1 -PropertyType DWord -Force | Out-Null
+            if ((Get-ItemPropertyValue $regTest "XORCURSORSUPPORTLEVEL") -ne 0 -or (Get-ItemPropertyValue $regTest "KeepFileCache") -ne 1) { throw "RT-6c valódi Registry DWord visszaolvasás hiba!" }
+          } finally {
+            Remove-Item -Path $regTest -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "OK [RT-6c] Valódi Windows diskpart VHD (P:/Q: + idempotencia) + NTFS junction + Registry DWord zöld!"
           Write-Host "OK [RT-6] guest-setup.ps1 runtime sandbox (registry + subst U..Z [4/7] + cmd.exe /c + -AutoShutdown) zöld!"
 
   cachyos-parity-audit:

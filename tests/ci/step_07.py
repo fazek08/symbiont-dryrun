@@ -1126,6 +1126,24 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-wl-") as mtmp:
                 break
             time.sleep(0.05)
         assert mw_state.get("kbd_id"), "9e viewer nem kért wl_keyboard objektumot!"
+        _km = (
+            b'xkb_keymap {\n'
+            b'  xkb_keycodes "min" { minimum = 8; maximum = 255; <ESC> = 9; };\n'
+            b'  xkb_types "min" { type "ONE_LEVEL" { modifiers = none; }; };\n'
+            b'  xkb_compatibility "min" { interpret Any { action = NoAction(); }; };\n'
+            b'  xkb_symbols "min" { key <ESC> { [ Escape ] }; };\n'
+            b'};\n\x00'
+        )
+        _km_fd = os.memfd_create("mock-keymap", 0)
+        try:
+            os.write(_km_fd, _km)
+            with mw_lock:
+                mw_state["cli"].sendmsg(
+                    [_wmsg(mw_state["kbd_id"], 0, struct.pack("<II", 1, len(_km)))],
+                    [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", _km_fd))],
+                )
+        finally:
+            os.close(_km_fd)
         _mw_send(_wmsg(mw_state["kbd_id"], 1, struct.pack("<III", 900, mw_state["surfs"][0], 0)))
         for _ in range(30):
             if mw_state["kbd_inhibitors"] >= 1:

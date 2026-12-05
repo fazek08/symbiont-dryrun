@@ -14,6 +14,31 @@ exec_val = dcp.get(f"Desktop Action {act}", "Exec")
 assert "/usr/local/bin/symbiont-restore-archive.sh" in exec_val
 b_inner = exec_val.split("bash -c '", 1)[1].rsplit("' _ ", 1)[0]
 subprocess.run(["bash", "-n"], input=b_inner, text=True, check=True)
+with tempfile.TemporaryDirectory(prefix="symbiont-desktop-") as _dtmp:
+    _dp = pathlib.Path(_dtmp)
+    _dbin, _dlog = _dp / "bin", _dp / "calls.log"
+    _dbin.mkdir()
+    _stub_f = _dp / "My Project 2026.archived"; _stub_f.write_text("stub", encoding="utf-8")
+    _kd = _dbin / "kdialog"
+    _kd.write_text(f'#!/usr/bin/env bash\necho "kdialog $*" >> "{_dlog}"\n[[ "$*" == *--yesno* ]] && exit "${{KD_YESNO_RC:-0}}"\nexit 0\n', encoding="utf-8"); _kd.chmod(0o755)
+    _rs = _dp / "fake_restore.sh"
+    _rs.write_text(f'#!/usr/bin/env bash\necho "restore $1" >> "{_dlog}"\nexit "${{RESTORE_RC:-0}}"\n', encoding="utf-8"); _rs.chmod(0o755)
+    _b_run = b_inner.replace("/usr/local/bin/symbiont-restore-archive.sh", str(_rs))
+    _denv = {**os.environ, "PATH": f"{_dbin}:{os.environ['PATH']}"}
+    # (a) Cancel -> nem hív restore-t
+    subprocess.run(["bash", "-c", _b_run, "_", str(_stub_f)], env={**_denv, "KD_YESNO_RC": "1"}, check=False)
+    _dl1 = _dlog.read_text(encoding="utf-8")
+    assert "kdialog --title Symbiont ZPAQ --yesno" in _dl1 and "restore " not in _dl1, f".desktop Cancel ág hibás:\n{_dl1}"
+    # (b) OK + restore siker -> --passivepopup pontos szóközös projektnévvel
+    _dlog.unlink()
+    subprocess.run(["bash", "-c", _b_run, "_", str(_stub_f)], env={**_denv, "KD_YESNO_RC": "0", "RESTORE_RC": "0"}, check=True)
+    _dl2 = _dlog.read_text(encoding="utf-8")
+    assert f"restore {_stub_f}" in _dl2 and "kdialog --passivepopup Visszaállítva: My Project 2026 4" in _dl2, f".desktop OK ág hibás:\n{_dl2}"
+    # (c) OK + restore hiba -> --error pontos projektnévvel
+    _dlog.unlink()
+    subprocess.run(["bash", "-c", _b_run, "_", str(_stub_f)], env={**_denv, "KD_YESNO_RC": "0", "RESTORE_RC": "1"}, check=True)
+    _dl3 = _dlog.read_text(encoding="utf-8")
+    assert f"restore {_stub_f}" in _dl3 and "kdialog --error Visszaállítási hiba: My Project 2026" in _dl3, f".desktop error ág hibás:\n{_dl3}"
 
 ups_kv = {}
 for raw in pathlib.Path("configs/upsmon-symbiont.conf").read_text(encoding="utf-8").splitlines():

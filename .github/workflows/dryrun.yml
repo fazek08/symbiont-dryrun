@@ -841,7 +841,7 @@ jobs:
           for attempt in 1 2 3; do
             timeout 90 sudo apt-get "${APT_OPTS[@]}" update -qq || true
             if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --fix-missing --no-install-recommends -q \
-              gcc zfsutils-linux psmisc dosfstools gdisk qemu-system-x86 ovmf virtiofsd xdg-utils desktop-file-utils shared-mime-info libfile-mimeinfo-perl busybox-static cpio; then
+              gcc zfsutils-linux arch-install-scripts psmisc dosfstools gdisk qemu-system-x86 ovmf virtiofsd xdg-utils desktop-file-utils shared-mime-info libfile-mimeinfo-perl busybox-static cpio; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 100

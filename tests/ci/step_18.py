@@ -110,8 +110,8 @@ try:
             f'printf "MODULES=()\\nHOOKS=(base udev autodetect block filesystems)\\n" > "{bmnt}/etc/mkinitcpio.conf"\n'
             f'touch "{bmnt}/etc/fstab"'
         ))
-        mk_shim(bbin, "genfstab", 'echo "UUID=FAKE-EFI /boot/efi vfat defaults 0 2"')
-        for tool in ("swapoff", "pacman", "zgenhostid", "dd", "efibootmgr", "chroot", "systemctl", "fuser"):
+        # genfstab (arch-install-scripts) és zgenhostid (zfsutils-linux) VALÓDI!
+        for tool in ("swapoff", "pacman", "dd", "efibootmgr", "chroot", "systemctl", "fuser"):
             mk_shim(bbin, tool, f'echo "{tool} $*" >> {logs}/bs_misc.log')
         mk_shim(bbin, "arch-chroot", f'echo "arch-chroot $*" >> {logs}/bs_misc.log\nif [ ! -t 0 ]; then cat > {logs}/chroot_in.sh; [ -s {logs}/chroot_in.sh ] && bash -n {logs}/chroot_in.sh; fi')
 
@@ -122,6 +122,7 @@ try:
         bs_src = bs_src.replace("mkdir -p /etc/zfs", f"mkdir -p {bzfs}")
         bs_src = bs_src.replace("cachefile=/etc/zfs/zpool.cache", f"cachefile={bzfs}/zpool.cache")
         bs_src = bs_src.replace("cp /etc/zfs/zpool.cache ", f"cp {bzfs}/zpool.cache ")
+        bs_src = bs_src.replace('zgenhostid -f "$SYSTEM_HOSTID"', f'zgenhostid -f -o "{bhostid}" "$SYSTEM_HOSTID"')
         bs_src = bs_src.replace("cp /etc/hostid ", f"cp {bhostid} ")
         bs_src = bs_src.replace("/tmp/efi_mirror", str(befi_mir))
         bs_file = tdir / "bootstrap_sandbox.sh"
@@ -193,6 +194,15 @@ try:
         assert (befi_mir / "EFI/ZBM/VMLINUZ.EFI").stat().st_size >= 10000000
         assert (befi_mir / "EFI/BOOT/BOOTX64.EFI").stat().st_size >= 10000000
         assert "IgnorePkg = nvidia-open-dkms" in (bmnt / "etc/pacman.conf").read_text(encoding="utf-8")
+        _efi_uuid = subprocess.check_output(["sudo", "blkid", "-s", "UUID", "-o", "value", f"{lo_nvme[0]}p1"], text=True).strip()
+        assert _efi_uuid, f"Nem olvasható valódi FAT32 EFI UUID ({lo_nvme[0]}p1)!"
+        _fstab_txt = (bmnt / "etc/fstab").read_text(encoding="utf-8")
+        assert f"UUID={_efi_uuid}" in _fstab_txt and "/boot/efi" in _fstab_txt, f"Valódi genfstab nem írta be az EFI UUID-t ({_efi_uuid}):\n{_fstab_txt}"
+        for _fl in _fstab_txt.splitlines():
+            _fls = _fl.strip()
+            assert not (_fls.startswith(("nitro/", "nitro ", "nitro\t", "pool/", "pool ", "pool\t"))), f"ZFS dataset beszivárgott az fstab-ba: {_fls}"
+        _hid_bytes = (bmnt / "etc/hostid").read_bytes()
+        assert len(_hid_bytes) == 4 and _hid_bytes != b"\x00\x00\x00\x00", f"Valódi zgenhostid /etc/hostid hibás: {_hid_bytes!r}"
         _mp_lines = [ln.strip() for ln in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
         assert any("zfs_arc_max=" in ln for ln in _mp_lines) and all(ln.startswith(("options ", "blacklist ", "softdep ", "install ", "alias ")) for ln in _mp_lines), f"Hibás modprobe.d sor: {_mp_lines}"
         for _sc in sorted((bmnt / "etc/sysctl.d").glob("*.conf")):

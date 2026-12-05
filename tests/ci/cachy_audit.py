@@ -176,3 +176,57 @@ zfs_v = zfs_m.group(1) if zfs_m else "?"
 print(f"Info [CachyOS-6] Élő repó verziók: linux-cachyos-zfs={zfs_v}, nvidia-utils={nv_v}")
 if not re.match(r"^(615|620)\.", nv_v):
     print(f"::warning::Élő CachyOS nvidia-utils ({nv_v}) eltér a Guesthouse 615/620 branchtől — élesben az IgnorePkg + archive pin kötelező!")
+
+# 7. Tranzitív pacstrap csomag-zártsági és hardcoded CachyOS útvonal-audit (pacman -Si + pacman -Fl)
+if not need_fdb:
+    subprocess.run(["pacman", "-Fy"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+_all_si = subprocess.check_output(["pacman", "-Si"], text=True)
+_deps_map, _prov_map = {}, {}
+for _blk in _all_si.split("\n\n"):
+    _nm = re.search(r"^Name\s*:\s*(\S+)", _blk, re.M)
+    if not _nm:
+        continue
+    _name = _nm.group(1)
+    _dm = re.search(r"^Depends On\s*:\s*(.+)", _blk, re.M)
+    _pm = re.search(r"^Provides\s*:\s*(.+)", _blk, re.M)
+    _deps = [] if (not _dm or _dm.group(1).strip() == "None") else [re.split(r"[<>=]", t)[0] for t in _dm.group(1).split()]
+    _deps_map.setdefault(_name, _deps)
+    _prov_map.setdefault(_name, _name)
+    if _pm and _pm.group(1).strip() != "None":
+        for _pt in _pm.group(1).split():
+            _prov_map.setdefault(re.split(r"[<>=]", _pt)[0], _name)
+
+_closure, _queue = set(), list(pkgs)
+while _queue:
+    _cur = _queue.pop()
+    _real = _prov_map.get(_cur, _cur)
+    if _real in _closure or _real not in _deps_map:
+        continue
+    _closure.add(_real)
+    _queue.extend(_deps_map[_real])
+
+_fl_out = subprocess.check_output(["pacman", "-Fl", *sorted(_closure)], text=True)
+_pkg_files = {ln.split(" ", 1)[1] for ln in _fl_out.splitlines() if " " in ln}
+
+# Hardcoded útvonalak (qemu-launch.py + systemd unitok)
+_req_paths = [
+    "usr/lib/virtiofsd",
+    "usr/share/edk2/x64/OVMF_CODE.4m.fd",
+    "usr/share/edk2/x64/OVMF_VARS.4m.fd",
+    "usr/lib/systemd/systemd-socket-proxyd",
+]
+_miss_paths = [rp for rp in _req_paths if rp not in _pkg_files]
+assert not _miss_paths, f"Hardcoded CachyOS fájlútvonal hiányzik a pacstrap tranzitív lezárásából: {_miss_paths}"
+
+# Minden éles host script/unit által hívott rendszer-bináris
+_req_bins = [
+    "rdmsr", "wrmsr", "sdparm", "setpci", "lspci", "lsblk",
+    "inotifywait", "duperemove", "rsync", "rclone", "fuser", "ffmpeg",
+    "upsc", "upsmon", "mkfs.ntfs", "mkisofs", "kdialog", "notify-send",
+    "update-desktop-database", "gtk-update-icon-cache", "update-mime-database",
+    "zstd", "efibootmgr", "python3", "cargo", "clang", "git", "curl", "zsh", "sudo", "zfs", "zpool",
+]
+_miss_bins = [b for b in _req_bins if f"usr/bin/{b}" not in _pkg_files]
+assert not _miss_bins, f"Éles script által hívott bináris hiányzik a bootstrap.sh pacstrap listából: {_miss_bins}"
+print(f"OK [CachyOS-7] pacstrap tranzitív zártság ({len(_closure)} csomag): {len(_req_paths)} hardcoded útvonal + {len(_req_bins)} CLI bináris mind megvan!")

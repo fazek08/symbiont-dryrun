@@ -358,26 +358,39 @@ try:
         assert _exp.exists(), f"install-host.sh nem telepítette a systemd unitot: {_exp}"
     print("OK [RT-4] scripts/install-host.sh 2x idempotens + teljes unit-lefedettség teszt zöld!")
 
-    # --- 5. [RT-7] symbiont-health.sh runtime test (PASS + FAIL) ---
-    hbin, hs4, hzram = tdir / "hbin", tdir / "hs4", tdir / "hzram"
-    for d in (hbin, hs4, hzram): d.mkdir()
+    # --- 5. [RT-7] symbiont-health.sh runtime test (PASS valódi OpenZFS + FAIL injektált) ---
+    hbin, hbin_real, hs4, hzram = tdir / "hbin", tdir / "hbin_real", tdir / "hs4", tdir / "hzram"
+    for d in (hbin, hbin_real, hs4, hzram): d.mkdir()
     for idx in range(4): (hzram / f"zram{idx}").write_text("", encoding="utf-8")
+    for _bd in (hbin, hbin_real):
+        mk_shim(_bd, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then if [[ "${FAKE_SYNC_OLD:-0}" == "1" ]]; then echo 1; else echo 86400000000; fi; fi')
+        mk_shim(_bd, "pgrep", 'if [[ "$*" == *virtiofsd* ]]; then echo "${FAKE_VFS:-6}"; else exit "${FAKE_GH_RC:-0}"; fi')
+        mk_shim(_bd, "logger", "exit 0")
     mk_shim(hbin, "zpool", 'if [[ "$1" == "status" ]]; then echo "${FAKE_ZPOOL_HEALTH:-all pools are healthy}"; elif [[ "$*" == *nitro* ]]; then echo "${FAKE_NITRO_CAP:-40}%"; else echo "${FAKE_POOL_CAP:-50}%"; fi')
-    mk_shim(hbin, "systemctl", 'if [[ "$1" == "is-active" ]]; then exit 0; elif [[ "$1" == "show" ]]; then if [[ "${FAKE_SYNC_OLD:-0}" == "1" ]]; then echo 1; else echo 86400000000; fi; fi')
-    mk_shim(hbin, "pgrep", 'if [[ "$*" == *virtiofsd* ]]; then echo "${FAKE_VFS:-6}"; else exit "${FAKE_GH_RC:-0}"; fi')
-    mk_shim(hbin, "logger", "exit 0")
     h_src = pathlib.Path("scripts/symbiont-health.sh").read_text(encoding="utf-8")
     (tdir / "uptime").write_text("86400.00 86400.00\n", encoding="utf-8"); h_src = h_src.replace('[[ ! -b "/dev/zram${idx}" ]]', '[[ ! -e "' + str(hzram) + '/zram${idx}" ]]').replace("/nitro/vm_os/zram_s4_state", str(hs4)).replace("/proc/uptime", str(tdir / "uptime"))
     h_file = tdir / "health_sandbox.sh"; h_file.write_text(h_src, encoding="utf-8"); h_file.chmod(0o755)
+    _z_los = []
+    try:
+        for _zp_n in ("nitro", "pool"):
+            _zimg = tdir / f"rt_{_zp_n}.img"; _zimg.write_bytes(b""); os.truncate(_zimg, 96 * 1024 * 1024)
+            _zlo = subprocess.check_output(["sudo", "losetup", "--find", "--show", str(_zimg)], text=True).strip()
+            _z_los.append(_zlo)
+            subprocess.run(["sudo", "zpool", "create", "-f", "-o", "ashift=12", "-m", "none", _zp_n, _zlo], check=True)
+        r_hok = subprocess.run(["sudo", "env", f"PATH={hbin_real}:{os.environ['PATH']}", "bash", str(h_file)], capture_output=True, text=True)
+        assert r_hok.returncode == 0, f"Valódi ZFS health PASS hiba:\n{r_hok.stdout}{r_hok.stderr}"
+    finally:
+        for _zp_n in ("nitro", "pool"):
+            subprocess.run(["sudo", "zpool", "destroy", "-f", _zp_n], check=False, stderr=subprocess.DEVNULL)
+        for _zlo in _z_los:
+            subprocess.run(["sudo", "losetup", "-d", _zlo], check=False, stderr=subprocess.DEVNULL)
     hpath = f"{hbin}:{os.environ['PATH']}"
-    r_hok = subprocess.run(["env", f"PATH={hpath}", "bash", str(h_file)], capture_output=True, text=True)
-    assert r_hok.returncode == 0, r_hok.stdout + r_hok.stderr
     (hs4 / "orphan.tmp").write_text("x", encoding="utf-8")
     r_hfail = subprocess.run(["env", f"PATH={hpath}", "FAKE_ZPOOL_HEALTH=DEGRADED", "FAKE_NITRO_CAP=85", "FAKE_POOL_CAP=90", "FAKE_SYNC_OLD=1", "FAKE_VFS=4", "FAKE_GH_RC=1", "bash", str(h_file)], capture_output=True, text=True)
     assert r_hfail.returncode == 1, r_hfail.stdout + r_hfail.stderr
     for needle in ("DEGRADED", "nitro telítettség kritikus: 85%", "pool telítettség kritikus: 90%", "symbiont-zfs-sync elmaradt", "virtiofsd hiányos: 4/6", "guesthouse-daemon nem fut", "Árva S4 ZRAM .tmp"):
         assert needle in r_hfail.stderr, f"health FAIL hiányzó üzenet: {needle}\n{r_hfail.stderr}"
-    print("OK [RT-7] scripts/symbiont-health.sh runtime teszt (PASS + FAIL) zöld!")
+    print("OK [RT-7] scripts/symbiont-health.sh runtime teszt (PASS valódi OpenZFS + FAIL) zöld!")
 
     # (RT-8 symbiont-offsite-backup.sh skip+PASS+FAIL+flock valódi ZFS + valódi rclone crypt-tel fut a 3B lépésben)
 
@@ -412,37 +425,60 @@ try:
     assert "ZFS_SYNC" in ul2 and "SYNC" in ul2 and "systemctl poweroff --no-block" in ul2, ul2
     print("OK [RT-9] scripts/symbiont-ups-shutdown.sh runtime teszt (VM aktív + fallback) zöld!")
 
-    # --- 8. [RT-10] symbiont-zfs-maint.sh runtime test (rotáció + trim + eltolt scrub) ---
-    mbin, mstate = tdir / "mbin", tdir / "mstate"
-    mbin.mkdir(); mstate.mkdir()
+    # --- 8. [RT-10] symbiont-zfs-maint.sh runtime test (valódi OpenZFS rotáció + trim + eltolt scrub + busy guard) ---
+    mbin, mbin_real, mstate = tdir / "mbin", tdir / "mbin_real", tdir / "mstate"
+    mbin.mkdir(); mbin_real.mkdir(); mstate.mkdir()
+    mk_shim(mbin_real, "logger", "exit 0")
     mk_shim(mbin, "logger", "exit 0")
-    mk_shim(mbin, "zfs", 'if [[ "$1" == "list" && "$*" == *snapshot* ]]; then ds="${@: -1}"; for i in 1 2 3 4 5 6 7; do echo "${ds}@pre-upd-2026110${i}"; done; elif [[ "$1" == "destroy" ]]; then echo "$*" >> ' + str(logs) + '/maint_zfs.log; fi; exit 0')
+    mk_shim(mbin, "zfs", "exit 0")
     mk_shim(mbin, "zpool", 'if [[ "$1" == "status" ]]; then echo "${FAKE_ZPOOL_STATUS:-state: ONLINE}"; else echo "$*" >> ' + str(logs) + '/maint_zpool.log; fi; exit 0')
     m_src = pathlib.Path("scripts/symbiont-zfs-maint.sh").read_text(encoding="utf-8").replace('STATE_DIR="/var/lib/symbiont"', f'STATE_DIR="{mstate}"')
     m_file = tdir / "maint_sandbox.sh"; m_file.write_text(m_src, encoding="utf-8"); m_file.chmod(0o755)
-    mpath = f"{mbin}:{os.environ['PATH']}"
-    r_m1 = subprocess.run(["env", f"PATH={mpath}", "bash", str(m_file)], capture_output=True, text=True)
-    assert r_m1.returncode == 0, r_m1.stdout + r_m1.stderr
-    mz1 = (logs / "maint_zfs.log").read_text(encoding="utf-8")
-    mp1 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
-    assert "destroy nitro/root/cachyos@pre-upd-20261101" in mz1 and "destroy nitro/root/cachyos@pre-upd-20261102" in mz1 and "20261103" not in mz1, mz1
-    assert "trim nitro" in mp1 and "scrub nitro" in mp1 and "scrub pool" not in mp1, mp1
-    (logs / "maint_zpool.log").unlink()
-    (mstate / "last_scrub_nitro").write_text(str(int(time.time()) - 12 * 86400), encoding="utf-8")
-    r_m2 = subprocess.run(["env", f"PATH={mpath}", "bash", str(m_file)], capture_output=True, text=True)
-    assert r_m2.returncode == 0, r_m2.stdout + r_m2.stderr
-    mp2 = (logs / "maint_zpool.log").read_text(encoding="utf-8")
-    assert "scrub pool" in mp2 and "trim nitro" not in mp2 and "scrub nitro" not in mp2, mp2
+    _m_los = []
+    try:
+        for _zp_n in ("nitro", "pool"):
+            _zimg = tdir / f"maint_{_zp_n}.img"; _zimg.write_bytes(b""); os.truncate(_zimg, 96 * 1024 * 1024)
+            _zlo = subprocess.check_output(["sudo", "losetup", "--find", "--show", str(_zimg)], text=True).strip()
+            _m_los.append(_zlo)
+            subprocess.run(["sudo", "zpool", "create", "-f", "-o", "ashift=12", "-m", "none", _zp_n, _zlo], check=True)
+        subprocess.run(["sudo", "zfs", "create", "-p", "-o", "mountpoint=none", "nitro/root/cachyos"], check=True)
+        subprocess.run(["sudo", "zfs", "create", "-o", "mountpoint=none", "nitro/vm_os"], check=True)
+        for _ds in ("nitro/root/cachyos", "nitro/vm_os"):
+            for _si in range(1, 8):
+                subprocess.run(["sudo", "zfs", "snapshot", f"{_ds}@pre-upd-2026110{_si}"], check=True)
+        r_m1 = subprocess.run(["sudo", "env", f"PATH={mbin_real}:{os.environ['PATH']}", "bash", str(m_file)], capture_output=True, text=True)
+        assert r_m1.returncode == 0, r_m1.stdout + r_m1.stderr
+        for _ds in ("nitro/root/cachyos", "nitro/vm_os"):
+            _rem = subprocess.check_output(["sudo", "zfs", "list", "-H", "-t", "snapshot", "-o", "name", "-s", "creation", _ds], text=True).splitlines()
+            assert _rem == [f"{_ds}@pre-upd-2026110{k}" for k in range(3, 8)], f"Valódi ZFS rotáció hibás ({_ds}): {_rem}"
+        assert (mstate / "last_scrub_nitro").is_file() and not (mstate / "last_scrub_pool").exists(), "1. körben csak nitro scrub futhat!"
+        assert (mstate / "last_trim_nitro").is_file(), "Valódi loopback nitro zpool trim nem frissítette a last_trim_nitro fájlt!"
+        for _ in range(50):
+            _st_n = subprocess.check_output(["sudo", "zpool", "status", "nitro"], text=True)
+            if "scrub in progress" not in _st_n: break
+            time.sleep(0.1)
+        assert "scrub " in _st_n.lower(), f"Valódi zpool scrub nitro nem látszik a statusban:\n{_st_n}"
+        subprocess.run(["sudo", "sh", "-c", f'echo "{int(time.time()) - 12 * 86400}" > "{mstate}/last_scrub_nitro"'], check=True)
+        r_m2 = subprocess.run(["sudo", "env", f"PATH={mbin_real}:{os.environ['PATH']}", "bash", str(m_file)], capture_output=True, text=True)
+        assert r_m2.returncode == 0, r_m2.stdout + r_m2.stderr
+        assert (mstate / "last_scrub_pool").is_file(), "2. körben nem futott eltolt valódi zpool scrub pool!"
+        _st_p = subprocess.check_output(["sudo", "zpool", "status", "pool"], text=True)
+        assert "scrub " in _st_p.lower(), f"Valódi zpool scrub pool nem látszik a statusban:\n{_st_p}"
+    finally:
+        for _zp_n in ("nitro", "pool"):
+            subprocess.run(["sudo", "zpool", "destroy", "-f", _zp_n], check=False, stderr=subprocess.DEVNULL)
+        for _zlo in _m_los:
+            subprocess.run(["sudo", "losetup", "-d", _zlo], check=False, stderr=subprocess.DEVNULL)
     assert "in progress" in m_src.lower(), "symbiont-zfs-maint.sh: kötelező az aktív scrub guard!"
-    if True:
-        (logs / "maint_zpool.log").unlink(missing_ok=True)
-        (mstate / "last_scrub_nitro").unlink(missing_ok=True)
-        (mstate / "last_scrub_pool").unlink(missing_ok=True)
-        r_m3 = subprocess.run(["env", f"PATH={mpath}", "FAKE_ZPOOL_STATUS=state: ONLINE\n  scan: scrub in progress since Thu", "bash", str(m_file)], capture_output=True, text=True)
-        assert r_m3.returncode == 0, r_m3.stdout + r_m3.stderr
-        mp3 = (logs / "maint_zpool.log").read_text(encoding="utf-8") if (logs / "maint_zpool.log").exists() else ""
-        assert "scrub " not in mp3, f"zfs-maint.sh elindított scrubot aktív scrub mellett: {mp3}"
-    print("OK [RT-10] scripts/symbiont-zfs-maint.sh runtime teszt (rotáció + trim + eltolt scrub + busy guard) zöld!")
+    mpath = f"{mbin}:{os.environ['PATH']}"
+    (logs / "maint_zpool.log").unlink(missing_ok=True)
+    for _sf in ("last_scrub_nitro", "last_scrub_pool", "last_trim_nitro"):
+        subprocess.run(["sudo", "rm", "-f", str(mstate / _sf)], check=False)
+    r_m3 = subprocess.run(["env", f"PATH={mpath}", "FAKE_ZPOOL_STATUS=state: ONLINE\n  scan: scrub in progress since Thu", "bash", str(m_file)], capture_output=True, text=True)
+    assert r_m3.returncode == 0, r_m3.stdout + r_m3.stderr
+    mp3 = (logs / "maint_zpool.log").read_text(encoding="utf-8") if (logs / "maint_zpool.log").exists() else ""
+    assert "scrub " not in mp3 and "trim " not in mp3, f"zfs-maint.sh elindított műveletet aktív scrub mellett: {mp3}"
+    print("OK [RT-10] scripts/symbiont-zfs-maint.sh runtime teszt (valódi OpenZFS rotáció + trim + eltolt scrub + busy guard) zöld!")
     # --- 9. [RT-11] symbiont-postinstall-audit.sh runtime test (PASS + FAIL) ---
     aroot, abin, arun = tdir / "aroot", tdir / "abin", tdir / "arun"
     for d in (aroot / "proc", aroot / "etc", aroot / "sys/kernel/mm/ksm", aroot / "sys/module/kvm_intel/parameters", aroot / "sys/module/kvm/parameters", aroot / "sys/module/nvidia", aroot / "sys/devices/system/cpu/cpu0/cpuidle/state3", aroot / "proc/irq/40", aroot / "proc/irq/41", aroot / "sys/block/sda/queue", arun / "run", abin):

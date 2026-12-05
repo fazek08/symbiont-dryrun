@@ -278,8 +278,8 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
             use_kvm = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
             mg_accel, mg_cpu = ("kvm", "host") if use_kvm else ("tcg", "max")
             print(f"Info [micro-guest] accel={mg_accel}, vhost_vsock={use_vsock}")
-            if not use_vsock:
-                print("::warning::[micro-guest] /dev/vhost-vsock nem elérhető — a VM->Host 5003 telemetria Python fallbackre esett!")
+            if use_kvm:
+                assert use_vsock, "KVM runneren a /dev/vhost-vsock kötelező (nincs csendes fallback)!"
 
             _insmod_lines = []
             for _mname in ("virtio_pci", "virtio_blk", "virtio_net", "virtio_balloon", "fuse", "virtiofs", "ext4", "vmw_vsock_virtio_transport"):
@@ -365,9 +365,8 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
             try:
                 _od_fd = os.open(str(mg_vda), os.O_RDONLY | os.O_DIRECT)
                 os.close(_od_fd)
-            except OSError:
-                mg_cache, mg_aio = "writeback", "threads"
-                print("::warning::[micro-guest] O_DIRECT nem támogatott a tmp könyvtárban — aio=threads fallback aktív!")
+            except OSError as _e_od:
+                raise AssertionError(f"O_DIRECT (cache=none, aio=io_uring) nem támogatott ({mg_vda}): {_e_od}")
 
             mg_procs, mg_vfs_args, _mg_lo = [], [], None
             mg_fd_ram = os.memfd_create("gpupv-mg-ram", 0)

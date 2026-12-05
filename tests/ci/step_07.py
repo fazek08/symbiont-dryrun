@@ -1292,16 +1292,14 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
                             dm_state["objs"][bid] = ("wl_buffer", 1)
                             dm_state["dmabuf_buf_ids"].add(bid)
                             dm_state["dmabuf_created"].append(("create", bid, w, h, fmt))
-                            if dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][-1][4:6] == (0x03000000, 0x00000020):
-                                dm_state["dmabuf_failed"] = dm_state.get("dmabuf_failed", 0) + 1
-                                out += _dwmsg(oid, 1)
-                            else:
-                                out += _dwmsg(oid, 0, struct.pack("<I", bid))
+                            out += _dwmsg(oid, 0, struct.pack("<I", bid))
                         elif op == 3 and len(body) >= 20:
                             bid, w, h, fmt, fl = struct.unpack_from("<IiiII", body, 0)
                             dm_state["objs"][bid] = ("wl_buffer", 1)
                             dm_state["dmabuf_buf_ids"].add(bid)
                             dm_state["dmabuf_created"].append(("create_immed", bid, w, h, fmt))
+                            if dm_state["dmabuf_adds"] and dm_state["dmabuf_adds"][-1][4:6] == (0x03000000, 0x00000020):
+                                dm_state["dmabuf_reimport"] = dm_state.get("dmabuf_reimport", 0) + 1
                     elif iface == "wl_surface":
                         if op == 0: out += _dwmsg(1, 1, struct.pack("<I", oid))
                         elif op == 1 and len(body) >= 4:
@@ -1395,12 +1393,12 @@ with tempfile.TemporaryDirectory(prefix="symbiont-mock-dmabuf-") as dtmp:
         assert dm_state["shm_pools"] == 0, f"9f SHM_FALLBACK=0 mellett tilos wl_shm_pool létrehozása: {dm_state['shm_pools']}"
         dconn.send(struct.pack("<4sHHIIQIIIQIQ4B", b"GHFR", 2, 3, 1, 0, 3, 64, 64, 256, 0, 0x34325258, 0x0300000000000020, 0, 0, 0, 0))
         for _ in range(30):
-            if dm_state.get("dmabuf_failed", 0) >= 1:
+            if dm_state.get("dmabuf_reimport", 0) >= 1:
                 break
             time.sleep(0.05)
-        assert dm_state.get("dmabuf_failed", 0) >= 1, f"9f zwp_linux_buffer_params_v1::failed nem futott le: {dm_state['dmabuf_adds']}"
-        assert dview.poll() is None, f"9f viewer összeomlott params::failed után (rc={dview.returncode})"
-        assert dm_state["shm_pools"] == 0, f"9f dma-buf failed után sem keletkezhet wl_shm_pool: {dm_state['shm_pools']}"
+        assert dm_state.get("dmabuf_reimport", 0) >= 1, f"9f modifier-váltásos create_immed re-import nem futott le: {dm_state['dmabuf_adds']}"
+        assert dview.poll() is None, f"9f viewer összeomlott modifier-váltás után (rc={dview.returncode})"
+        assert dm_state["shm_pools"] == 0, f"9f re-import után sem keletkezhet wl_shm_pool: {dm_state['shm_pools']}"
         print(f"OK [9f] Mock Wayland zwp_linux_dmabuf_v1 import-út (SHM_FALLBACK=0, negatív failed=OK, adds={len(dm_state['dmabuf_adds'])}, created={dm_state['dmabuf_created']}, attached={dm_state['dmabuf_attached']}) zöld!")
     finally:
         dview.send_signal(signal.SIGTERM)

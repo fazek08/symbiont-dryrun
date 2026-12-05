@@ -1,4 +1,5 @@
 import asyncio, importlib.util, os, pathlib, signal, socket, subprocess, sys, tempfile, types
+sys.stdout.reconfigure(encoding="utf-8", errors="replace"); sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 for _m in ("pwd", "grp", "fcntl"):
     if _m not in sys.modules:
         sys.modules[_m] = types.ModuleType(_m)

@@ -258,6 +258,19 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 r_cc = subprocess.run(["gcc", "-static", "-O2", str(vs_c), "-o", str(iroo / "bin/vsock_probe")], capture_output=True, text=True)
                 assert r_cc.returncode == 0, f"vsock_probe.c fordítási hiba:\n{r_cc.stderr}"
 
+            fl_c = mg_dir / "flock_probe.c"
+            fl_c.write_text(
+                "#include <fcntl.h>\n#include <sys/file.h>\n#include <errno.h>\n#include <stdio.h>\n"
+                "int main(int argc, char** argv){\n"
+                "  if(argc<2) return 2;\n"
+                "  int fd=open(argv[1], O_RDWR); if(fd<0){perror(\"open\"); return 3;}\n"
+                "  if(flock(fd, LOCK_EX|LOCK_NB)<0 && (errno==EWOULDBLOCK || errno==EAGAIN)) return 0;\n"
+                "  return 1;\n}\n",
+                encoding="utf-8",
+            )
+            r_fl = subprocess.run(["gcc", "-static", "-O2", str(fl_c), "-o", str(iroo / "bin/flock_probe")], capture_output=True, text=True)
+            assert r_fl.returncode == 0, f"flock_probe.c fordítási hiba:\n{r_fl.stderr}"
+
             if os.path.exists("/dev/kvm"):
                 subprocess.run(["sudo", "chmod", "0666", "/dev/kvm"], check=False)
             use_kvm = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -297,7 +310,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 "for t in " + " ".join(_tags) + "; do",
                 "  /bin/busybox mkdir -p /mnt/$t",
                 "  /bin/busybox mount -t virtiofs $t /mnt/$t",
-                '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/Mile\u0301na.psd); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; if /bin/busybox flock -n /mnt/$t/flock_probe.txt true; then echo "FLOCK_FAIL_ACQUIRED"; /bin/busybox poweroff -f; fi; D1=$(/bin/busybox stat -c %d /mnt/$t); D2=$(/bin/busybox stat -c %d /mnt/$t/sub); [ "$D1" != "$D2" ] || { echo "SUBMOUNT_DEV_COLLISION:$D1=$D2"; /bin/busybox poweroff -f; }; SVAL=$(/bin/busybox cat /mnt/$t/sub/sub_host.txt); [ "$SVAL" = "HOST_SUBMOUNT_OK" ] || { echo "SUBMOUNT_READ_FAIL:$SVAL"; /bin/busybox poweroff -f; }; echo "GUEST_SUBMOUNT_OK" > /mnt/$t/sub/sub_guest.txt; echo SYMBIONT_MG_SUBMOUNT_OK; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
+                '  if [ "$t" = "creative_projects" ]; then CVAL=$(/bin/busybox cat /mnt/$t/casecheck.psd); [ "$CVAL" = "HOST_CASE_OK" ] || { echo "CASE_FAIL:$CVAL"; /bin/busybox poweroff -f; }; NFD_V=$(/bin/busybox cat /mnt/$t/Mile\u0301na.psd); [ "$NFD_V" = "HOST_NORM_OK" ] || { echo "NORM_FAIL:$NFD_V"; /bin/busybox poweroff -f; }; /bin/flock_probe /mnt/$t/flock_probe.txt || { echo "FLOCK_FAIL:$?"; /bin/busybox poweroff -f; }; SVAL=$(/bin/busybox cat /mnt/$t/sub/sub_host.txt); [ "$SVAL" = "HOST_SUBMOUNT_OK" ] || { echo "SUBMOUNT_READ_FAIL:$SVAL"; /bin/busybox poweroff -f; }; D1=$(/bin/busybox stat -c %d /mnt/$t/host_probe.txt); D2=$(/bin/busybox stat -c %d /mnt/$t/sub/sub_host.txt); [ "$D1" != "$D2" ] || { echo "SUBMOUNT_DEV_COLLISION:$D1=$D2"; /bin/busybox poweroff -f; }; echo "GUEST_SUBMOUNT_OK" > /mnt/$t/sub/sub_guest.txt; echo SYMBIONT_MG_SUBMOUNT_OK; echo SYMBIONT_MG_NORM_FLOCK_OK; fi',
                 "  VAL=$(/bin/busybox cat /mnt/$t/host_probe.txt)",
                 '  [ "$VAL" = "HOST_$t" ] || { echo "MISMATCH_$t:$VAL"; /bin/busybox poweroff -f; }',
                 '  echo "GUEST_$t" > /mnt/$t/guest_write.txt',

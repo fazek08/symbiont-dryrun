@@ -191,7 +191,7 @@ fi
 mkdir -p "${TARGET}/etc/zfs"
 cp /etc/zfs/zpool.cache "${TARGET}/etc/zfs/zpool.cache"
 cp /etc/hostid "${TARGET}/etc/hostid"
-genfstab -U "$TARGET" | grep -vE '^\s*(nitro|pool)(/|\s)' >> "${TARGET}/etc/fstab"
+genfstab -U "$TARGET" | grep -vE '^\s*(#\s*)?(nitro|pool)(/|\s)|[[:space:]]zfs[[:space:]]' >> "${TARGET}/etc/fstab"
 
 # Pacman NVIDIA driver-branch védelem az [options] blokkban (a ZFS kernel branch szabadon rollol)
 sed -i '/^\[options\]/a IgnorePkg = nvidia-open-dkms nvidia-utils opencl-nvidia lib32-nvidia-utils' "${TARGET}/etc/pacman.conf"

@@ -78,7 +78,7 @@ try:
             [f"{lo_sata} disk 0 128035676160"]
             + [f"{lo} disk 1 900185481216" for lo in lo_sas]
         )
-        mk_shim(bbin, "lsblk", f'if [[ "$*" == *TRAN* ]]; then printf "{tran_lines}\\n"; else printf "{rota_lines}\\n"; fi')
+        mk_shim(bbin, "lsblk", f'if [[ "$*" == *TRAN* ]]; then printf "{tran_lines}\\n"; elif [[ "$*" == *ROTA* ]]; then printf "{rota_lines}\\n"; else exec /usr/bin/lsblk "$@"; fi')
 
         # Valódi udevadm settle (--timeout=5) + -partN symlink szinkron re-entrancy guarddal
         # (Ubuntu libparted udevadm-settle.patch a partprobe-ból visszahívja a PATH-beli udevadm-ot -> partprobe TILOS innen!)
@@ -200,7 +200,7 @@ try:
         assert f"UUID={_efi_uuid}" in _fstab_txt and "/boot/efi" in _fstab_txt, f"Valódi genfstab nem írta be az EFI UUID-t ({_efi_uuid}):\n{_fstab_txt}"
         for _fl in _fstab_txt.splitlines():
             _fls = _fl.strip()
-            assert not (_fls.startswith(("nitro/", "nitro ", "nitro\t", "pool/", "pool ", "pool\t"))), f"ZFS dataset beszivárgott az fstab-ba: {_fls}"
+            assert not (_fls.startswith(("nitro/", "nitro ", "nitro\t", "pool/", "pool ", "pool\t", "# nitro/", "# pool/")) or "\tzfs\t" in _fls or " zfs " in _fls), f"ZFS bejegyzés beszivárgott az fstab-ba: {_fls}"
         _hid_bytes = (bmnt / "etc/hostid").read_bytes()
         assert len(_hid_bytes) == 4 and _hid_bytes != b"\x00\x00\x00\x00", f"Valódi zgenhostid /etc/hostid hibás: {_hid_bytes!r}"
         _mp_lines = [ln.strip() for ln in (bmnt / "etc/modprobe.d/symbiont-v6.conf").read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]

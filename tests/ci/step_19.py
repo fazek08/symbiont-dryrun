@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix="symbiont-desktop-") as _dtmp:
     _b_run = b_inner.replace("/usr/local/bin/symbiont-restore-archive.sh", str(_rs))
     _denv = {**os.environ, "PATH": f"{_dbin}:{os.environ['PATH']}"}
     # (a) Cancel -> nem hív restore-t
-    subprocess.run(["bash", "-c", _b_run, "_", str(_stub_f)], env={**_denv, "KD_YESNO_RC": "1"}, check=False)
+    _r_c = subprocess.run(["bash", "-c", _b_run, "_", str(_stub_f)], env={**_denv, "KD_YESNO_RC": "1"}, check=False)
+    assert _r_c.returncode == 1, f".desktop Cancel rc={_r_c.returncode}"
     _dl1 = _dlog.read_text(encoding="utf-8")
     assert "kdialog --title Symbiont ZPAQ --yesno" in _dl1 and "restore " not in _dl1, f".desktop Cancel ág hibás:\n{_dl1}"
     # (b) OK + restore siker -> --passivepopup pontos szóközös projektnévvel

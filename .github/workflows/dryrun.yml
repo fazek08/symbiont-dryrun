@@ -1144,6 +1144,7 @@ jobs:
           $bootInit = @(Get-ChildItem -Path $sb -Recurse -Filter "symbiont-boot-init.ps1" -ErrorAction SilentlyContinue; Get-Item "C:\Windows\System32\symbiont-boot-init.ps1","C:\Symbiont\symbiont-boot-init.ps1" -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $bootInit) { throw "guest-setup.ps1 runtime nem generálta le a symbiont-boot-init.ps1 fájlt!" }
           powershell.exe -NoProfile -Command "`$e=`$null; [System.Management.Automation.Language.Parser]::ParseFile('$($bootInit.FullName)',[ref]`$null,[ref]`$e)|Out-Null; if(`$e.Count -gt 0){`$e|ForEach-Object{Write-Error `$_};exit 1}"
+          if ($LASTEXITCODE -ne 0) { throw "PS 5.1 Parser hiba (L1146, exit=$LASTEXITCODE)!" }
           $task = Get-ScheduledTask -TaskName "SymbiontVirtioFsMount" -ErrorAction Stop
           if ($task.Principal.UserId -ne "SYSTEM" -or $task.Principal.RunLevel -ne "Highest") { throw "SymbiontVirtioFsMount Principal hibás: $($task.Principal.UserId)/$($task.Principal.RunLevel)" }
           if ($task.Actions[0].Execute -ne "cmd.exe" -or $task.Actions[0].Arguments -notmatch "symbiont-mount-virtiofs\.cmd") { throw "SymbiontVirtioFsMount Action hibás: $($task.Actions[0].Execute) $($task.Actions[0].Arguments)" }

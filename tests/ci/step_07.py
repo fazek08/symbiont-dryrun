@@ -446,6 +446,7 @@ with tempfile.TemporaryDirectory(prefix="symbiont-sway-e2e-") as stmp:
                     + _vp_wm(5, 4)
                 )
 
+            assert has_vloop, "vsock_loopback kötelező az élő Sway AF_VSOCK 15001 input-teszthez!"
             if has_vloop:
                 # Lazy AF_VSOCK 15001 kapcsolat felébresztése (az első csomag elindítja a háttér connectet)
                 for _w in range(40):

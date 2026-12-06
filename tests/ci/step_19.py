@@ -164,7 +164,8 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
                 _td_spec = importlib.util.spec_from_file_location("qemu_launch_td", str(_ql_td_file))
                 _ql_td = importlib.util.module_from_spec(_td_spec)
                 _td_spec.loader.exec_module(_ql_td)
-                if hasattr(_ql_td, "main"):
+                assert hasattr(_ql_td, "main"), "qemu-launch.py: hiányzik a main() belépési pont!"
+                if True:
                     for _k, _v in list(vars(_ql_td).items()):
                         if isinstance(_v, pathlib.Path) and ".local/share/guesthouse" in str(_v):
                             setattr(_ql_td, _k, _td_root / "home/.local/share/guesthouse")

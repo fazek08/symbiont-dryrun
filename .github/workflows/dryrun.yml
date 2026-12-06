@@ -1091,10 +1091,13 @@ jobs:
           $harnessFile = Join-Path $sb "run_harness.ps1"
           Set-Content -Path $harnessFile -Value $harness -Encoding utf8BOM
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "harness (1. futás) exit=$LASTEXITCODE" }
           if (Test-Path $errLog) { $e1 = (Get-Content -Raw $errLog).Trim(); if ($e1) { throw "Váratlan PS hiba (1. futás): $e1" }; Remove-Item $errLog -Force }
           foreach ($drvL in @("U","V","W","X","Y","Z")) { subst.exe "${drvL}:" "$sb\$drvL" | Out-Null }
           try {
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harnessFile | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "harness (2. futás subst U..Z) exit=$LASTEXITCODE" }
+            if (Test-Path $errLog) { $e2 = (Get-Content -Raw $errLog).Trim(); if ($e2) { throw "Váratlan PS hiba (2. futás): $e2" }; Remove-Item $errLog -Force }
           } finally {
             foreach ($drvL in @("U","V","W","X","Y","Z")) { subst.exe "${drvL}:" /D 2>$null | Out-Null }
           }
@@ -1146,6 +1149,7 @@ jobs:
           Set-Content -Path $biHFile -Value $biHarness -Encoding utf8BOM
           Remove-Item $errLog -Force -ErrorAction SilentlyContinue
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $biHFile | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "boot-init harness (1. boot) exit=$LASTEXITCODE" }
           if (Test-Path $errLog) { $ebi = (Get-Content -Raw $errLog).Trim(); if ($ebi) { throw "symbiont-boot-init.ps1 váratlan sandbox hiba: $ebi" } }
           $ctxtAll = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           foreach ($dcmd in @("Set-Disk 1 -IsOffline False", "Set-Disk 2 -IsOffline False", "Set-CimInstance PAGEFILE P:", "Set-CimInstance SCRATCH Q:")) {
@@ -1157,6 +1161,7 @@ jobs:
           Set-Content -Path $biHFile2 -Value $biHarness2 -Encoding utf8BOM
           Remove-Item $errLog, $cmdLog -Force -ErrorAction SilentlyContinue
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $biHFile2 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "boot-init harness (2. boot idemp) exit=$LASTEXITCODE" }
           if (Test-Path $errLog) { $ebi2 = (Get-Content -Raw $errLog).Trim(); if ($ebi2) { throw "symbiont-boot-init.ps1 2. boot idempotencia hiba: $ebi2" } }
           $cIdemp = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }
           if ($cIdemp -match "Set-Disk|Set-CimInstance") { throw "symbiont-boot-init.ps1 2. booton újra módosította a már online/kiosztott ZRAM lemezt:`n$cIdemp" }
@@ -1165,6 +1170,7 @@ jobs:
           Set-Content -Path $sdHFile -Value $sdHarness -Encoding utf8BOM
           Remove-Item $errLog, $cmdLog -Force -ErrorAction SilentlyContinue
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sdHFile | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "guest-setup -AutoShutdown harness exit=$LASTEXITCODE" }
           Unregister-ScheduledTask -TaskName "SymbiontVirtioFsMount" -Confirm:$false -ErrorAction SilentlyContinue
           if (Test-Path $errLog) { $esd = (Get-Content -Raw $errLog).Trim(); if ($esd) { throw "guest-setup.ps1 -AutoShutdown váratlan PS hiba: $esd" } }
           $sdCmds = if (Test-Path $cmdLog) { Get-Content -Raw $cmdLog } else { "" }

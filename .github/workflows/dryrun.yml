@@ -129,6 +129,7 @@ jobs:
 
       - name: Verify viewer ELF binary
         run: |
+          set -euo pipefail
           file viewer/target/release/symbiont-wayland-viewer | grep -q "ELF 64-bit"
 
       - name: Collect & upload symbiont-binaries artifact
@@ -163,6 +164,7 @@ jobs:
 
       - name: Publish SymbiontGuestCore.exe (.NET 8 win-x64 self-contained)
         run: |
+          set -euo pipefail
           dotnet publish guest/SymbiontGuestCore.csproj \
             -c Release -r win-x64 --self-contained true \
             -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -p:TreatWarningsAsErrors=true -o out/guest
@@ -1018,6 +1020,7 @@ jobs:
             if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }
             Write-Host "OK Windows PowerShell 5.1 parser PASS"
           '
+          if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 parser hiba (exit=$LASTEXITCODE)!" }
 
           $txt = Get-Content -Raw guest/guest-setup.ps1
           if ($txt -match 'Adobe Desktop Common.*mklink|mklink.*Adobe Desktop Common') {
@@ -1057,6 +1060,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $sb, "$sb\Symbiont", "$sb\ProgAdobe", "$sb\ProgDataAdobe", "$sb\U", "$sb\V", "$sb\W", "$sb\X", "$sb\Y", "$sb\Z", "C:\Program Files (x86)\WinFsp\bin", "C:\Program Files\Virtio-Win\VioFS" | Out-Null
           $noopExe = Join-Path $sb "noop.exe"
           powershell.exe -NoProfile -Command "Add-Type -TypeDefinition 'public class P { public static int Main(string[] a) { return 0; } }' -OutputAssembly '$noopExe' -OutputType ConsoleApplication"
+          if ($LASTEXITCODE -ne 0) { throw "noop.exe Add-Type hiba (exit=$LASTEXITCODE)" }
           Copy-Item $noopExe "C:\Program Files (x86)\WinFsp\bin\launchctl-x64.exe" -Force
           Copy-Item $noopExe "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe" -Force
           Copy-Item $noopExe "$sb\Symbiont\virtiofs.exe" -Force
@@ -1227,6 +1231,7 @@ jobs:
           }
           '@ | Set-Content -Path $psCs -Encoding UTF8
           powershell.exe -NoProfile -Command "Add-Type -Path '$lctlCs' -OutputAssembly '$lctlLogger' -OutputType ConsoleApplication; Add-Type -Path '$scCs' -OutputAssembly '$scShim' -OutputType ConsoleApplication; Add-Type -Path '$psCs' -OutputAssembly '$psShim' -OutputType ConsoleApplication"
+          if ($LASTEXITCODE -ne 0) { throw "cmd shim Add-Type hiba (exit=$LASTEXITCODE)" }
           Copy-Item $lctlLogger $lctlExeReal -Force
           $prevPath = $env:PATH
           $env:PATH = "$cmdShimDir;$prevPath"

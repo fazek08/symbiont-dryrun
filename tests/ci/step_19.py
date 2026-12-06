@@ -305,6 +305,8 @@ with tempfile.TemporaryDirectory(prefix="symbiont-vfsd-") as tmp:
             use_kvm = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
             mg_accel, mg_cpu = ("kvm", "host") if use_kvm else ("tcg", "max")
             print(f"Info [micro-guest] accel={mg_accel}, vhost_vsock={use_vsock}")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                assert use_kvm, "GitHub CI runneren a /dev/kvm kötelező (nincs csendes TCG fallback)!"
             if use_kvm:
                 assert use_vsock, "KVM runneren a /dev/vhost-vsock kötelező (nincs csendes fallback)!"
 

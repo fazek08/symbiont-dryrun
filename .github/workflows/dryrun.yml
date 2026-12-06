@@ -973,6 +973,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet build guest/SymbiontGuestCore.csproj -c Release -p:TreatWarningsAsErrors=true -o out/win-check
 
           New-Item -ItemType Directory -Force -Path _win_abi_test | Out-Null
@@ -997,6 +998,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           python tests/ci/win_cross_e2e.py
 
       - name: Windows PowerShell 5.1, pwsh & PSScriptAnalyzer audit on guest-setup.ps1

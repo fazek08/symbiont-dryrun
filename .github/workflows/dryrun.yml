@@ -1343,6 +1343,6 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" archlinux:latest bash -euo pipefail -c '
             printf "Server = https://mirror.cachyos.org/repo/\$arch/\$repo\nServer = https://cdn77.cachyos.org/repo/\$arch/\$repo\n" > /etc/pacman.d/cachyos-mirrorlist
             sed -i "/^\[core\]/i [cachyos]\nSigLevel = Never\nInclude = /etc/pacman.d/cachyos-mirrorlist\n" /etc/pacman.conf
-            pacman -Sy --noconfirm --needed --assume-installed ZFS-MODULE zram-generator mkinitcpio zfs-utils python >/dev/null
+            pacman -Sy --noconfirm --needed linux-cachyos linux-cachyos-zfs linux-cachyos-nvidia-open zram-generator mkinitcpio zfs-utils python >/dev/null
             python3 /src/tests/ci/cachy_audit.py
           '

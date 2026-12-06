@@ -145,6 +145,35 @@ for _mk_case, _has_sdzfs in (("udev_fallback", False), ("sd_zfs", True)):
             assert (pathlib.Path("/usr/lib/initcpio/install") / _hk).is_file() or (_mk_root / "usr/lib/initcpio/install" / _hk).is_file(), f"Nem létező Arch/CachyOS mkinitcpio hook: {_hk}"
 print("OK [CachyOS-5b] Valódi bootstrap.sh mkinitcpio.conf sed + early modules + hook-paritás (udev+zfs & sd-zfs) zöld!")
 
+# 5d. Valódi CachyOS mkinitcpio initramfs-build + lsinitcpio audit (linux-cachyos + zfs + nvidia-open + hostid)
+if not pathlib.Path("/etc/hostid").exists():
+    subprocess.run(["zgenhostid", "-f", "0xdeadbeef"], check=True)
+_kvers = [p.name for p in pathlib.Path("/usr/lib/modules").iterdir() if (p / "pkgbase").is_file()]
+assert len(_kvers) == 1 and "cachyos" in _kvers[0], f"Váratlan telepített kernel verziók: {_kvers}"
+_kver = _kvers[0]
+with tempfile.TemporaryDirectory(prefix="symbiont-initramfs-") as _itd:
+    _iroot = pathlib.Path(_itd)
+    (_iroot / "etc").mkdir(parents=True)
+    (_iroot / "usr/lib").mkdir(parents=True)
+    shutil.copy2("/etc/mkinitcpio.conf", _iroot / "etc/mkinitcpio.conf")
+    (_iroot / "usr/lib/initcpio").symlink_to("/usr/lib/initcpio")
+    subprocess.run(["bash", "-euo", "pipefail", "-c", f'TARGET="{_iroot}"\n' + m_mk.group(0)], check=True)
+    _img = _iroot / "initramfs-cachyos.img"
+    _mk_res = subprocess.run(
+        ["mkinitcpio", "-k", _kver, "-c", str(_iroot / "etc/mkinitcpio.conf"), "-S", "autodetect", "-g", str(_img)],
+        capture_output=True, text=True,
+    )
+    assert _mk_res.returncode == 0, f"Valódi mkinitcpio build hiba (rc={_mk_res.returncode}):\n{_mk_res.stdout}\n{_mk_res.stderr}"
+    assert "==> ERROR:" not in (_mk_res.stdout + _mk_res.stderr), f"mkinitcpio ERROR kimenetben:\n{_mk_res.stdout}\n{_mk_res.stderr}"
+    assert _img.stat().st_size > 10 * 1024 * 1024, f"Túl kicsi initramfs ({_img.stat().st_size} B)!"
+    _lsi = subprocess.check_output(["lsinitcpio", str(_img)], text=True)
+    for _kmod in ("mpt3sas", "nvme", "nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm", "zfs", "spl"):
+        _pat = re.compile(rf"(?:^|/){_kmod.replace('_', '[_-]')}\.ko(?:\.\w+)?$", re.M)
+        assert _pat.search(_lsi), f"Valódi initramfs-ből hiányzik a(z) {_kmod} kernelmodul!"
+    for _ib in ("usr/bin/zfs", "usr/bin/zpool", "etc/hostid"):
+        assert re.search(rf"(?:^|/){re.escape(_ib)}$", _lsi, re.M), f"Valódi initramfs-ből hiányzik: {_ib}"
+    print(f"OK [CachyOS-5d] Valódi mkinitcpio build ({_kver}, {_img.stat().st_size // (1024*1024)} MB) + lsinitcpio (ZFS + 6 early mod + hostid) zöld!")
+
 # 5c. bootstrap.sh chroot systemctl enable unitnevek valódi CachyOS/Arch csomag-ellenőrzése
 m_en = re.search(r"(?m)^systemctl\s+enable\s+(.+)$", bs)
 assert m_en, "bootstrap.sh: systemctl enable sor nem található!"

@@ -347,6 +347,10 @@ class SymbiontHostDaemon:
             while True:
                 line = await asyncio.wait_for(self.qmp_reader.readline(), timeout=2.0)
                 if not line:
+                    try:
+                        self.qmp_writer.close()
+                    except Exception:
+                        pass
                     self.qmp_writer = None
                     self.qmp_reader = None
                     return {}
@@ -354,6 +358,11 @@ class SymbiontHostDaemon:
                 if "return" in data or "error" in data:
                     return data
         except Exception:
+            if self.qmp_writer is not None:
+                try:
+                    self.qmp_writer.close()
+                except Exception:
+                    pass
             self.qmp_writer = None
             self.qmp_reader = None
             return {}
@@ -395,7 +404,10 @@ class SymbiontHostDaemon:
         async with self.qmp_lock:
             if not await self.connect_qmp():
                 return {}
-            return await self._qmp_raw_exec(payload)
+            res = await self._qmp_raw_exec(payload)
+            if not res and self.qmp_writer is None and await self.connect_qmp():
+                res = await self._qmp_raw_exec(payload)
+            return res
 
     async def set_balloon_bytes(self, new_bytes: int, wait_ack: bool = False) -> None:
         clamped = max(BASE_RAM_BYTES, min(MAX_RAM_BYTES, (new_bytes // STEP_BYTES) * STEP_BYTES))

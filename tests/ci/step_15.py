@@ -684,3 +684,156 @@ _p7f.write_text(
 _r7f = subprocess.run(["sudo", "python3", str(_p7f), str(_repo_dm)], capture_output=True, text=True)
 assert _r7f.returncode == 0, f"7F valódi kernel ZRAM writeback-gate hiba:\n{_r7f.stdout}\n{_r7f.stderr}"
 print(_r7f.stdout.strip())
+
+# 7G. Élő QMP + AF_VSOCK 5002/5003 crash/reconnect & 64 Hz scaler helyreállási teszt
+async def _test_7g_reconnect():
+    import json as _j7g, socket as _sk7g, struct as _st7g
+    with tempfile.TemporaryDirectory(prefix="symbiont-7g-") as _td7g:
+        _p7g = pathlib.Path(_td7g)
+        _orig = (mod.QMP_SOCK, mod.RUN_DIR, mod.STATUS_FILE, mod.GUEST_CID, mod.VSOCK_PORT_CTRL, mod.VSOCK_PORT_MEM)
+        mod.QMP_SOCK = _p7g / "qmp.sock"
+        mod.RUN_DIR = _p7g / "run"; mod.RUN_DIR.mkdir()
+        mod.STATUS_FILE = mod.RUN_DIR / "status.json"
+        mod.GUEST_CID = 1
+        mod.VSOCK_PORT_CTRL = 15012
+        mod.VSOCK_PORT_MEM = 15013
+
+        _qmp_b1, _qmp_b2, _qmp_w1 = [], [], []
+        async def _mk_qmp_srv(bucket, writers_ref):
+            async def _h(r, w):
+                writers_ref.append(w)
+                w.write(b'{"QMP": {"version": {"qemu": {"major": 9}}}}\n')
+                await w.drain()
+                try:
+                    while True:
+                        ln = await r.readline()
+                        if not ln:
+                            break
+                        req = _j7g.loads(ln.decode())
+                        ex = req.get("execute")
+                        if ex == "query-balloon":
+                            w.write((_j7g.dumps({"return": {"actual": mod.BASE_RAM_BYTES}}) + "\n").encode())
+                        elif ex == "balloon":
+                            bucket.append(int(req["arguments"]["value"]))
+                            w.write(b'{"return": {}}\n')
+                        else:
+                            w.write(b'{"return": {}}\n')
+                        await w.drain()
+                except Exception:
+                    pass
+                finally:
+                    try: w.close()
+                    except Exception: pass
+            if mod.QMP_SOCK.exists():
+                mod.QMP_SOCK.unlink()
+            return await asyncio.start_unix_server(_h, path=str(mod.QMP_SOCK))
+
+        _ctrl_msgs, _ctrl_n = [], [0]
+        async def _ctrl_h(r, w):
+            _ctrl_n[0] += 1
+            ep = _ctrl_n[0]
+            try:
+                ln = await asyncio.wait_for(r.readline(), timeout=2.0)
+                if ln:
+                    _ctrl_msgs.append((ep, ln.decode().strip()))
+                if ep >= 2:
+                    w.write(b"OPEN_HEAD 9 1920 1080 app-rec RecApp\n")
+                    await w.drain()
+                    await asyncio.sleep(0.15)
+            finally:
+                try: w.close(); await w.wait_closed()
+                except Exception: pass
+
+        _s_ctrl = _sk7g.socket(_sk7g.AF_VSOCK, _sk7g.SOCK_STREAM)
+        _s_ctrl.setsockopt(_sk7g.SOL_SOCKET, _sk7g.SO_REUSEADDR, 1)
+        _s_ctrl.bind((_sk7g.VMADDR_CID_ANY, 15012)); _s_ctrl.listen(4); _s_ctrl.setblocking(False)
+        _srv_ctrl = await asyncio.start_server(_ctrl_h, sock=_s_ctrl)
+        _qmp_srv1 = await _mk_qmp_srv(_qmp_b1, _qmp_w1)
+        _qmp_srv2 = None
+
+        d7 = mod.SymbiontHostDaemon()
+        d7.running = True
+        _fwd_rx = []
+        async def _cap_fwd(msg): _fwd_rx.append(msg)
+        d7.forward_to_viewer = _cap_fwd
+
+        _mem_t = asyncio.create_task(d7.start_vsock_mem_server())
+        _scl_t = asyncio.create_task(d7.memory_scaler_loop())
+        await asyncio.sleep(0.08)
+
+        async def _send_mem(free_b):
+            s = _sk7g.socket(_sk7g.AF_VSOCK, _sk7g.SOCK_STREAM)
+            s.setblocking(False)
+            await asyncio.get_running_loop().sock_connect(s, (1, 15013))
+            r, w = await asyncio.open_connection(sock=s)
+            w.write(_st7g.pack("<Q", free_b))
+            await w.drain()
+            return r, w
+
+        try:
+            # 1. Epoch 1: élő AF_VSOCK 5002 + 5003 + QMP balloon expand
+            await asyncio.wait_for(d7.send_guest_ctrl("PRE_DROP"), timeout=3.0)
+            for _ in range(30):
+                if d7.vsock_ctrl_writer is None:
+                    break
+                await asyncio.sleep(0.05)
+            assert d7.vsock_ctrl_writer is None, "5002 EOF után nem nullázódott a vsock_ctrl_writer!"
+
+            _mr1, _mw1 = await _send_mem(256 * 1024**2)
+            for _ in range(40):
+                if _qmp_b1:
+                    break
+                await asyncio.sleep(0.05)
+            assert d7.mem_connected and _qmp_b1 and _qmp_b1[-1] > mod.BASE_RAM_BYTES, f"Epoch 1 expand sikertelen: b1={_qmp_b1}"
+
+            # 2. Kettős crash: 5003 kliens szakad + QMP szerver 1 leáll és újraindul
+            _mw1.close()
+            try: await _mw1.wait_closed()
+            except Exception: pass
+            for _w in _qmp_w1:
+                try: _w.close()
+                except Exception: pass
+            _qmp_srv1.close(); await _qmp_srv1.wait_closed()
+            for _ in range(30):
+                if not d7.mem_connected:
+                    break
+                await asyncio.sleep(0.05)
+            assert not d7.mem_connected, "5003 kliens szakadás után mem_connected True maradt!"
+
+            _qmp_srv2 = await _mk_qmp_srv(_qmp_b2, [])
+
+            # Közvetlen QMP hívás a régi, megszakadt kapcsolaton -> 1x retry-val NEM veszhet el!
+            _r_direct = await d7.qmp_cmd({"execute": "balloon", "arguments": {"value": mod.BASE_RAM_BYTES + mod.STEP_BYTES}})
+            assert _r_direct == {"return": {}} and len(_qmp_b2) == 1, f"QMP szakadás utáni 1. parancs elveszett: res={_r_direct}, b2={_qmp_b2}"
+
+            # 3. Epoch 2: 5003 újracsatlakozás -> 64 Hz scaler azonnal expandál az új QMP szerveren
+            d7.last_expansion_time = 0.0
+            _mr2, _mw2 = await _send_mem(256 * 1024**2)
+            for _ in range(40):
+                if len(_qmp_b2) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert d7.mem_connected and len(_qmp_b2) >= 2 and _qmp_b2[-1] > _qmp_b2[0], f"5003 reconnect utáni 64Hz expand sikertelen: b2={_qmp_b2}"
+            _mw2.close()
+
+            # 4. 5002 újracsatlakozás + kétirányú viewer továbbítás
+            await asyncio.wait_for(d7.send_guest_ctrl("POST_DROP"), timeout=3.0)
+            for _ in range(30):
+                if "OPEN_HEAD 9 1920 1080 app-rec RecApp" in _fwd_rx:
+                    break
+                await asyncio.sleep(0.05)
+            assert (1, "PRE_DROP") in _ctrl_msgs and (2, "POST_DROP") in _ctrl_msgs, f"5002 reconnect üzenetek hibásak: {_ctrl_msgs}"
+            assert "OPEN_HEAD 9 1920 1080 app-rec RecApp" in _fwd_rx, f"5002 reconnect utáni viewer továbbítás hiányzik: {_fwd_rx}"
+            print(f"OK [7G] Élő QMP crash/restart + AF_VSOCK 5002/5003 reconnect + 64Hz scaler helyreállás (b1={_qmp_b1}, b2={_qmp_b2}) zöld!")
+        finally:
+            d7.running = False
+            for t in (_mem_t, _scl_t, d7.vsock_ctrl_reader_task):
+                if t and not t.done():
+                    t.cancel()
+                    try: await t
+                    except Exception: pass
+            _srv_ctrl.close(); await _srv_ctrl.wait_closed()
+            if _qmp_srv2: _qmp_srv2.close(); await _qmp_srv2.wait_closed()
+            mod.QMP_SOCK, mod.RUN_DIR, mod.STATUS_FILE, mod.GUEST_CID, mod.VSOCK_PORT_CTRL, mod.VSOCK_PORT_MEM = _orig
+
+asyncio.run(_test_7g_reconnect())

@@ -831,7 +831,7 @@ async def _test_7g_reconnect():
                 if t and not t.done():
                     t.cancel()
                     try: await t
-                    except Exception: pass
+                    except (asyncio.CancelledError, Exception): pass
             _srv_ctrl.close(); await _srv_ctrl.wait_closed()
             if _qmp_srv2: _qmp_srv2.close(); await _qmp_srv2.wait_closed()
             mod.QMP_SOCK, mod.RUN_DIR, mod.STATUS_FILE, mod.GUEST_CID, mod.VSOCK_PORT_CTRL, mod.VSOCK_PORT_MEM = _orig

@@ -1,7 +1,9 @@
 import pathlib, re, subprocess
 bs = pathlib.Path("scripts/bootstrap.sh").read_text(encoding="utf-8")
 checked = 0
-for mod, rest in re.findall(r"(?m)^\s*options\s+(zfs|spl|kvm|kvm_intel)\s+(.+)$", bs):
+_mod_opts = list(re.findall(r"(?m)^\s*options\s+(zfs|spl|kvm|kvm_intel)\s+(.+)$", bs))
+assert _mod_opts, "Nem található egyetlen modprobe options sor sem a bootstrap.sh-ban!"
+for mod, rest in _mod_opts:
     r = subprocess.run(["modinfo", "-F", "parm", mod], capture_output=True, text=True)
     if mod in ("zfs", "spl"):
         assert r.returncode == 0, f"modinfo {mod} sikertelen!"

@@ -54,7 +54,9 @@ for num_k in ("FINALDELAY", "HOSTSYNC", "POLLFREQ", "POLLFREQALERT", "RBWARNTIME
 print("OK: configs/symbiont-restore.desktop & configs/upsmon-symbiont.conf validálva!")
 cfg_dir = pathlib.Path("configs")
 services = {f.stem for f in cfg_dir.glob("*.service")}
-for tf in cfg_dir.glob("*.timer"):
+_timer_files = list(cfg_dir.glob("*.timer"))
+assert _timer_files, "Nem található egyetlen .timer unit sem a config könyvtárban!"
+for tf in _timer_files:
     assert tf.stem in services, f"Hiányzó service a timerhez: {tf.name}"
 for uf in list(cfg_dir.glob("*.service")) + list(cfg_dir.glob("*.timer")) + list(cfg_dir.glob("*.socket")):
     cp = configparser.ConfigParser(interpolation=None, strict=False)

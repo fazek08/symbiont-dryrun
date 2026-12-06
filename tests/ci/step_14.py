@@ -91,9 +91,16 @@ assert pf.returncode != 0, f"symbiont-preflight.sh nem jelzett hibát csupasz ru
 assert any(k in comb for k in ("fail", "hiba", "hiányz", "error", "nem ", "kritikus", "✗", "[!]")), f"symbiont-preflight.sh FAIL kimenete üres:\n{pf.stdout}{pf.stderr}"
 print(f"OK symbiont-preflight.sh FAIL-ág teszt zöld (rc={pf.returncode})!")
 with tempfile.TemporaryDirectory(prefix="symbiont-pf-pass-") as _ptmp:
-    import os as _ospf
-    pdir = pathlib.Path(_ptmp) / "root"; pbin = pathlib.Path(_ptmp) / "bin"; pbin.mkdir(parents=True)
-    for _d in ("proc", "etc/symbiont", "nitro/vm_os", "dev", "sys/kernel/mm/ksm", "sys/kernel/mm/transparent_hugepage", "sys/module/zfs", "sys/module/kvm_intel/parameters", "sys/module/kvm/parameters", "sys/module/vhost_vsock", "sys/module/nvidia"):
+    import importlib.util as _ilu_pf, json as _j_pf, os as _ospf, socket as _sk_pf, threading as _th_pf
+    pdir = pathlib.Path(_ptmp) / "root"; pbin = pathlib.Path(_ptmp) / "bin"; prun = pathlib.Path(_ptmp) / "run"
+    pbin.mkdir(parents=True); prun.mkdir(parents=True)
+    for _d in (
+        "proc", "etc/symbiont", "etc/nut", "nitro/vm_os", "dev/cpu/0", "dev/dri",
+        "sys/kernel/mm/ksm", "sys/kernel/mm/transparent_hugepage",
+        "sys/module/zfs/parameters", "sys/module/kvm_intel/parameters",
+        "sys/module/kvm/parameters", "sys/module/vhost_vsock", "sys/module/nvidia",
+        "sys/devices/system/cpu/cpu0/cpufreq", "sys/devices/pci0/sas_host/end_device-0:0", "sys/block/sda",
+    ):
         (pdir / _d).mkdir(parents=True, exist_ok=True)
     (pdir / "proc/cmdline").write_text("pcie_aspm=off intel_iommu=on iommu=pt split_lock_detect=off tsc=reliable clocksource=tsc transparent_hugepage=madvise\n", encoding="utf-8")
     (pdir / "sys/kernel/mm/ksm/run").write_text("0\n", encoding="utf-8")
@@ -104,6 +111,13 @@ with tempfile.TemporaryDirectory(prefix="symbiont-pf-pass-") as _ptmp:
     (pdir / "sys/module/kvm_intel/parameters/ple_window").write_text("0\n", encoding="utf-8")
     (pdir / "sys/module/kvm/parameters/ignore_msrs").write_text("Y\n", encoding="utf-8")
     (pdir / "sys/module/nvidia/version").write_text("615.88\n", encoding="utf-8")
+    (pdir / "sys/module/zfs/parameters/zfs_arc_max").write_text(str(16 * 1024**3) + "\n", encoding="utf-8")
+    (pdir / "sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").write_text("3200000\n", encoding="utf-8")
+    (pdir / "sys/block/sda/device").symlink_to(pdir / "sys/devices/pci0/sas_host/end_device-0:0")
+    (pdir / "dev/cpu/0/msr").write_bytes(b"")
+    (pdir / "dev/dri/renderD128").write_bytes(b"")
+    (pdir / "etc/hostid").write_bytes(b"\xde\xad\xbe\xef")
+    (pdir / "etc/nut/upsmon.conf").write_text("MONITOR mge@localhost 1 monuser pass master\n", encoding="utf-8")
     (pdir / "etc/pacman.conf").write_text("[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n", encoding="utf-8")
     (pdir / "etc/symbiont/offsite-backup.conf").write_text('RCLONE_REMOTE="gdrive_crypt:symbiont-v6"\n', encoding="utf-8")
     (pdir / "nitro/vm_os/win11_ltsc.raw").write_bytes(b"RAW")
@@ -113,30 +127,38 @@ with tempfile.TemporaryDirectory(prefix="symbiont-pf-pass-") as _ptmp:
         (_zb / "comp_algorithm").write_text("[lz4] zstd\n", encoding="utf-8")
         (_zb / "recomp_algorithm").write_text("algo=zstd priority=1\n", encoding="utf-8")
         (_zb / "disksize").write_text("17179869184\n", encoding="utf-8")
+        if _i <= 1:
+            (_zb / "backing_dev").write_text(f"/dev/nvme{_i}n1p3\n", encoding="utf-8")
     def _mk_pf(name, body):
         f = pbin / name; f.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8"); f.chmod(0o755)
     _mk_pf("uname", "echo 6.12.0-cachyos-zfs")
     _mk_pf("nproc", "echo 32")
     _mk_pf("rdmsr", 'if [[ "$*" == *"0x620"* ]]; then echo 1e1e; elif [[ "$*" == *"-p 14"* ]]; then echo 2; else echo 0; fi')
-    _mk_pf("lspci", 'if [[ "$1" == "-vv" ]]; then echo "DevCtl: MaxReadReq 1024 bytes"; else printf "01:00.0 VGA RTX 2080\\n02:00.0 SAS SAS3008\\n"; fi')
+    _mk_pf("lspci", 'if [[ "$1" == "-vv" ]]; then echo "DevCtl: MaxReadReq 1024 bytes"; else printf "01:00.0 VGA RTX 2080\n02:00.0 SAS SAS3008\n"; fi')
     _mk_pf("modinfo", 'echo "Dual MIT/GPL"')
-    _mk_pf("zpool", 'if [[ "$*" == *health* ]]; then echo ONLINE; else echo 40%; fi')
+    _mk_pf("nvidia-smi", 'echo "GPU 0: NVIDIA GeForce RTX 2080 (UUID: GPU-test)"')
+    _mk_pf("sdparm", 'echo "  WCE         1  [cha: y, def:  1, sav:  1]"')
+    _mk_pf("upsc", 'if [[ "$1" == "-l" ]]; then echo mge; else echo OL; fi')
+    _mk_pf("zpool", 'case "$1" in list) if [[ "$*" == *health* ]]; then echo ONLINE; else echo 40%; fi ;; get) echo 12 ;; status) printf "  pool: $2\n state: ONLINE\n\t$2 ONLINE 0 0 0\n\tspecial\n\t  mirror-1 ONLINE 0 0 0\n" ;; esac')
     _mk_pf("zfs", 'if [[ "$1" == "list" ]]; then exit 0; fi; case "$*" in *"sync "*) echo disabled;; *"logbias "*) echo throughput;; *"casesensitivity "*) echo insensitive;; *"normalization "*) echo formD;; *"special_small_blocks nitro/root/cachyos"*|*"special_small_blocks nitro/win_apps"*|*"special_small_blocks nitro/creative_projects"*) echo 128K;; *"special_small_blocks nitro/vm_os"*) echo 64K;; *"special_small_blocks"*) echo 0;; esac')
-    _mk_pf("systemctl", 'if [[ "$1" == "is-enabled" ]]; then echo enabled; else exit 0; fi')
-    for _b in ("qemu-system-x86_64", "virtiofsd", "guesthouse-daemon", "symbiont-wayland-viewer", "zpaqfranz", "rclone", "sdparm"):
+    _mk_pf("systemctl", 'case "$1" in is-enabled) echo enabled ;; is-active) [[ "$2" == "--quiet" ]] || echo active; exit 0 ;; *) exit 0 ;; esac')
+    _mk_pf("pgrep", 'if [[ "$1" == "-cx" && "$2" == "virtiofsd" ]]; then echo 6; exit 0; fi; exit 0')
+    for _b in ("qemu-system-x86_64", "virtiofsd", "guesthouse-daemon", "symbiont-wayland-viewer", "zpaqfranz", "rclone"):
         _mk_pf(_b, "exit 0")
     pf_sb = pathlib.Path("scripts/symbiont-preflight.sh").read_text(encoding="utf-8")
     pf_sb = pf_sb.replace("/proc/cmdline", str(pdir / "proc/cmdline")).replace("/sys/", str(pdir / "sys") + "/")
     pf_sb = pf_sb.replace("/etc/pacman.conf", str(pdir / "etc/pacman.conf")).replace("/etc/symbiont/offsite-backup.conf", str(pdir / "etc/symbiont/offsite-backup.conf"))
-    pf_sb = pf_sb.replace("/nitro/vm_os/win11_ltsc.raw", str(pdir / "nitro/vm_os/win11_ltsc.raw"))
+    pf_sb = pf_sb.replace("/etc/hostid", str(pdir / "etc/hostid")).replace("/etc/nut/upsmon.conf", str(pdir / "etc/nut/upsmon.conf"))
+    pf_sb = pf_sb.replace("/dev/cpu/0/msr", str(pdir / "dev/cpu/0/msr")).replace("/dev/dri/renderD*", str(pdir / "dev/dri/renderD*"))
+    pf_sb = pf_sb.replace("/nitro/vm_os/win11_ltsc.raw", str(pdir / "nitro/vm_os/win11_ltsc.raw")).replace("/run/symbiont", str(prun))
     pf_sb = pf_sb.replace('dev="/dev/zram${idx}"', 'dev="' + str(pdir) + '/dev/zram${idx}"').replace('[[ -b "$dev" ]]', '[[ -e "$dev" ]]')
     pf_f = pathlib.Path(_ptmp) / "preflight_pass.sh"; pf_f.write_text(pf_sb, encoding="utf-8"); pf_f.chmod(0o755)
     r_pfok = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f)], capture_output=True, text=True)
     assert r_pfok.returncode == 0 and "WARN: 0 | FAIL: 0" in r_pfok.stdout and "100% TISZTA" in r_pfok.stdout, f"symbiont-preflight.sh PASS-ág hiba (rc={r_pfok.returncode}):\n{r_pfok.stdout}\n{r_pfok.stderr}"
-    # 1-hibás FAIL mátrix: minden egyes kritikus invariáns elrontására rc!=0 kötelező
     for _fname, _sev, _fpath, _bad_v, _good_v in (
         ("ksm_on", "FAIL", pdir / "sys/kernel/mm/ksm/run", "1\n", "0\n"),
         ("nv_580", "FAIL", pdir / "sys/module/nvidia/version", "580.12\n", "615.88\n"),
+        ("zram_no_wb", "FAIL", pdir / "sys/block/zram0/backing_dev", "none\n", "/dev/nvme0n1p3\n"),
         ("kvm_nested", "WARN", pdir / "sys/module/kvm_intel/parameters/nested", "Y\n", "N\n"),
         ("no_ignorepkg", "WARN", pdir / "etc/pacman.conf", "[options]\n", "[options]\nIgnorePkg = linux-cachyos-zfs nvidia-open-dkms nvidia-utils\n"),
     ):
@@ -149,7 +171,46 @@ with tempfile.TemporaryDirectory(prefix="symbiont-pf-pass-") as _ptmp:
                 assert _r1f.returncode == 0 and "[WARN]" in _r1f.stdout and "WARN: 1 | FAIL: 0" in _r1f.stdout and "100% TISZTA" not in _r1f.stdout, f"preflight 1-WARN ({_fname}) hibás:\n{_r1f.stdout}"
         finally:
             _fpath.write_text(_good_v, encoding="utf-8")
-    print("OK symbiont-preflight.sh PASS-ág + 4x 1-hibás FAIL mátrix zöld!")
+
+    # --live smoke: valódi SymbiontHostDaemon._write_status() séma + valódi UNIX QMP szerver
+    _dm_spec = _ilu_pf.spec_from_file_location("symbiont_dm_pf", "daemon/symbiont-host-daemon.py")
+    _dm_mod = _ilu_pf.module_from_spec(_dm_spec); _dm_spec.loader.exec_module(_dm_mod)
+    _dm_mod.STATUS_FILE = prun / "status.json"
+    _dm_inst = _dm_mod.SymbiontHostDaemon()
+    _dm_inst.mem_connected = True
+    _dm_inst.vsock_ctrl_writer = type("_W", (), {"is_closing": lambda self: False})()
+    _dm_inst._write_status()
+
+    _aux_socks = []
+    for _sn in ("focus.sock", "guest-ctrl.sock"):
+        _s = _sk_pf.socket(_sk_pf.AF_UNIX, _sk_pf.SOCK_STREAM); _s.bind(str(prun / _sn)); _s.listen(1)
+        _aux_socks.append(_s)
+    _qstop = _th_pf.Event()
+    _qsrv = _sk_pf.socket(_sk_pf.AF_UNIX, _sk_pf.SOCK_STREAM); _qsrv.bind(str(prun / "qmp.sock")); _qsrv.listen(4); _qsrv.settimeout(0.2)
+    def _qmp_loop():
+        while not _qstop.is_set():
+            try: conn, _ = _qsrv.accept()
+            except _sk_pf.timeout: continue
+            except OSError: break
+            with conn:
+                f = conn.makefile("rwb", buffering=0)
+                f.write(b'{"QMP":{"version":{"qemu":{"major":9}}}}\n')
+                for raw in f:
+                    ex = _j_pf.loads(raw.decode()).get("execute")
+                    if ex == "query-status": f.write(b'{"return":{"status":"running"}}\n')
+                    elif ex == "query-balloon": f.write(b'{"return":{"actual":8589934592}}\n')
+                    else: f.write(b'{"return":{}}\n')
+    _qt = _th_pf.Thread(target=_qmp_loop, daemon=True); _qt.start()
+    try:
+        r_live = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f), "--live"], capture_output=True, text=True)
+        assert r_live.returncode == 0 and "WARN: 0 | FAIL: 0" in r_live.stdout and "Élő QMP ping" in r_live.stdout and "Daemon status.json" in r_live.stdout, f"preflight --live PASS hiba (rc={r_live.returncode}):\n{r_live.stdout}\n{r_live.stderr}"
+        _dm_inst.mem_connected = False; _dm_inst._write_status()
+        r_lfail = subprocess.run(["sudo", "env", f"PATH={pbin}:{_ospf.environ['PATH']}", "bash", str(pf_f), "--live"], capture_output=True, text=True)
+        assert r_lfail.returncode != 0 and "FAIL: 1" in r_lfail.stdout and "mem_connected=False" in r_lfail.stdout, f"preflight --live FAIL-ág hiba (rc={r_lfail.returncode}):\n{r_lfail.stdout}"
+    finally:
+        _qstop.set(); _qsrv.close(); _qt.join(timeout=2.0)
+        for _s in _aux_socks: _s.close()
+    print("OK symbiont-preflight.sh PASS + 5x 1-hibás FAIL mátrix + --live (valódi _write_status + QMP) zöld!")
 
 assert pathlib.Path("scripts/symbiont-update.sh").is_file(), "Hiányzó scripts/symbiont-update.sh!"
 upd = pathlib.Path("scripts/symbiont-update.sh").read_text(encoding="utf-8")

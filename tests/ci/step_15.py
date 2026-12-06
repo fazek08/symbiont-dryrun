@@ -698,7 +698,7 @@ async def _test_7g_reconnect():
         mod.VSOCK_PORT_CTRL = 15012
         mod.VSOCK_PORT_MEM = 15013
 
-        _qmp_b1, _qmp_b2, _qmp_w1 = [], [], []
+        _qmp_b1, _qmp_b2, _qmp_w1, _qmp_w2, _mem_w = [], [], [], [], []
         async def _mk_qmp_srv(bucket, writers_ref):
             async def _h(r, w):
                 writers_ref.append(w)
@@ -766,6 +766,7 @@ async def _test_7g_reconnect():
             s.setblocking(False)
             await asyncio.get_running_loop().sock_connect(s, (1, 15013))
             r, w = await asyncio.open_connection(sock=s)
+            _mem_w.append(w)
             w.write(_st7g.pack("<Q", free_b))
             await w.drain()
             return r, w
@@ -800,7 +801,7 @@ async def _test_7g_reconnect():
                 await asyncio.sleep(0.05)
             assert not d7.mem_connected, "5003 kliens szakadás után mem_connected True maradt!"
 
-            _qmp_srv2 = await _mk_qmp_srv(_qmp_b2, [])
+            _qmp_srv2 = await _mk_qmp_srv(_qmp_b2, _qmp_w2)
 
             # Közvetlen QMP hívás a régi, megszakadt kapcsolaton -> 1x retry-val NEM veszhet el!
             _r_direct = await d7.qmp_cmd({"execute": "balloon", "arguments": {"value": mod.BASE_RAM_BYTES + mod.STEP_BYTES}})
@@ -827,13 +828,21 @@ async def _test_7g_reconnect():
             print(f"OK [7G] Élő QMP crash/restart + AF_VSOCK 5002/5003 reconnect + 64Hz scaler helyreállás (b1={_qmp_b1}, b2={_qmp_b2}) zöld!")
         finally:
             d7.running = False
+            for _w in (*_mem_w, d7.qmp_writer, d7.vsock_ctrl_writer, *_qmp_w1, *_qmp_w2):
+                if _w is not None:
+                    try: _w.close()
+                    except Exception: pass
             for t in (_mem_t, _scl_t, d7.vsock_ctrl_reader_task):
                 if t and not t.done():
                     t.cancel()
                     try: await t
                     except (asyncio.CancelledError, Exception): pass
-            _srv_ctrl.close(); await _srv_ctrl.wait_closed()
-            if _qmp_srv2: _qmp_srv2.close(); await _qmp_srv2.wait_closed()
+            for _srv in (_srv_ctrl, _qmp_srv1, _qmp_srv2):
+                if _srv is not None:
+                    _srv.close()
+                    if hasattr(_srv, "abort_clients"):
+                        _srv.abort_clients()
+                    await _srv.wait_closed()
             mod.QMP_SOCK, mod.RUN_DIR, mod.STATUS_FILE, mod.GUEST_CID, mod.VSOCK_PORT_CTRL, mod.VSOCK_PORT_MEM = _orig
 
-asyncio.run(_test_7g_reconnect())
+asyncio.run(asyncio.wait_for(_test_7g_reconnect(), timeout=30.0))

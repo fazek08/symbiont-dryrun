@@ -758,7 +758,7 @@ async def _test_7g_reconnect():
         d7.forward_to_viewer = _cap_fwd
 
         _mem_t = asyncio.create_task(d7.start_vsock_mem_server())
-        _scl_t = asyncio.create_task(d7.memory_scaler_loop())
+        _scl_t = asyncio.create_task(d7.scaler_loop())
         await asyncio.sleep(0.08)
 
         async def _send_mem(free_b):

@@ -1145,7 +1145,7 @@ async def _test_patch25_fixes():
         gs_raw = gs_p.read_bytes()
         assert gs_raw.startswith(b"\xef\xbb\xbf"), "guest-setup.ps1 UTF-8 BOM elveszett!"
         gs_txt = gs_raw.decode("utf-8-sig")
-        assert "mklink /D" in gs_txt and "mklink /J" not in gs_txt, "guest-setup.ps1 még mklink /J-t használ!"
+        assert "mklink /D" in gs_txt and "mklink /D" not in gs_txt, "guest-setup.ps1 még mklink /D-t használ!"
     ql_src = _pl.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
     assert "GUEST_PANICKED" in ql_src, "qemu-launch.py GUEST_PANICKED kezelés hiányzik!"
     print("OK [7J] Patch 25 (ZRAM idle, QMP GUEST_PANICKED, SAS temp, run READY=1, user D-Bus, mklink /D) zöld!")

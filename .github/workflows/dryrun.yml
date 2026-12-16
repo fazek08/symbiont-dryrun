@@ -1140,7 +1140,7 @@ jobs:
           foreach ($sf in @("Z:\Desktop", "Z:\Documents", "Z:\Downloads")) {
             if ($rtxt -notmatch ("User Shell Folders.*" + [regex]::Escape($sf))) { throw "[4/7] User Shell Folders hiányzó Z: átirányítás: $sf" }
           }
-          if ($ctxt -notmatch "mklink.*/J.*ProgAdobe.*W:\\" -or $ctxt -notmatch "mklink.*/J.*ProgDataAdobe.*U:\\") { throw "[4/7] Hiányzó mklink /J (W:\ vagy U:\) junction parancs a cmd.log-ból!" }
+          if ($ctxt -notmatch "mklink.*/J.*ProgAdobe.*W:\\" -or $ctxt -notmatch "mklink.*/J.*ProgDataAdobe.*U:\\") { throw "[4/7] Hiányzó mklink /D (W:\ vagy U:\) junction parancs a cmd.log-ból!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
           if ($ctxt -notmatch "Set-Service.*VirtioFsSvc.*Disabled") { throw "Régi VirtioFsSvc letiltása hiányzik a cmd.log-ból!" }
           foreach ($vtag in @("win_static","creative_assets","win_apps","adobe_scratch","render_cache","creative_projects")) {
@@ -1294,7 +1294,7 @@ jobs:
           $failCalls = @(Get-Content $lctlFailLog -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
           if ($failCalls.Count -lt 6) { throw "symbiont-mount-virtiofs.cmd negatív ág nem próbálta meg mind a 6 mountot: $($failCalls.Count)" }
           Write-Host "OK [RT-6b] Valódi cmd.exe /c symbiont-mount-virtiofs.cmd (6x launchctl + wait_drives + boot-init + fail non-hang) zöld!"
-          # [RT-6c] Valódi Windows kernel-teszt (0 mock): 2x 20MB diskpart VHD -> symbiont-boot-init.ps1 online+P:/Q: + mklink /J + valódi Registry
+          # [RT-6c] Valódi Windows kernel-teszt (0 mock): 2x 20MB diskpart VHD -> symbiont-boot-init.ps1 online+P:/Q: + mklink /D + valódi Registry
           $vhd1 = Join-Path $sb "zram_pagefile.vhd"; $vhd2 = Join-Path $sb "zram_scratch.vhd"
           $dpCreate = @"
           create vdisk file="$vhd1" maximum=20 type=fixed
@@ -1324,7 +1324,7 @@ jobs:
           $jSrc = Join-Path $sb "j_target"; $jLnk = Join-Path $sb "j_link"
           New-Item -ItemType Directory -Path $jSrc -Force | Out-Null
           Set-Content -Path (Join-Path $jSrc "ok.txt") -Value "symbiont"
-          cmd.exe /c "mklink /J `"$jLnk`" `"$jSrc`"" | Out-Null
+          cmd.exe /c "mklink /D `"$jLnk`" `"$jSrc`"" | Out-Null
           if (-not (((Get-Item $jLnk -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Get-Content (Join-Path $jLnk "ok.txt")) -eq "symbiont")) { throw "RT-6c valódi NTFS junction hiba!" }
           $regTest = "HKCU:\Software\SymbiontCITest"
           New-Item -Path $regTest -Force | Out-Null

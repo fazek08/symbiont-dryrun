@@ -438,8 +438,7 @@ class SymbiontHostDaemon:
             res = await self._qmp_raw_exec({"execute": "query-balloon"})
             actual = int(res.get("return", {}).get("actual", 0))
             if actual >= BASE_RAM_BYTES:
-                floor_bytes = self._effective_ram_floor() if min_bytes is None else min_bytes
-                clamped = max(floor_bytes, min(MAX_RAM_BYTES, (actual // STEP_BYTES) * STEP_BYTES))
+                clamped = max(BASE_RAM_BYTES, min(MAX_RAM_BYTES, (actual // STEP_BYTES) * STEP_BYTES))
                 self.target_ram_bytes = clamped
                 self.pre_hollow_ram_bytes = max(self.pre_hollow_ram_bytes, clamped)
             else:
@@ -452,9 +451,9 @@ class SymbiontHostDaemon:
             self._stage3_paused = False
             self._reset_stage3_watchdog()
             try:
-                st_res = await self.qmp_cmd({"execute": "query-status"})
+                st_res = await self._qmp_raw_exec({"execute": "query-status"})
                 if st_res.get("return", {}).get("status") == "paused":
-                    await self.qmp_cmd({"execute": "cont"})
+                    await self._qmp_raw_exec({"execute": "cont"})
             except Exception:
                 pass
             self._write_status()
@@ -475,7 +474,8 @@ class SymbiontHostDaemon:
             return res
 
     async def set_balloon_bytes(self, new_bytes: int, wait_ack: bool = False, min_bytes: int | None = None) -> None:
-        clamped = max(BASE_RAM_BYTES, min(MAX_RAM_BYTES, (new_bytes // STEP_BYTES) * STEP_BYTES))
+        floor_bytes = self._effective_ram_floor() if min_bytes is None else min_bytes
+        clamped = max(floor_bytes, min(MAX_RAM_BYTES, (new_bytes // STEP_BYTES) * STEP_BYTES))
         self.target_ram_bytes = clamped
         self._write_status()
         await self.qmp_cmd({"execute": "balloon", "arguments": {"value": clamped}})

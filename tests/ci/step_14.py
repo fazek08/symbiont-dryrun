@@ -78,6 +78,44 @@ if True:
             subprocess.run(["sudo", "umount", str(iso_mnt)], check=False)
         ef = json.loads((groot / "etc/gpupv-flags.json").read_text(encoding="utf-8"))
         assert any("mem-path=/proc/self/fd/12" in x for x in ef) and any("/run/symbiont/run/vgpu.sock" in x for x in ef), ef
+        # --gh-vm <NAME> (Guesthouse v0.21 `guesthouse-vm command`) + fallback runtime teszt
+        _ghvm_body = "\n".join([
+            "cat <<'GH_EOF'",
+            "#!/usr/bin/env bash",
+            "mkdir -p /run/user/1000/guesthouse/run",
+            "GUESTHOUSE_RAM=16G GUESTHOUSE_RAM_FILE=/dev/shm/gpupv-ram.standalone GUESTHOUSE_WINDOW_FILE=/dev/shm/gpupv-window.standalone guesthouse-daemon &",
+            "/home/test/.local/lib/guesthouse/current/qemu/build/qemu-system-x86_64 \\",
+            "  -machine q35,smm=on,memory-backend=ram0 \\",
+            "  -object memory-backend-file,id=ram0,size=16G,mem-path=/dev/shm/gpupv-ram.standalone,share=on \\",
+            "  -device vmbus-bridge,mmio-base=0x10000000000,mmio-size=0x1000000000 \\",
+            "  -device hv-timesync \\",
+            "  -chardev socket,id=gpg,path=/run/user/1000/guesthouse/run-1/global.sock,reconnect-ms=500 \\",
+            "  -object memory-backend-file,id=gpio,size=64G,mem-path=/dev/shm/gpupv-window.standalone,share=on \\",
+            "  -device gpupv-global,chardev=gpg,instanceid=711dad3a-73ce-468b-90a9-ede6906841b2,iomem=gpio,iomem-base=0x10000000000 \\",
+            "  -chardev socket,id=gpv,path=/run/user/1000/guesthouse/run-1/vgpu.sock \\",
+            "  -device gpupv-vgpu,chardev=gpv,instanceid=7a1e2f30-4c55-4d6e-9f10-0123456789ab \\",
+            "  -device gpupv-render,channel=7a1e2f30-4c55-4d6e-9f10-0123456789ab,hostcaps=1,version=43",
+            "GH_EOF",
+        ])
+        _mk_g("guesthouse-vm", _ghvm_body)
+        (groot / "etc/gpupv-flags.json").unlink(missing_ok=True)
+        r_ghvm = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--gh-vm", "win11"], capture_output=True, text=True, timeout=15)
+        assert r_ghvm.returncode == 0, f"guesthouse-import --gh-vm E2E hiba:\n{r_ghvm.stdout}\n{r_ghvm.stderr}"
+        ef_vm = json.loads((groot / "etc/gpupv-flags.json").read_text(encoding="utf-8"))
+        ef_vm_s = " ".join(ef_vm)
+        assert "vmbus-bridge,mmio-base=0x10000000000,mmio-size=0x1000000000" in ef_vm, ef_vm
+        assert "hv-timesync" in ef_vm, ef_vm
+        assert any("id=gpio" in x and "mem-path=/proc/self/fd/12" in x for x in ef_vm), ef_vm
+        assert any("id=gpg" in x and "path=/run/symbiont/run/global.sock" in x and x.count("reconnect-ms=") == 1 for x in ef_vm), ef_vm
+        assert any("id=gpv" in x and "path=/run/symbiont/run/vgpu.sock,reconnect-ms=500" in x for x in ef_vm), ef_vm
+        assert any("gpupv-render" in x and "hostcaps=1,version=43" in x for x in ef_vm), ef_vm
+        assert "id=ram0" not in ef_vm_s and "gpupv-ram" not in ef_vm_s, f"ram0 szivárgott a gpupv-flags.json-ba: {ef_vm}"
+        _mk_g("guesthouse-vm", 'echo "machine not installed" >&2; exit 1')
+        r_ghvm_fail = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--gh-vm", "win11"], capture_output=True, text=True, timeout=15)
+        assert r_ghvm_fail.returncode != 0, "Hibázó guesthouse-vm command (--iso/--gh-cmd nélkül) nem térhet vissza 0-val!"
+        r_ghvm_fb = subprocess.run(["sudo", "env", f"PATH={gpath}", "bash", str(gh_file), "--gh-vm", "win11", "--iso", str(win_iso), "--gh-cmd", gcmd], capture_output=True, text=True, timeout=20)
+        assert r_ghvm_fb.returncode == 0 and "visszalépés" in r_ghvm_fb.stderr, f"guesthouse-vm -> /proc/cmdline fallback hiba:\n{r_ghvm_fb.stdout}\n{r_ghvm_fb.stderr}"
+        print("OK guesthouse-import.sh --gh-vm (guesthouse-vm command v0.21 + fail + cmdline fallback) zöld!")
         print("OK guesthouse-import.sh teljes bash wrapper (580 FAIL + --iso FAIL + E2E pgrep/ISO/symlink) zöld!")
         subprocess.run(["sudo", "rm", "-rf", str(groot)], check=False)
 

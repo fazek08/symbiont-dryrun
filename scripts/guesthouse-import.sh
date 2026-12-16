@@ -27,18 +27,24 @@ FLAGS_JSON="/etc/symbiont/gpupv-flags.json"
 WIN_ISO=""
 GH_CMD=""
 GH_DISK=""
+GH_VM=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --iso)     WIN_ISO="${2:?Hiányzó érték a --iso kapcsolóhoz}"; shift 2 ;;
         --gh-cmd)  GH_CMD="${2:?Hiányzó érték a --gh-cmd kapcsolóhoz}"; shift 2 ;;
         --gh-disk) GH_DISK="${2:?Hiányzó érték a --gh-disk kapcsolóhoz}"; shift 2 ;;
+        --gh-vm) GH_VM="${2:?Hiányzó érték a --gh-vm kapcsolóhoz}"; shift 2 ;;
         *) echo "Ismeretlen kapcsoló: $1" >&2; exit 1 ;;
     esac
 done
 
 [[ $EUID -eq 0 ]] || { echo "HIBA: Root jogosultság szükséges!" >&2; exit 1; }
-[[ -n "$WIN_ISO" && -f "$WIN_ISO" ]] || { echo "HIBA: Érvényes --iso útvonal megadása kötelező!" >&2; exit 1; }
+if [[ -z "$GH_VM" ]]; then
+    [[ -n "$WIN_ISO" && -f "$WIN_ISO" ]] || { echo "HIBA: Érvényes --iso útvonal (vagy --gh-vm <NÉV>) megadása kötelező!" >&2; exit 1; }
+elif [[ -n "$WIN_ISO" && ! -f "$WIN_ISO" ]]; then
+    echo "HIBA: A megadott --iso fájl nem létezik: ${WIN_ISO}" >&2; exit 1
+fi
 export WIN_ISO
 
 mkdir -p "$VM_DIR" "$SETUP_STAGE" "$(dirname "$FLAGS_JSON")"
@@ -95,6 +101,113 @@ if command -v mkisofs >/dev/null 2>&1; then
     else
         echo "[WARN] autounattend.xml nem található — a Windows telepítés kézi beavatkozást igényel."
     fi
+fi
+
+if [[ -n "$GH_VM" ]]; then
+    echo "=== Guesthouse v0.21 flag-kinyerés: guesthouse-vm command ${GH_VM} ==="
+    _run_gh_vm_command() {
+        local gh_vm_bin="" uhome="" cand=""
+        if command -v guesthouse-vm >/dev/null 2>&1; then
+            gh_vm_bin="$(command -v guesthouse-vm)"
+        elif [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+            uhome="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+            for cand in "${uhome}/.local/bin/guesthouse-vm" "${uhome}/.local/lib/guesthouse/current/guesthouse-vm"; do
+                if [[ -x "$cand" ]]; then
+                    gh_vm_bin="$cand"
+                    break
+                fi
+            done
+        fi
+        [[ -n "$gh_vm_bin" ]] || return 127
+        if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" && -z "${GUESTHOUSE_STORE:-}" ]]; then
+            sudo -u "$SUDO_USER" -H env PATH="$PATH" "$gh_vm_bin" command "$GH_VM"
+        else
+            "$gh_vm_bin" command "$GH_VM"
+        fi
+    }
+
+    GH_VM_SCRIPT=""
+    if GH_VM_SCRIPT="$(_run_gh_vm_command)"; then
+        if GH_VM_SCRIPT="$GH_VM_SCRIPT" python3 - "$FLAGS_JSON" <<'PY'
+import json, os, re, shlex, sys
+
+out_path = sys.argv[1]
+raw = os.environ.get("GH_VM_SCRIPT", "")
+joined = re.sub(r"\\\r?\n", " ", raw)
+
+args = None
+for line in joined.splitlines():
+    s = line.strip()
+    if not s or s.startswith("#"):
+        continue
+    try:
+        toks = shlex.split(s, comments=True)
+    except ValueError:
+        continue
+    for idx, tok in enumerate(toks):
+        if os.path.basename(tok) == "qemu-system-x86_64":
+            args = toks[idx:]
+            break
+    if args:
+        break
+
+if not args:
+    sys.stderr.write("HIBA: Nem található qemu-system-x86_64 parancs a guesthouse-vm command kimenetében.\n")
+    sys.exit(1)
+
+keywords = ("vmbus", "dxgkrnl", "gpupv", "guesthouse", "frames.sock", "gpio", "iomem", "hv-timesync")
+extracted = []
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg in ("-device", "-object", "-chardev", "-acpitable", "-global") and i + 1 < len(args):
+        val = args[i + 1]
+        low = val.lower()
+        if any(k in low for k in keywords) and "id=ram0" not in low and "size=48g" not in low and "gpupv-ram" not in low:
+            val = re.sub(r"[^=,\s]+/run(?:-\d+)?/(vgpu|global|render|frames)\.sock", r"/run/symbiont/run/\1.sock", val)
+            if "id=gpio" in val:
+                if "mem-path=" in val:
+                    val = re.sub(r"mem-path=[^,]+", "mem-path=/proc/self/fd/12", val)
+                else:
+                    val = "memory-backend-file,id=gpio,size=64G,mem-path=/proc/self/fd/12,share=on"
+            elif "id=gpg" in val:
+                val = re.sub(r"\b(?:fd=\d+|path=[^,]+)", "path=/run/symbiont/run/global.sock", val)
+                if "reconnect-ms=" not in val:
+                    val += ",reconnect-ms=500"
+            elif "id=gpv" in val:
+                val = re.sub(r"\b(?:fd=\d+|path=[^,]+)", "path=/run/symbiont/run/vgpu.sock", val)
+                if "reconnect-ms=" not in val:
+                    val += ",reconnect-ms=500"
+            extracted.extend([arg, val])
+        i += 2
+        continue
+    i += 1
+
+joined_ext = " ".join(extracted)
+if "vmbus-bridge" not in joined_ext or "gpupv-" not in joined_ext:
+    sys.stderr.write(f"HIBA: Hiányos GPU-PV flagek a guesthouse-vm command kimenetéből: {extracted}\n")
+    sys.exit(1)
+
+tmp_path = out_path + ".tmp"
+with open(tmp_path, "w", encoding="utf-8") as out:
+    json.dump(extracted, out, indent=2)
+os.replace(tmp_path, out_path)
+print(f"[OK] {len(extracted)//2} Guesthouse v0.21 QEMU paraméter elmentve (guesthouse-vm command): {out_path}")
+PY
+        then
+            echo "=================================================================="
+            echo " Guesthouse v0.21 flag-import kész! Indítsd a VM szolgáltatást:"
+            echo "   sudo systemctl enable --now symbiont-vm.service"
+            echo "=================================================================="
+            exit 0
+        fi
+    fi
+
+    if [[ -z "$GH_CMD" && -z "$WIN_ISO" ]]; then
+        echo "HIBA: A 'guesthouse-vm command ${GH_VM}' sikertelen (telepítsd és indítsd el egyszer a VM-et a Guesthouse-ban, vagy adj meg --iso/--gh-cmd fallbacket)." >&2
+        exit 1
+    fi
+    echo "[WARN] guesthouse-vm command sikertelen — visszalépés élő /proc/\$QEMU_PID/cmdline kinyerésre." >&2
 fi
 
 GH_WRAPPER_PID=""

@@ -443,9 +443,17 @@ async def run_tests():
             daemon.unfocused_since = time.monotonic() - 65.0
             await stage_fn()
             assert daemon.stage2_done and not daemon.stage3_done, "Stage 2 (60s Hollow Tile) nem futott le!"
-            daemon.unfocused_since = time.monotonic() - 905.0
-            await stage_fn()
-            assert daemon.stage3_done, "Stage 3 (900s S3) nem futott le!"
+            daemon.last_expansion_time = 0.0
+            daemon.guest_free_bytes = 4 * 1024**3
+            daemon._reset_stage3_watchdog()
+            _orig_s3_int, _orig_s3_qc = mod.STAGE3_WATCHDOG_INTERVAL_SEC, mod.STAGE3_QUIET_CHECKS
+            mod.STAGE3_WATCHDOG_INTERVAL_SEC, mod.STAGE3_QUIET_CHECKS = 0.0, 1
+            try:
+                daemon.unfocused_since = time.monotonic() - 905.0
+                await stage_fn()
+                assert daemon.stage3_done, f"Stage 3 (900s) nem futott le! reason={daemon._stage3_watchdog_reason}"
+            finally:
+                mod.STAGE3_WATCHDOG_INTERVAL_SEC, mod.STAGE3_QUIET_CHECKS = _orig_s3_int, _orig_s3_qc
         assert c6_calls[-1] is False and cpu_calls[-1] == "0-13,16-29", f"Stage 1 mellékhatás hibás: c6={c6_calls[-1]}, cpu={cpu_calls[-1]}"
         assert "HOLLOW_TILE" in guest_ctrls, f"Stage 2 nem küldött HOLLOW_TILE-t: {guest_ctrls}"
         await daemon.on_focus_in()
@@ -458,22 +466,34 @@ async def run_tests():
         _eq_dir = _eq_root / "nitro/render_cache/export_queue"
         _eq_dir.mkdir(parents=True, exist_ok=True)
         (_eq_dir / "active.mov").write_bytes(b"MOV")
-        _orig_p_eq = mod.Path
-        mod.Path = lambda arg: (_eq_root / str(arg).lstrip("/")) if str(arg).startswith("/nitro/render_cache") else _orig_p_eq(arg)
+        _orig_eq_dir = mod.EXPORT_QUEUE_DIR
+        _orig_s3_int, _orig_s3_qc = mod.STAGE3_WATCHDOG_INTERVAL_SEC, mod.STAGE3_QUIET_CHECKS
+        _orig_s3_mode = os.environ.get("SYMBIONT_STAGE3_MODE")
+        mod.EXPORT_QUEUE_DIR = _eq_dir
+        mod.STAGE3_WATCHDOG_INTERVAL_SEC, mod.STAGE3_QUIET_CHECKS = 0.0, 1
+        os.environ["SYMBIONT_STAGE3_MODE"] = "s3"
         try:
             daemon.focused = False
             daemon.stage1_done = True
             daemon.stage2_done = True
             daemon.stage3_done = False
+            daemon.last_expansion_time = 0.0
+            daemon.guest_free_bytes = 4 * 1024**3
+            daemon._reset_stage3_watchdog()
             daemon.unfocused_since = time.monotonic() - 950.0
             guest_ctrls.clear()
             await daemon.lifecycle_tick()
             assert daemon.stage3_done is False and "SLEEP_S3" not in guest_ctrls, "Nem üres export_queue mellett lefutott a Stage 3 S3!"
             (_eq_dir / "active.mov").unlink()
             await daemon.lifecycle_tick()
-            assert daemon.stage3_done is True and "SLEEP_S3" in guest_ctrls, "Üres export_queue mellett sem futott le a Stage 3 S3!"
+            assert daemon.stage3_done is True and "SLEEP_S3" in guest_ctrls, f"Üres export_queue mellett sem futott le a Stage 3 S3! reason={daemon._stage3_watchdog_reason}"
         finally:
-            mod.Path = _orig_p_eq
+            mod.EXPORT_QUEUE_DIR = _orig_eq_dir
+            mod.STAGE3_WATCHDOG_INTERVAL_SEC, mod.STAGE3_QUIET_CHECKS = _orig_s3_int, _orig_s3_qc
+            if _orig_s3_mode is None:
+                os.environ.pop("SYMBIONT_STAGE3_MODE", None)
+            else:
+                os.environ["SYMBIONT_STAGE3_MODE"] = _orig_s3_mode
 
         daemon.focused = False
         daemon.stage1_done = True

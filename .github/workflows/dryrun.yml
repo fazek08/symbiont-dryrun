@@ -355,13 +355,22 @@ jobs:
           trap cleanup_zram EXIT
 
           for d in 0 1; do
+            sudo swapoff "/dev/zram${d}" 2>/dev/null || true
+            sudo udevadm settle --timeout=5 2>/dev/null || true
+            for _try in $(seq 1 20); do echo 1 | sudo tee "/sys/block/zram${d}/reset" >/dev/null 2>&1 && break; sleep 0.1; done
             if [[ -f "/sys/block/zram${d}/recomp_algorithm" ]]; then
               echo "algo=zstd priority=1" | sudo tee "/sys/block/zram${d}/recomp_algorithm" >/dev/null
               grep -q "zstd" "/sys/block/zram${d}/recomp_algorithm"
             else
               echo "::warning::zram${d}/recomp_algorithm nem elérhető a runner kernelben (CONFIG_ZRAM_MULTI_COMP=n)"
             fi
-            if [[ "$d" == "0" && -f /sys/block/zram0/backing_dev ]]; then truncate -s 16M /tmp/zram_wb.img; LO_WB=$(sudo losetup --find --show /tmp/zram_wb.img); echo "$LO_WB" | sudo tee /sys/block/zram0/backing_dev >/dev/null; grep -q "$(basename "$LO_WB")" /sys/block/zram0/backing_dev; fi
+            if [[ "$d" == "0" && -f /sys/block/zram0/backing_dev ]]; then
+              truncate -s 16M /tmp/zram_wb.img
+              LO_WB=$(sudo losetup --find --show /tmp/zram_wb.img)
+              sudo udevadm settle --timeout=5 2>/dev/null || true
+              for _try in $(seq 1 20); do echo "$LO_WB" | sudo tee /sys/block/zram0/backing_dev >/dev/null 2>&1 && break; sleep 0.1; done
+              grep -q "$(basename "$LO_WB")" /sys/block/zram0/backing_dev
+            fi
             echo "lz4" | sudo tee "/sys/block/zram${d}/comp_algorithm" >/dev/null
             echo "64M" | sudo tee "/sys/block/zram${d}/disksize" >/dev/null
           done

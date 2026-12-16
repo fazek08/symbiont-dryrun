@@ -329,6 +329,7 @@ def run_lifecycle_loop(
     sync_script: str = "/usr/local/bin/symbiont-zfs-sync.sh",
     on_save_s4=save_zram_s4_state,
     on_clear_s4=clear_zram_s4_state,
+    virtiofsd_procs=None,
 ) -> int:
     qmp_sock.settimeout(0.2)
     stop_dispatched = False
@@ -360,6 +361,15 @@ def run_lifecycle_loop(
         return False
 
     while qemu.poll() is None:
+        if virtiofsd_procs:
+            virtiofsd_watchdog(virtiofsd_procs)
+        for _ev in list(pending_events):
+            if isinstance(_ev, dict) and _ev.get("event") == "GUEST_PANICKED":
+                try:
+                    (run_dir / "guest-panicked").write_text(f"{int(time.time())} GUEST_PANICKED\n", encoding="utf-8")
+                except OSError:
+                    pass
+                pending_events.remove(_ev)
         if is_stop_requested() and not stop_dispatched:
             stop_dispatched = True
             stop_started_at = time.monotonic()

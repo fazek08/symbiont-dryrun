@@ -137,7 +137,7 @@ $initLines = @(
     '            }',
     '        }',
     '    }',
-    '    if (-not (Test-Path $LinkPath)) { cmd /c "mklink /J `"$LinkPath`" `"$TargetRoot`"" | Out-Null }',
+    '    if (-not (Test-Path $LinkPath)) { cmd /c "mklink /D `"$LinkPath`" `"$TargetRoot`"" | Out-Null }',
     '}',
     'Move-ToJunction -LinkPath "C:\Program Files\Adobe" -TargetRoot "W:\"',
     'Move-ToJunction -LinkPath "C:\ProgramData\Adobe" -TargetRoot "U:\"',

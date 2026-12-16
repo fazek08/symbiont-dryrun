@@ -196,6 +196,17 @@ class SymbiontHostDaemon:
             pass
 
     @staticmethod
+    def _mark_zram_idle() -> None:
+        zroot = Path(os.environ.get("SYMBIONT_ZRAM_SYS_ROOT", "/sys/block"))
+        for idx in (0, 1, 2, 3):
+            idle_f = zroot / f"zram{idx}" / "idle"
+            if idle_f.exists():
+                try:
+                    idle_f.write_text("all")
+                except OSError:
+                    pass
+
+    @staticmethod
     def _recompress_idle_zram() -> None:
         for idx in (0, 1, 2, 3):
             recomp = Path(f"/sys/block/zram{idx}/recompress")
@@ -410,6 +421,8 @@ class SymbiontHostDaemon:
                     self.qmp_reader = None
                     return {}
                 data = json.loads(line.decode())
+                if data.get("event") == "GUEST_PANICKED":
+                    asyncio.create_task(self._handle_guest_panicked(str(data.get("data", {}))))
                 if "return" in data or "error" in data:
                     return data
         except Exception:
@@ -743,12 +756,17 @@ class SymbiontHostDaemon:
             pass
         if shutil.which("notify-send"):
             try:
+                ns_kw: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+                if os.geteuid() == 0 and Path("/run/user/1000/bus").exists():
+                    ns_env = dict(os.environ)
+                    ns_env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/1000/bus"
+                    ns_env["XDG_RUNTIME_DIR"] = "/run/user/1000"
+                    ns_kw.update({"env": ns_env, "user": 1000, "group": 1000})
                 subprocess.Popen(
                     ["notify-send", "-u", urgency, f"Symbiont: {title}", body],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    **ns_kw,
                 )
-            except OSError:
+            except (OSError, PermissionError):
                 pass
         self._write_status()
         return True
@@ -835,6 +853,15 @@ class SymbiontHostDaemon:
             await asyncio.to_thread(self._recompress_idle_zram)
 
     @staticmethod
+    def _parse_sas_temp_c(text: str) -> float | None:
+        for ln in text.splitlines():
+            if "Current Drive Temperature" in ln:
+                parts = ln.split(":", 1)[1].strip().split()
+                if parts and parts[0].isdigit():
+                    return float(parts[0])
+        return None
+
+    @staticmethod
     def _sample_zfs_and_thermals() -> list[tuple[str, str, str]]:
         """ZFS pool health + Special VDEV % + X99 coretemp / SAS drivetemp ellenőrzés."""
         issues: list[tuple[str, str, str]] = []
@@ -873,6 +900,22 @@ class SymbiontHostDaemon:
                     if is_hdd and temp_c >= THERMAL_HDD_WARN_C:
                         issues.append(("thermal_hdd", "SAS HDD Hőriasztás", f"{name}: {temp_c:.1f}°C (>= {THERMAL_HDD_WARN_C:.0f}°C)"))
                         break
+        if not any(k == "thermal_hdd" for k, _, _ in issues):
+            tool = shutil.which("sg_logs") or shutil.which("smartctl")
+            if tool:
+                devs = [d.strip() for d in os.environ.get("SYMBIONT_SAS_DEVS", "").split(",") if d.strip()]
+                if not devs and Path("/dev/disk/by-id").is_dir():
+                    devs = [str(p) for p in sorted(Path("/dev/disk/by-id").glob("scsi-*")) if "-part" not in p.name][:16]
+                for dev in devs:
+                    try:
+                        cmd = [tool, "-p", "0x0d", dev] if tool.endswith("sg_logs") else [tool, "-A", dev]
+                        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2.0)
+                        tc = SymbiontHostDaemon._parse_sas_temp_c(out)
+                        if tc is not None and tc >= THERMAL_HDD_WARN_C:
+                            issues.append(("thermal_hdd", "SAS HDD Hőriasztás", f"{Path(dev).name}: {tc:.1f}°C (>= {THERMAL_HDD_WARN_C:.0f}°C)"))
+                            break
+                    except Exception:
+                        continue
         return issues
 
     async def _run_watchdogs_tick(self) -> None:
@@ -968,6 +1011,7 @@ class SymbiontHostDaemon:
         # 1. FÁZIS (1.0s): Ring 0 C6 engedélyezés + Compute slice-ok bővítése 14C/28T-re (I/O 14,15,30,31 szabadon marad)
         if idle_sec >= 1.0 and not self.stage1_done:
             self.stage1_done = True
+            asyncio.create_task(asyncio.to_thread(self._mark_zram_idle))
             self.set_ring0_c6_disable(False)
             self.set_compute_slices_cpus("0-13,16-29")
 
@@ -1233,6 +1277,7 @@ class SymbiontHostDaemon:
         focus_srv = await asyncio.start_unix_server(self.handle_focus_client, path=str(FOCUS_SOCK))
         ctrl_srv = await asyncio.start_unix_server(self.handle_ctrl_client, path=str(GUEST_CTRL_SOCK))
         self._servers = [focus_srv, ctrl_srv]
+        _sd_notify("READY=1")
 
         for sock in (FOCUS_SOCK, GUEST_CTRL_SOCK):
             if os.geteuid() == 0:

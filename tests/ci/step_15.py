@@ -1089,3 +1089,65 @@ async def _test_full_watchdogs_24():
     print("OK [7I] Mind a 6 watchdog (Xid, sd_notify, virtiofsd, pvpanic/HB, VRAM >90%, ZFS/hő) zöld!")
 
 asyncio.run(_test_full_watchdogs_24())
+# 7J. Patch 25 teszt: ZRAM idle jelölés, QMP GUEST_PANICKED, SAS hőmérséklet, run() READY=1, mklink /D + UTF-8 BOM
+async def _test_patch25_fixes():
+    import importlib.util as _ilu, json as _json, os as _os, pathlib as _pl, tempfile as _tf
+    _spec = _ilu.spec_from_file_location("dm_p25", str(_pl.Path("daemon/symbiont-host-daemon.py")))
+    _dm = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_dm)
+
+    with _tf.TemporaryDirectory(prefix="symbiont-p25-") as _td:
+        _tdir = _pl.Path(_td)
+        _dm.RUN_DIR = _tdir
+        _dm.STATUS_FILE = _tdir / "status.json"
+        _dm.PANIC_FLAG_FILE = _tdir / "guest-panicked"
+        _dm.ALERT_COOLDOWN_SEC = 0.0
+
+        # 1) _mark_zram_idle() valóban "all"-t ír a zram idle fájlba
+        _zroot = _tdir / "sys_block"
+        for _i in (0, 1, 2, 3):
+            (_zroot / f"zram{_i}").mkdir(parents=True)
+            (_zroot / f"zram{_i}" / "idle").write_text("", encoding="utf-8")
+        _os.environ["SYMBIONT_ZRAM_SYS_ROOT"] = str(_zroot)
+        try:
+            _dm.SymbiontHostDaemon._mark_zram_idle()
+            for _i in (0, 1, 2, 3):
+                assert (_zroot / f"zram{_i}" / "idle").read_text(encoding="utf-8") == "all"
+        finally:
+            _os.environ.pop("SYMBIONT_ZRAM_SYS_ROOT", None)
+
+        # 2) _qmp_raw_exec() elkapja a GUEST_PANICKED eseményt
+        d = _dm.SymbiontHostDaemon()
+        class _FakeReader:
+            def __init__(self, lines): self._lines = list(lines)
+            async def readline(self): return self._lines.pop(0) if self._lines else b""
+        class _FakeWriter:
+            def write(self, _b): pass
+            async def drain(self): pass
+            def close(self): pass
+        d.qmp_reader = _FakeReader([
+            b'{"event": "GUEST_PANICKED", "data": {"action": "pause"}}\n',
+            b'{"return": {}}\n',
+        ])
+        d.qmp_writer = _FakeWriter()
+        res = await d._qmp_raw_exec({"execute": "query-status"})
+        await asyncio.sleep(0.02)
+        assert "return" in res and d._guest_panicked is True and _dm.PANIC_FLAG_FILE.exists()
+
+        # 3) SAS hőmérséklet parszolás (smartctl / sg_logs formátum)
+        t_c = _dm.SymbiontHostDaemon._parse_sas_temp_c("Current Drive Temperature:     58 C\nDrive Trip Temperature: 65 C\n")
+        assert t_c == 58.0, t_c
+
+    d_src = _pl.Path("daemon/symbiont-host-daemon.py").read_text(encoding="utf-8")
+    assert '_sd_notify("READY=1")' in d_src[d_src.index("async def run("):], "run() READY=1 hiányzik!"
+    assert "DBUS_SESSION_BUS_ADDRESS" in d_src, "notify-send user D-Bus hiányzik!"
+    gs_p = _pl.Path("guest/guest-setup.ps1")
+    if gs_p.is_file():
+        gs_raw = gs_p.read_bytes()
+        assert gs_raw.startswith(b"\xef\xbb\xbf"), "guest-setup.ps1 UTF-8 BOM elveszett!"
+        gs_txt = gs_raw.decode("utf-8-sig")
+        assert "mklink /D" in gs_txt and "mklink /J" not in gs_txt, "guest-setup.ps1 még mklink /J-t használ!"
+    ql_src = _pl.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+    assert "GUEST_PANICKED" in ql_src, "qemu-launch.py GUEST_PANICKED kezelés hiányzik!"
+    print("OK [7J] Patch 25 (ZRAM idle, QMP GUEST_PANICKED, SAS temp, run READY=1, user D-Bus, mklink /D) zöld!")
+
+asyncio.run(_test_patch25_fixes())

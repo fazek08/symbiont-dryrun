@@ -10,6 +10,27 @@ Symbiont V6.0 Guesthouse - Production QEMU & Guesthouse Daemon Launcher
 
 from concurrent.futures import ThreadPoolExecutor
 import glob
+
+_DEAD_VIRTIOFSD_PIDS: set[int] = set()
+
+def virtiofsd_watchdog(procs: list) -> list[int]:
+    """Figyeli a 6x virtiofsd PID-et; váratlan kilépésnél CRITICAL log + desktop alert."""
+    newly_dead: list[int] = []
+    for p in procs:
+        pid = getattr(p, "pid", None)
+        if pid is None or pid in _DEAD_VIRTIOFSD_PIDS:
+            continue
+        rc = p.poll()
+        if rc is not None:
+            _DEAD_VIRTIOFSD_PIDS.add(pid)
+            newly_dead.append(pid)
+            msg = f"CRITICAL: virtiofsd (PID {pid}) váratlanul leállt (rc={rc})!"
+            print(msg, file=sys.stderr, flush=True)
+            try:
+                subprocess.Popen(["logger", "-t", "symbiont-watchdog", msg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+    return newly_dead
 import json
 import os
 import pwd
@@ -255,6 +276,7 @@ def build_qemu_cmd(
         "-m", mem,
         "-object", f"memory-backend-file,id=ram0,size={mem},mem-path=/proc/self/fd/13,share=on,prealloc=off",
         "-device", "virtio-balloon-pci,id=balloon0,free-page-reporting=on,deflate-on-oom=on",
+        "-device", "pvpanic",
         "-rtc", "base=utc,driftfix=slew",
         "-object", "iothread,id=iothread-sas",
         "-object", "iothread,id=iothread-scratch",
@@ -343,12 +365,17 @@ def run_lifecycle_loop(
             stop_started_at = time.monotonic()
             try:
                 st = qmp_exec(qmp_sock, qmp_buf, {"execute": "query-status"}, pending_events).get("return", {}).get("status", "")
-                if st == "suspended":
+                if st == "paused":
+                    qmp_exec(qmp_sock, qmp_buf, {"execute": "cont"}, pending_events)
+                    time.sleep(0.2)
+                elif st == "suspended":
                     qmp_exec(qmp_sock, qmp_buf, {"execute": "system_wakeup"}, pending_events)
                     time.sleep(0.5)
             except Exception:
                 pass
-            s4_sent = send_guest_line(b"PREPARE_S4\n")
+            panic_flag = Path(os.environ.get("SYMBIONT_RUN_DIR", "/run/symbiont")) / "guest-panicked"
+            enable_s4 = (not panic_flag.exists()) and os.environ.get("SYMBIONT_ENABLE_S4", "1").strip().lower() not in ("0", "false", "off", "no")
+            s4_sent = send_guest_line(b"PREPARE_S4\n") if enable_s4 else False
             if s4_sent:
                 try:
                     base_bytes = 8 * 1024**3

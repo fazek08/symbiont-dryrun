@@ -4,7 +4,8 @@ After=local-fs.target zfs.target systemd-modules-load.service
 Wants=local-fs.target
 
 [Service]
-Type=simple
+Type=notify
+WatchdogSec=30s
 Environment=PYTHONOPTIMIZE=1
 ExecStart=/usr/bin/python3 /usr/local/bin/symbiont-host-daemon.py
 Restart=always

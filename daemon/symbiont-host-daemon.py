@@ -57,6 +57,16 @@ EXPAND_COOLDOWN_SEC = 0.20
 
 RING0_CPUS = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
 
+DOCK_RAM_BYTES = int(os.environ.get("SYMBIONT_DOCK_RAM_MIB", "4096")) * 1024**2
+STAGE3_MODE_DEFAULT = "qmp_stop"
+EXPORT_QUEUE_DIR = Path(os.environ.get("SYMBIONT_EXPORT_QUEUE_DIR", "/nitro/render_cache/export_queue"))
+STAGE3_CPU_BUSY_PCT = float(os.environ.get("SYMBIONT_STAGE3_CPU_BUSY_PCT", "15.0"))
+STAGE3_GH_CPU_BUSY_PCT = float(os.environ.get("SYMBIONT_STAGE3_GH_CPU_BUSY_PCT", "10.0"))
+STAGE3_IO_BUSY_BPS = int(os.environ.get("SYMBIONT_STAGE3_IO_BUSY_BPS", str(2 * 1024 * 1024)))
+STAGE3_MEM_QUIET_SEC = float(os.environ.get("SYMBIONT_STAGE3_MEM_QUIET_SEC", "60.0"))
+STAGE3_QUIET_CHECKS = int(os.environ.get("SYMBIONT_STAGE3_QUIET_CHECKS", "2"))
+STAGE3_WATCHDOG_INTERVAL_SEC = float(os.environ.get("SYMBIONT_STAGE3_WATCHDOG_INTERVAL_SEC", "5.0"))
+
 
 def _escape_xdg_exec_arg(value: str) -> str:
     exec_escaped = (
@@ -71,6 +81,32 @@ def _escape_xdg_exec_arg(value: str) -> str:
     return exec_escaped.replace("\\", "\\\\")
 
 
+VRAM_PRESSURE_PCT = float(os.environ.get("SYMBIONT_VRAM_PRESSURE_PCT", "90.0"))
+VRAM_CHECK_INTERVAL_SEC = float(os.environ.get("SYMBIONT_VRAM_CHECK_INTERVAL_SEC", "4.0"))
+HEALTH_CHECK_INTERVAL_SEC = float(os.environ.get("SYMBIONT_HEALTH_CHECK_INTERVAL_SEC", "30.0"))
+THERMAL_CPU_WARN_C = float(os.environ.get("SYMBIONT_THERMAL_CPU_WARN_C", "85.0"))
+THERMAL_HDD_WARN_C = float(os.environ.get("SYMBIONT_THERMAL_HDD_WARN_C", "55.0"))
+SPECIAL_VDEV_WARN_PCT = float(os.environ.get("SYMBIONT_SPECIAL_VDEV_WARN_PCT", "85.0"))
+POST_CONT_HEARTBEAT_SEC = float(os.environ.get("SYMBIONT_POST_CONT_HEARTBEAT_SEC", "5.0"))
+ALERT_COOLDOWN_SEC = float(os.environ.get("SYMBIONT_ALERT_COOLDOWN_SEC", "300.0"))
+PANIC_FLAG_FILE = RUN_DIR / "guest-panicked"
+
+def _sd_notify(state: str) -> bool:
+    """Pure-stdlib systemd sd_notify (READY=1 / WATCHDOG=1 / STATUS=...)."""
+    addr = os.environ.get("NOTIFY_SOCKET", "").strip()
+    if not addr:
+        return False
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.connect(addr)
+            s.sendall(state.encode("utf-8"))
+        return True
+    except OSError:
+        return False
+
+
 class SymbiontHostDaemon:
     _last_manifest_mtime: float = 0.0
     _sync_lock = threading.Lock()
@@ -83,7 +119,21 @@ class SymbiontHostDaemon:
         self.stage1_done = False
         self.stage2_done = False
         self.stage3_done = False
+        self._stage3_paused = False
+        self._stage3_quiet_streak = 0
+        self._stage3_watchdog_reason: str | None = None
+        self._stage3_last_sample_ts: float = 0.0
+        self._stage3_prev_proc: dict[int, tuple[int, int]] = {}
         self._shrink_in_flight = False
+        self._safe_mode_xid = False
+        self._guest_panicked = False
+        self._kmsg_fd: int | None = None
+        self._last_sd_ping_ts = 0.0
+        self._last_vram_check_ts = 0.0
+        self._last_health_check_ts = 0.0
+        self._post_cont_deadline = 0.0
+        self._last_alert_ts: dict[str, float] = {}
+        self._watchdog_alerts: dict[str, str] = {}
 
         self._last_allow_wb: bool | None = None
         self._last_wb_flush_ts: float = 0.0
@@ -114,7 +164,7 @@ class SymbiontHostDaemon:
         if not QMP_SOCK.exists():
             return "STOPPED"
         if self.stage3_done:
-            return "S3_SLEEP"
+            return "PAUSED" if self._stage3_paused else "S3_SLEEP"
         if self.stage2_done:
             return "HOLLOW"
         if self.focused:
@@ -131,6 +181,11 @@ class SymbiontHostDaemon:
                 "guest_free_mib": self.guest_free_bytes // (1024 * 1024),
                 "mem_connected": self.mem_connected,
                 "ctrl_connected": self._ctrl_connected,
+            "stage3_mode": self._stage3_mode(),
+            "watchdog_defer": self._stage3_watchdog_reason,
+            "safe_mode_xid": self._safe_mode_xid,
+            "guest_panicked": self._guest_panicked,
+            "watchdog_alerts": dict(self._watchdog_alerts),
                 "updated_at": int(time.time()),
             }
             tmp = STATUS_FILE.with_suffix(".json.tmp")
@@ -383,7 +438,8 @@ class SymbiontHostDaemon:
             res = await self._qmp_raw_exec({"execute": "query-balloon"})
             actual = int(res.get("return", {}).get("actual", 0))
             if actual >= BASE_RAM_BYTES:
-                clamped = max(BASE_RAM_BYTES, min(MAX_RAM_BYTES, (actual // STEP_BYTES) * STEP_BYTES))
+                floor_bytes = self._effective_ram_floor() if min_bytes is None else min_bytes
+                clamped = max(floor_bytes, min(MAX_RAM_BYTES, (actual // STEP_BYTES) * STEP_BYTES))
                 self.target_ram_bytes = clamped
                 self.pre_hollow_ram_bytes = max(self.pre_hollow_ram_bytes, clamped)
             else:
@@ -393,7 +449,16 @@ class SymbiontHostDaemon:
             self.stage1_done = False
             self.stage2_done = False
             self.stage3_done = False
+            self._stage3_paused = False
+            self._reset_stage3_watchdog()
+            try:
+                st_res = await self.qmp_cmd({"execute": "query-status"})
+                if st_res.get("return", {}).get("status") == "paused":
+                    await self.qmp_cmd({"execute": "cont"})
+            except Exception:
+                pass
             self._write_status()
+            _sd_notify("READY=1")
             return True
         except Exception:
             self.qmp_reader = None
@@ -409,7 +474,7 @@ class SymbiontHostDaemon:
                 res = await self._qmp_raw_exec(payload)
             return res
 
-    async def set_balloon_bytes(self, new_bytes: int, wait_ack: bool = False) -> None:
+    async def set_balloon_bytes(self, new_bytes: int, wait_ack: bool = False, min_bytes: int | None = None) -> None:
         clamped = max(BASE_RAM_BYTES, min(MAX_RAM_BYTES, (new_bytes // STEP_BYTES) * STEP_BYTES))
         self.target_ram_bytes = clamped
         self._write_status()
@@ -509,24 +574,367 @@ class SymbiontHostDaemon:
     # ==========================================================================
     # FÓKUSZ-ÁLLAPOTGÉP ÉS 3-LÉPCSŐS ÉLETCIKLUS
     # ==========================================================================
+    @staticmethod
+    def _stage3_mode() -> str:
+        return os.environ.get("SYMBIONT_STAGE3_MODE", STAGE3_MODE_DEFAULT).strip().lower()
+
+    def _effective_ram_floor(self) -> int:
+        if not self.focused and not self._safe_mode_xid and (self.stage2_done or self.stage3_done):
+            return min(BASE_RAM_BYTES, max(2 * 1024**3, DOCK_RAM_BYTES))
+        return BASE_RAM_BYTES
+
+    def _reset_stage3_watchdog(self) -> None:
+        self._stage3_quiet_streak = 0
+        self._stage3_watchdog_reason = None
+        self._stage3_last_sample_ts = 0.0
+        self._stage3_prev_proc.clear()
+
+    @staticmethod
+    def _sample_vm_proc_activity() -> dict[int, tuple[str, int, int]]:
+        """O(1) /proc mintavétel kizárólag a VM folyamatokról (host Blender/ComfyUI ignorálva)."""
+        snap: dict[int, tuple[str, int, int]] = {}
+        proc_root = Path("/proc")
+        try:
+            entries = os.scandir(proc_root)
+        except OSError:
+            return snap
+        with entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                try:
+                    comm = (proc_root / entry.name / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+                except OSError:
+                    continue
+                if comm in ("win11-symbiont", "qemu-system-x86"):
+                    role = "qemu"
+                elif comm == "guesthouse-daem":
+                    role = "guesthouse"
+                elif comm == "virtiofsd":
+                    role = "virtiofsd"
+                else:
+                    continue
+
+                cpu_ticks = 0
+                if role in ("qemu", "guesthouse"):
+                    try:
+                        stat_txt = (proc_root / entry.name / "stat").read_text(encoding="utf-8", errors="ignore")
+                        rparen = stat_txt.rfind(")")
+                        if rparen != -1:
+                            fields = stat_txt[rparen + 2 :].split()
+                            if len(fields) > 12:
+                                cpu_ticks = int(fields[11]) + int(fields[12])
+                    except (OSError, ValueError):
+                        pass
+
+                write_bytes = 0
+                if role in ("qemu", "virtiofsd"):
+                    try:
+                        io_txt = (proc_root / entry.name / "io").read_text(encoding="utf-8", errors="ignore")
+                        for ln in io_txt.splitlines():
+                            if ln.startswith("write_bytes:"):
+                                write_bytes = int(ln.split(":", 1)[1].strip())
+                                break
+                    except (OSError, ValueError):
+                        pass
+
+                snap[pid] = (role, cpu_ticks, write_bytes)
+        return snap
+
+    def _export_queue_busy(self) -> bool:
+        try:
+            return EXPORT_QUEUE_DIR.is_dir() and any(EXPORT_QUEUE_DIR.iterdir())
+        except OSError:
+            return False
+
+    async def _check_stage3_watchdog(self) -> str | None:
+        """Előzetes aktivitás-watchdog QMP stop / S3 előtt. None = biztonságosan fagyasztható."""
+        now = time.monotonic()
+        if self._export_queue_busy():
+            self._stage3_quiet_streak = 0
+            self._stage3_watchdog_reason = "export_queue_nonempty"
+            return self._stage3_watchdog_reason
+
+        if self.last_expansion_time > 0.0 and (now - self.last_expansion_time) < STAGE3_MEM_QUIET_SEC:
+            self._stage3_quiet_streak = 0
+            self._stage3_watchdog_reason = "recent_ram_expansion"
+            return self._stage3_watchdog_reason
+
+        if self.mem_connected and self.guest_free_bytes < LOW_FREE_TRIGGER:
+            self._stage3_quiet_streak = 0
+            self._stage3_watchdog_reason = "guest_low_free_ram"
+            return self._stage3_watchdog_reason
+
+        if self._stage3_last_sample_ts > 0.0 and (now - self._stage3_last_sample_ts) < STAGE3_WATCHDOG_INTERVAL_SEC:
+            return self._stage3_watchdog_reason or "watchdog_interval_wait"
+
+        snap = await asyncio.to_thread(self._sample_vm_proc_activity)
+        if snap:
+            if self._stage3_last_sample_ts <= 0.0 or not self._stage3_prev_proc:
+                self._stage3_prev_proc = {pid: (ticks, wb) for pid, (_, ticks, wb) in snap.items()}
+                self._stage3_last_sample_ts = now
+                self._stage3_quiet_streak = 0
+                self._stage3_watchdog_reason = "watchdog_baseline"
+                return self._stage3_watchdog_reason
+
+            dt = max(0.001, now - self._stage3_last_sample_ts)
+            clk_tck = max(1, os.sysconf("SC_CLK_TCK"))
+            qemu_cpu_pct = 0.0
+            gh_cpu_pct = 0.0
+            vm_write_bps = 0.0
+
+            for pid, (role, ticks, wb) in snap.items():
+                prev = self._stage3_prev_proc.get(pid)
+                if prev is None:
+                    continue
+                prev_ticks, prev_wb = prev
+                d_ticks = max(0, ticks - prev_ticks)
+                d_wb = max(0, wb - prev_wb)
+                pct = (d_ticks / (clk_tck * dt)) * 100.0
+                if role == "qemu":
+                    qemu_cpu_pct += pct
+                    vm_write_bps += d_wb / dt
+                elif role == "guesthouse":
+                    gh_cpu_pct += pct
+                elif role == "virtiofsd":
+                    vm_write_bps += d_wb / dt
+
+            self._stage3_prev_proc = {pid: (ticks, wb) for pid, (_, ticks, wb) in snap.items()}
+            self._stage3_last_sample_ts = now
+
+            if qemu_cpu_pct >= STAGE3_CPU_BUSY_PCT:
+                self._stage3_quiet_streak = 0
+                self._stage3_watchdog_reason = f"qemu_cpu_busy({qemu_cpu_pct:.1f}%)"
+                return self._stage3_watchdog_reason
+            if gh_cpu_pct >= STAGE3_GH_CPU_BUSY_PCT:
+                self._stage3_quiet_streak = 0
+                self._stage3_watchdog_reason = f"gpupv_busy({gh_cpu_pct:.1f}%)"
+                return self._stage3_watchdog_reason
+            if vm_write_bps >= STAGE3_IO_BUSY_BPS:
+                self._stage3_quiet_streak = 0
+                self._stage3_watchdog_reason = f"vm_io_busy({vm_write_bps / (1024 * 1024):.1f}MiB/s)"
+                return self._stage3_watchdog_reason
+        else:
+            self._stage3_last_sample_ts = now
+
+        self._stage3_quiet_streak += 1
+        req_checks = max(1, STAGE3_QUIET_CHECKS)
+        if self._stage3_quiet_streak < req_checks:
+            self._stage3_watchdog_reason = f"quiet_confirm({self._stage3_quiet_streak}/{req_checks})"
+            return self._stage3_watchdog_reason
+
+        self._stage3_watchdog_reason = None
+        return None
+
+    def _emit_alert(self, key: str, title: str, body: str, urgency: str = "critical") -> bool:
+        now = time.monotonic()
+        if (now - self._last_alert_ts.get(key, -1e9)) < ALERT_COOLDOWN_SEC:
+            return False
+        self._last_alert_ts[key] = now
+        self._watchdog_alerts[key] = body
+        try:
+            subprocess.Popen(
+                ["logger", "-t", "symbiont-watchdog", f"[{urgency.upper()}] {title}: {body}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
+        if shutil.which("notify-send"):
+            try:
+                subprocess.Popen(
+                    ["notify-send", "-u", urgency, f"Symbiont: {title}", body],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass
+        self._write_status()
+        return True
+
+    def _poll_kmsg_xid_lines(self) -> list[str]:
+        """Nem-blokkoló /dev/kmsg olvasás NVRM: Xid hibákra."""
+        kmsg_path = os.environ.get("SYMBIONT_KMSG_PATH", "/dev/kmsg")
+        lines: list[str] = []
+        try:
+            if self._kmsg_fd is None:
+                fd = os.open(kmsg_path, os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    os.lseek(fd, 0, os.SEEK_END)
+                except OSError:
+                    pass
+                self._kmsg_fd = fd
+            for _ in range(32):
+                try:
+                    raw = os.read(self._kmsg_fd, 4096)
+                except BlockingIOError:
+                    break
+                if not raw:
+                    break
+                txt = raw.decode("utf-8", errors="ignore")
+                for ln in txt.splitlines():
+                    if "NVRM: Xid" in ln or "Xid (" in ln:
+                        lines.append(ln.strip())
+        except OSError:
+            pass
+        return lines
+
+    async def _enter_xid_safe_mode(self, reason: str) -> None:
+        if self._safe_mode_xid:
+            return
+        self._safe_mode_xid = True
+        self._stage3_watchdog_reason = "xid_safe_mode"
+        if self._stage3_paused:
+            await self.qmp_cmd({"execute": "cont"})
+            self._stage3_paused = False
+            self.stage3_done = False
+        if self.target_ram_bytes < BASE_RAM_BYTES:
+            await self.set_balloon_bytes(BASE_RAM_BYTES, wait_ack=False, min_bytes=BASE_RAM_BYTES)
+        self._emit_alert("nvrm_xid", "GPU-PV Xid Safe-Mode", reason[:180], urgency="critical")
+
+    async def _handle_guest_panicked(self, detail: str = "GUEST_PANICKED") -> None:
+        self._guest_panicked = True
+        self._stage3_watchdog_reason = "guest_panicked"
+        try:
+            PANIC_FLAG_FILE.write_text(f"{int(time.time())} {detail}\n", encoding="utf-8")
+        except OSError:
+            pass
+        self._emit_alert("guest_panic", "Windows Guest BSOD (pvpanic)", "S4 ZRAM mentés és Stage 3 stop letiltva.", urgency="critical")
+
+    @staticmethod
+    def _query_vram_usage_pct() -> float | None:
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            ).strip()
+            if not out:
+                return None
+            used_s, total_s = [x.strip() for x in out.splitlines()[0].split(",", 1)]
+            total = float(total_s)
+            return (float(used_s) / total) * 100.0 if total > 0 else None
+        except Exception:
+            return None
+
+    async def _check_vram_pressure(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_vram_check_ts) < VRAM_CHECK_INTERVAL_SEC:
+            return
+        self._last_vram_check_ts = now
+        if self.focused or self.stage2_done or self._safe_mode_xid or self._guest_panicked:
+            return
+        pct = await asyncio.to_thread(self._query_vram_usage_pct)
+        if pct is not None and pct >= VRAM_PRESSURE_PCT:
+            self.stage2_done = True
+            self.pre_hollow_ram_bytes = max(self.pre_hollow_ram_bytes, self.target_ram_bytes)
+            self._emit_alert("vram_pressure", "VRAM >90% korai HOLLOW_TILE", f"GDDR6 telítettség: {pct:.1f}%", urgency="normal")
+            await self.send_guest_ctrl("HOLLOW_TILE")
+            await asyncio.to_thread(self._recompress_idle_zram)
+
+    @staticmethod
+    def _sample_zfs_and_thermals() -> list[tuple[str, str, str]]:
+        """ZFS pool health + Special VDEV % + X99 coretemp / SAS drivetemp ellenőrzés."""
+        issues: list[tuple[str, str, str]] = []
+        if shutil.which("zpool"):
+            try:
+                st = subprocess.check_output(["zpool", "status", "-x"], text=True, stderr=subprocess.DEVNULL, timeout=3.0).strip()
+                if st and "all pools are healthy" not in st.lower():
+                    issues.append(("zfs_health", "ZFS Pool Hiba", st.splitlines()[0][:160]))
+            except Exception:
+                pass
+            try:
+                cap_s = subprocess.check_output(["zpool", "list", "-H", "-o", "cap", "nitro"], text=True, stderr=subprocess.DEVNULL, timeout=3.0).strip().rstrip("%")
+                if cap_s.isdigit() and float(cap_s) >= SPECIAL_VDEV_WARN_PCT:
+                    issues.append(("zfs_cap", "Nitro Pool / Special VDEV", f"Telítettség: {cap_s}% (>= {SPECIAL_VDEV_WARN_PCT:.0f}%)"))
+            except Exception:
+                pass
+        hwmon_root = Path(os.environ.get("SYMBIONT_HWMON_ROOT", "/sys/class/hwmon"))
+        if hwmon_root.is_dir():
+            for hm in sorted(hwmon_root.iterdir()):
+                try:
+                    name = (hm / "name").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                except OSError:
+                    continue
+                is_cpu = "coretemp" in name or "k10temp" in name
+                is_hdd = "drivetemp" in name
+                if not (is_cpu or is_hdd):
+                    continue
+                for tf in hm.glob("temp*_input"):
+                    try:
+                        temp_c = int(tf.read_text(encoding="utf-8").strip()) / 1000.0
+                    except (OSError, ValueError):
+                        continue
+                    if is_cpu and temp_c >= THERMAL_CPU_WARN_C:
+                        issues.append(("thermal_cpu", "X99 CPU Hőriasztás", f"{name}: {temp_c:.1f}°C (>= {THERMAL_CPU_WARN_C:.0f}°C)"))
+                        break
+                    if is_hdd and temp_c >= THERMAL_HDD_WARN_C:
+                        issues.append(("thermal_hdd", "SAS HDD Hőriasztás", f"{name}: {temp_c:.1f}°C (>= {THERMAL_HDD_WARN_C:.0f}°C)"))
+                        break
+        return issues
+
+    async def _run_watchdogs_tick(self) -> None:
+        """6-rétegű watchdog tick (systemd sd_notify, Xid, post-cont heartbeat, VRAM, ZFS/hő)."""
+        now = time.monotonic()
+        if (now - self._last_sd_ping_ts) >= 10.0:
+            self._last_sd_ping_ts = now
+            _sd_notify("WATCHDOG=1")
+
+        # 1. NVRM: Xid figyelés
+        for xline in self._poll_kmsg_xid_lines():
+            await self._enter_xid_safe_mode(xline)
+            break
+
+        # 4. Post-cont AF_VSOCK heartbeat őr
+        if self._post_cont_deadline > 0.0:
+            if self.mem_connected and self._ctrl_connected:
+                self._post_cont_deadline = 0.0
+            elif now >= self._post_cont_deadline:
+                self._post_cont_deadline = 0.0
+                self._emit_alert(
+                    "post_cont_hb",
+                    "Post-cont Guest Heartbeat Timeout",
+                    "QMP cont után 5s alatt nem állt helyre az AF_VSOCK (5002/5003) kapcsolat.",
+                    urgency="critical",
+                )
+
+        # 5. VRAM >90% korai HOLLOW_TILE
+        await self._check_vram_pressure()
+
+        # 6. ZFS + X99/SAS hő-watchdog (30s)
+        if (now - self._last_health_check_ts) >= HEALTH_CHECK_INTERVAL_SEC:
+            self._last_health_check_ts = now
+            for key, title, body in await asyncio.to_thread(self._sample_zfs_and_thermals):
+                self._emit_alert(key, title, body, urgency="critical")
+
     async def _wake_active_state(self, wakeup_delay: float = 0.0) -> None:
         was_demoted = self.stage2_done or self.stage3_done
         asyncio.create_task(self._release_comfy_vram_if_idle())
         if self.stage3_done:
-            await self.qmp_cmd({"execute": "system_wakeup"})
-            if wakeup_delay > 0.0:
-                await asyncio.sleep(wakeup_delay)
+            if self._stage3_paused:
+                await self.qmp_cmd({"execute": "cont"})
+                self._stage3_paused = False
+                self._post_cont_deadline = time.monotonic() + POST_CONT_HEARTBEAT_SEC
+            else:
+                await self.qmp_cmd({"execute": "system_wakeup"})
+                if wakeup_delay > 0.0:
+                    await asyncio.sleep(wakeup_delay)
 
         self.set_ring0_c6_disable(True)
         self.set_compute_slices_cpus("8-13,24-29")
 
-        if self.stage2_done and self.pre_hollow_ram_bytes > self.target_ram_bytes:
-            await self.set_balloon_bytes(self.pre_hollow_ram_bytes, wait_ack=False)
+        restore_bytes = max(BASE_RAM_BYTES, self.pre_hollow_ram_bytes)
+        if (self.stage2_done or self.stage3_done) and restore_bytes > self.target_ram_bytes:
+            await self.set_balloon_bytes(restore_bytes, wait_ack=False, min_bytes=BASE_RAM_BYTES)
             self.last_expansion_time = time.monotonic()
 
         self.stage1_done = False
         self.stage2_done = False
         self.stage3_done = False
+        self._stage3_paused = False
+        self._reset_stage3_watchdog()
         self._write_status()
         if was_demoted:
             asyncio.create_task(self.send_guest_ctrl("WAKE_ACTIVE"))
@@ -546,9 +954,11 @@ class SymbiontHostDaemon:
         self.focused = False
         self._focus_epoch += 1
         self.unfocused_since = time.monotonic()
+        self._reset_stage3_watchdog()
         self._write_status()
 
     async def lifecycle_tick(self) -> None:
+        await self._run_watchdogs_tick()
         if self.focused or self.unfocused_since is None:
             return
 
@@ -578,10 +988,12 @@ class SymbiontHostDaemon:
                 if self.target_ram_bytes != shrunk:
                     await self.set_balloon_bytes(shrunk, wait_ack=True)
 
-        # 3. FÁZIS (900.0s): ACPI S3 Sleep Dock (HOLLOW_TILE + 8.00 GiB Base ACK + SLEEP_S3)
-        if idle_sec >= 900.0 and not self.stage3_done:
-            export_q = Path("/nitro/render_cache/export_queue")
-            if export_q.is_dir() and any(export_q.iterdir()):
+        # 3. FÁZIS (900.0s): Watchdog-védett QMP stop + 4 GiB DOCK_RAM_BYTES (vagy opcionális ACPI S3)
+        mode = self._stage3_mode()
+        if idle_sec >= 900.0 and not self.stage3_done and not self._safe_mode_xid and not self._guest_panicked and mode not in ("off", "none", "hollow"):
+            busy_reason = await self._check_stage3_watchdog()
+            if busy_reason is not None:
+                self._write_status()
                 return
             self.stage3_done = True
             self._write_status()
@@ -589,10 +1001,30 @@ class SymbiontHostDaemon:
             await asyncio.sleep(0.5)
             if self.focused or self._focus_epoch != epoch or not self.stage3_done:
                 return
-            await self.set_balloon_bytes(BASE_RAM_BYTES, wait_ack=True)
+            await self.set_balloon_bytes(DOCK_RAM_BYTES, wait_ack=True, min_bytes=DOCK_RAM_BYTES)
             if self.focused or self._focus_epoch != epoch or not self.stage3_done:
                 return
-            await self.send_guest_ctrl("SLEEP_S3")
+            if self._export_queue_busy() or (
+                self.last_expansion_time > 0.0 and (time.monotonic() - self.last_expansion_time) < STAGE3_MEM_QUIET_SEC
+            ):
+                self.stage3_done = False
+                self._stage3_quiet_streak = 0
+                self._stage3_watchdog_reason = "final_pre_stop_guard"
+                self._write_status()
+                return
+            if mode == "s3":
+                self._stage3_paused = False
+                await self.send_guest_ctrl("SLEEP_S3")
+            else:
+                res = await self.qmp_cmd({"execute": "stop"})
+                if "return" in res:
+                    self._stage3_paused = True
+                else:
+                    self.stage3_done = False
+                    self._stage3_paused = False
+                    self._stage3_quiet_streak = 0
+                    self._stage3_watchdog_reason = "qmp_stop_failed"
+                self._write_status()
 
     # ==========================================================================
     # TISZTA WORKSTATION LEÁLLÍTÁSI KEZELŐ
@@ -610,6 +1042,13 @@ class SymbiontHostDaemon:
         for t in self._tasks:
             if not t.done():
                 t.cancel()
+        if self._stage3_paused:
+            try:
+                await self.qmp_cmd({"execute": "cont"})
+            except Exception:
+                pass
+            self._stage3_paused = False
+            self.stage3_done = False
         if self.qmp_writer is not None and not self.qmp_writer.is_closing():
             self.qmp_writer.close()
         for srv in self._servers:
@@ -676,7 +1115,7 @@ class SymbiontHostDaemon:
                                 self._shrink_in_flight = True
                                 excess = self.guest_free_bytes - TARGET_CUSHION
                                 shrink_step = max(STEP_BYTES, min(2 * 1024**3, ((excess // 2) // STEP_BYTES) * STEP_BYTES))
-                                new_target = max(BASE_RAM_BYTES, self.target_ram_bytes - shrink_step)
+                                new_target = max(self._effective_ram_floor(), self.target_ram_bytes - shrink_step)
                                 asyncio.create_task(self._background_shrink_step(new_target))
                             try:
                                 await asyncio.wait_for(self.mem_event.wait(), timeout=1.0)
@@ -715,6 +1154,9 @@ class SymbiontHostDaemon:
                 continue
 
             if cmd in ("PREPARE_S4", "HIBERNATE_NOW", "SLEEP_S3"):
+                if self._stage3_paused:
+                    await self.qmp_cmd({"execute": "cont"})
+                    self._stage3_paused = False
                 self.stage3_done = True
                 self._write_status()
             elif (self.stage2_done or self.stage3_done) and cmd.startswith("SPAWN_HEAD"):

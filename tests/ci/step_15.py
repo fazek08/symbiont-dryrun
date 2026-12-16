@@ -848,3 +848,224 @@ async def _test_7g_reconnect():
             mod.QMP_SOCK, mod.RUN_DIR, mod.STATUS_FILE, mod.GUEST_CID, mod.VSOCK_PORT_CTRL, mod.VSOCK_PORT_MEM = _orig
 
 asyncio.run(asyncio.wait_for(_test_7g_reconnect(), timeout=30.0))
+# 7H. Stage 2/3 DOCK_RAM_BYTES (4 GiB) + pre-stop watchdog + QMP stop/cont + S3/S4 fallback teszt
+async def _test_stage3_watchdog_and_qmp_stop():
+    import importlib.util as _ilu, json as _json, os as _os, pathlib as _pl, tempfile as _tf, time as _time
+    _spec = _ilu.spec_from_file_location("dm_s3_wd", str(_pl.Path("daemon/symbiont-host-daemon.py")))
+    _dm = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_dm)
+
+    with _tf.TemporaryDirectory(prefix="symbiont-s3wd-") as _td:
+        _tdir = _pl.Path(_td)
+        _eq = _tdir / "export_queue"; _eq.mkdir()
+        _dm.RUN_DIR = _tdir
+        _dm.QMP_SOCK = _tdir / "qmp.sock"; _dm.QMP_SOCK.write_text("", encoding="utf-8")
+        _dm.STATUS_FILE = _tdir / "status.json"
+        _dm.EXPORT_QUEUE_DIR = _eq
+        _dm.STAGE3_WATCHDOG_INTERVAL_SEC = 0.0
+        _dm.STAGE3_QUIET_CHECKS = 2
+
+        d = _dm.SymbiontHostDaemon()
+        qmp_calls, ctrl_calls = [], []
+        async def _fake_qmp(payload):
+            qmp_calls.append(payload)
+            if payload.get("execute") == "query-balloon":
+                return {"return": {"actual": d.target_ram_bytes}}
+            return {"return": {}}
+        async def _fake_ctrl(cmd):
+            ctrl_calls.append(cmd)
+        d.qmp_cmd = _fake_qmp
+        d.send_guest_ctrl = _fake_ctrl
+        d.set_ring0_c6_disable = lambda _b: None
+        d.set_compute_slices_cpus = lambda _s: None
+        d._recompress_idle_zram = lambda: None
+        async def _noop_comfy():
+            return None
+        d._release_comfy_vram_if_idle = _noop_comfy
+
+        # 0) Aktív módban 8 GiB padló, HOLLOW (Stage 2) alatt 4 GiB DOCK_RAM_BYTES padló
+        d.focused = True
+        await d.set_balloon_bytes(_dm.DOCK_RAM_BYTES)
+        assert d.target_ram_bytes == _dm.BASE_RAM_BYTES, d.target_ram_bytes
+        d.focused = False; d.stage1_done = True; d.stage2_done = True
+        d.pre_hollow_ram_bytes = 12 * 1024**3
+        await d.set_balloon_bytes(_dm.DOCK_RAM_BYTES)
+        assert d.target_ram_bytes == _dm.DOCK_RAM_BYTES == 4 * 1024**3, d.target_ram_bytes
+
+        # 1) export_queue nem üres -> stop blokkolva
+        (_eq / "job.mov").write_bytes(b"prores")
+        d.unfocused_since = _time.monotonic() - 950.0
+        await d.lifecycle_tick()
+        assert not d.stage3_done and d._stage3_watchdog_reason == "export_queue_nonempty", (d.stage3_done, d._stage3_watchdog_reason)
+        assert not any(c.get("execute") == "stop" for c in qmp_calls), qmp_calls
+        (_eq / "job.mov").unlink()
+
+        # 2) Friss RAM-bővítés -> stop blokkolva
+        d.last_expansion_time = _time.monotonic()
+        await d.lifecycle_tick()
+        assert not d.stage3_done and d._stage3_watchdog_reason == "recent_ram_expansion", d._stage3_watchdog_reason
+        d.last_expansion_time = 0.0
+
+        # 3) QEMU CPU, GPU-PV, VirtIO-FS I/O blokkolás -> 2 csendes minta -> 4 GiB dock + QMP stop!
+        hz = max(1, _os.sysconf("SC_CLK_TCK"))
+        _samples = iter([
+            {101: ("qemu", 100, 0), 102: ("guesthouse", 10, 0), 103: ("virtiofsd", 0, 0)},
+            {101: ("qemu", 100 + int(hz * 0.5), 0), 102: ("guesthouse", 10, 0), 103: ("virtiofsd", 0, 0)},
+            {101: ("qemu", 100 + int(hz * 0.5), 0), 102: ("guesthouse", 10 + int(hz * 0.3), 0), 103: ("virtiofsd", 0, 0)},
+            {101: ("qemu", 100 + int(hz * 0.5), 0), 102: ("guesthouse", 10 + int(hz * 0.3), 0), 103: ("virtiofsd", 0, 8 * 1024 * 1024)},
+            {101: ("qemu", 100 + int(hz * 0.5), 0), 102: ("guesthouse", 10 + int(hz * 0.3), 0), 103: ("virtiofsd", 0, 8 * 1024 * 1024)},
+            {101: ("qemu", 100 + int(hz * 0.5), 0), 102: ("guesthouse", 10 + int(hz * 0.3), 0), 103: ("virtiofsd", 0, 8 * 1024 * 1024)},
+        ])
+        d._sample_vm_proc_activity = lambda: next(_samples)
+        d._reset_stage3_watchdog()
+        await d.lifecycle_tick()
+        assert not d.stage3_done and d._stage3_watchdog_reason == "watchdog_baseline"
+        d._stage3_last_sample_ts -= 1.0
+        await d.lifecycle_tick()
+        assert not d.stage3_done and (d._stage3_watchdog_reason or "").startswith("qemu_cpu_busy"), d._stage3_watchdog_reason
+        d._stage3_last_sample_ts -= 1.0
+        await d.lifecycle_tick()
+        assert not d.stage3_done and (d._stage3_watchdog_reason or "").startswith("gpupv_busy"), d._stage3_watchdog_reason
+        d._stage3_last_sample_ts -= 1.0
+        await d.lifecycle_tick()
+        assert not d.stage3_done and (d._stage3_watchdog_reason or "").startswith("vm_io_busy"), d._stage3_watchdog_reason
+        d._stage3_last_sample_ts -= 1.0
+        await d.lifecycle_tick()
+        assert not d.stage3_done and d._stage3_watchdog_reason == "quiet_confirm(1/2)", d._stage3_watchdog_reason
+        d._stage3_last_sample_ts -= 1.0
+        await d.lifecycle_tick()
+        assert d.stage3_done and d._stage3_paused, (d.stage3_done, d._stage3_paused)
+        assert d.target_ram_bytes == _dm.DOCK_RAM_BYTES, d.target_ram_bytes
+        assert any(c.get("execute") == "stop" for c in qmp_calls), qmp_calls
+        assert "SLEEP_S3" not in ctrl_calls, ctrl_calls
+        st = _json.loads(_dm.STATUS_FILE.read_text(encoding="utf-8"))
+        assert st["state"] == "PAUSED" and st["stage3_mode"] == "qmp_stop" and st["ram_target_mib"] == 4096, st
+
+        # 4) FOCUS_IN -> QMP cont + azonnali visszaállítás pre_hollow_ram_bytes (12 GiB, >= 8 GiB)!
+        qmp_calls.clear()
+        await d.on_focus_in()
+        assert not d.stage3_done and not d._stage3_paused
+        assert d.target_ram_bytes == 12 * 1024**3, d.target_ram_bytes
+        assert any(c.get("execute") == "cont" for c in qmp_calls), qmp_calls
+        assert not any(c.get("execute") == "system_wakeup" for c in qmp_calls), qmp_calls
+
+        # 5) Daemon graceful_shutdown paused VM mellett -> QMP cont
+        d.stage3_done = True; d._stage3_paused = True; qmp_calls.clear()
+        await d.graceful_shutdown()
+        assert any(c.get("execute") == "cont" for c in qmp_calls) and not d._stage3_paused and not d.stage3_done
+        d.running = True
+
+        # 6) SYMBIONT_STAGE3_MODE=s3 opció (legacy ACPI S3)
+        _os.environ["SYMBIONT_STAGE3_MODE"] = "s3"
+        try:
+            qmp_calls.clear(); ctrl_calls.clear()
+            d._sample_vm_proc_activity = lambda: {}
+            await d.on_focus_out()
+            d.stage1_done = True; d.stage2_done = True; d.pre_hollow_ram_bytes = _dm.BASE_RAM_BYTES; d.last_expansion_time = 0.0
+            d.unfocused_since = _time.monotonic() - 950.0
+            await d.lifecycle_tick()
+            await d.lifecycle_tick()
+            assert d.stage3_done and not d._stage3_paused and "SLEEP_S3" in ctrl_calls
+            await d.on_focus_in()
+            assert d.target_ram_bytes == _dm.BASE_RAM_BYTES
+            assert any(c.get("execute") == "system_wakeup" for c in qmp_calls)
+        finally:
+            _os.environ.pop("SYMBIONT_STAGE3_MODE", None)
+
+    ql_src = _pl.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+    assert 'if st == "paused":' in ql_src and '{"execute": "cont"}' in ql_src, "qemu-launch.py paused->cont hiányzik!"
+    assert "SYMBIONT_ENABLE_S4" in ql_src, "qemu-launch.py SYMBIONT_ENABLE_S4 hiányzik!"
+    print("OK [7H] DOCK_RAM_BYTES (4 GiB) + pre-stop watchdog + QMP stop/cont + S3/S4 flagek zöld!")
+
+asyncio.run(_test_stage3_watchdog_and_qmp_stop())
+# 7I. 6-rétegű watchdog teszt (Xid safe-mode, sd_notify, GUEST_PANICKED, post-cont HB, VRAM >90%, ZFS/hő, pvpanic/virtiofsd)
+async def _test_full_watchdogs_24():
+    import importlib.util as _ilu, json as _json, os as _os, pathlib as _pl, socket as _sock, tempfile as _tf, time as _time
+    _spec = _ilu.spec_from_file_location("dm_wd24", str(_pl.Path("daemon/symbiont-host-daemon.py")))
+    _dm = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_dm)
+
+    with _tf.TemporaryDirectory(prefix="symbiont-wd24-") as _td:
+        _tdir = _pl.Path(_td)
+        _dm.RUN_DIR = _tdir
+        _dm.QMP_SOCK = _tdir / "qmp.sock"; _dm.QMP_SOCK.write_text("", encoding="utf-8")
+        _dm.STATUS_FILE = _tdir / "status.json"
+        _dm.PANIC_FLAG_FILE = _tdir / "guest-panicked"
+        _dm.VRAM_CHECK_INTERVAL_SEC = 0.0
+        _dm.HEALTH_CHECK_INTERVAL_SEC = 0.0
+        _dm.ALERT_COOLDOWN_SEC = 0.0
+
+        # 2) systemd sd_notify UNIX DGRAM teszt
+        _nsock_path = str(_tdir / "notify.sock")
+        _srv = _sock.socket(_sock.AF_UNIX, _sock.SOCK_DGRAM)
+        _srv.bind(_nsock_path)
+        _srv.settimeout(1.0)
+        _os.environ["NOTIFY_SOCKET"] = _nsock_path
+        try:
+            assert _dm._sd_notify("READY=1") is True
+            assert _srv.recv(64) == b"READY=1"
+        finally:
+            _srv.close()
+            _os.environ.pop("NOTIFY_SOCKET", None)
+
+        d = _dm.SymbiontHostDaemon()
+        qmp_calls, ctrl_calls = [], []
+        async def _fake_qmp(payload):
+            qmp_calls.append(payload)
+            return {"return": {}}
+        async def _fake_ctrl(cmd):
+            ctrl_calls.append(cmd)
+        d.qmp_cmd = _fake_qmp
+        d.send_guest_ctrl = _fake_ctrl
+        d._recompress_idle_zram = lambda: None
+        d._sample_zfs_and_thermals = lambda: []
+        d._query_vram_usage_pct = lambda: 40.0
+
+        # 1) NVRM: Xid -> safe-mode latch + paused VM cont + RAM >= 8 GiB
+        d._stage3_paused = True; d.stage3_done = True; d.target_ram_bytes = 4 * 1024**3
+        d._poll_kmsg_xid_lines = lambda: ["NVRM: Xid (PCI:0000:01:00): 31, pid=1234"]
+        await d._run_watchdogs_tick()
+        assert d._safe_mode_xid is True and not d._stage3_paused and d.target_ram_bytes == _dm.BASE_RAM_BYTES
+        assert any(c.get("execute") == "cont" for c in qmp_calls), qmp_calls
+        d._poll_kmsg_xid_lines = lambda: []
+        d._safe_mode_xid = False
+
+        # 4) GUEST_PANICKED -> panic flag fájl + alert
+        await d._handle_guest_panicked("GUEST_PANICKED")
+        assert d._guest_panicked is True and _dm.PANIC_FLAG_FILE.exists()
+        d._guest_panicked = False
+
+        # 4b) Post-cont heartbeat timeout
+        d._post_cont_deadline = _time.monotonic() - 1.0
+        d.mem_connected = False
+        await d._run_watchdogs_tick()
+        assert "post_cont_hb" in d._watchdog_alerts
+
+        # 5) VRAM >90% -> korai HOLLOW_TILE (60s előtt!)
+        d.focused = False; d.stage2_done = False; ctrl_calls.clear()
+        d._query_vram_usage_pct = lambda: 93.5
+        await d._run_watchdogs_tick()
+        assert d.stage2_done is True and "HOLLOW_TILE" in ctrl_calls
+
+        # 6) ZFS + X99/SAS hő-watchdog (fake hwmon)
+        _hm = _tdir / "hwmon"; (_hm / "hwmon0").mkdir(parents=True); (_hm / "hwmon1").mkdir(parents=True)
+        (_hm / "hwmon0/name").write_text("coretemp\n", encoding="utf-8")
+        (_hm / "hwmon0/temp1_input").write_text("88000\n", encoding="utf-8")
+        (_hm / "hwmon1/name").write_text("drivetemp\n", encoding="utf-8")
+        (_hm / "hwmon1/temp1_input").write_text("58000\n", encoding="utf-8")
+        _os.environ["SYMBIONT_HWMON_ROOT"] = str(_hm)
+        try:
+            issues = _dm.SymbiontHostDaemon._sample_zfs_and_thermals()
+            keys = {k for k, _, _ in issues}
+            assert "thermal_cpu" in keys and "thermal_hdd" in keys, issues
+        finally:
+            _os.environ.pop("SYMBIONT_HWMON_ROOT", None)
+
+    ql_src = _pl.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+    assert '"pvpanic"' in ql_src and "guest-panicked" in ql_src, "qemu-launch.py pvpanic / guest-panicked hiányzik!"
+    assert "virtiofsd_watchdog" in ql_src, "qemu-launch.py virtiofsd watchdog hiányzik!"
+    svc_p = _pl.Path("configs/symbiont-host-daemon.service")
+    if svc_p.is_file():
+        svc_src = svc_p.read_text(encoding="utf-8")
+        assert "Type=notify" in svc_src and "WatchdogSec=30s" in svc_src, "systemd WatchdogSec=30s hiányzik!"
+    print("OK [7I] Mind a 6 watchdog (Xid, sd_notify, virtiofsd, pvpanic/HB, VRAM >90%, ZFS/hő) zöld!")
+
+asyncio.run(_test_full_watchdogs_24())

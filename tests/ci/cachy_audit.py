@@ -251,7 +251,7 @@ assert not _miss_paths, f"Hardcoded CachyOS fájlútvonal hiányzik a pacstrap t
 # Minden éles host script/unit által hívott rendszer-bináris
 _req_bins = [
     "rdmsr", "wrmsr", "sdparm", "setpci", "lspci", "lsblk",
-    "inotifywait", "duperemove", "rsync", "rclone", "fuser", "ffmpeg",
+    "inotifywait", "sg_logs", "smartctl", "rsync", "rclone", "fuser", "ffmpeg",
     "upsc", "upsmon", "mkfs.ntfs", "mkisofs", "kdialog", "notify-send",
     "update-desktop-database", "gtk-update-icon-cache", "update-mime-database",
     "zstd", "efibootmgr", "python3", "cargo", "clang", "git", "curl", "zsh", "sudo", "zfs", "zpool",

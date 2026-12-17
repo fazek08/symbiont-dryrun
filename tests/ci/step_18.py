@@ -350,7 +350,7 @@ try:
     subprocess.run(["sudo", "touch", "/etc/nut/upsmon.conf"], check=True)
     r_in = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)
     assert r_in.returncode == 0, r_in.stdout + r_in.stderr
-    for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/usr/local/bin/symbiont-postinstall-audit.sh", "/etc/systemd/system/symbiont-vm.service", "/etc/nut/upsmon-symbiont.conf", os.path.expanduser("~/.config/systemd/user/comfyui.service"), os.path.expanduser("~/.local/share/applications/symbiont-restore.desktop")):
+    for must in ("/usr/local/bin/qemu-launch.py", "/usr/local/bin/symbiont-host-daemon.py", "/usr/local/bin/symbiont-postinstall-audit.sh", "/etc/systemd/system/symbiont-vm.service", "/etc/nut/upsmon-symbiont.conf", os.path.expanduser("~/.config/systemd/user/comfyui.service"), os.path.expanduser("~/.local/share/kio/servicemenus/symbiont-restore.desktop"), os.path.expanduser("~/.local/share/mime/packages/symbiont-archived.xml")):
         assert pathlib.Path(must).exists(), f"install-host.sh nem telepítette: {must}"
     assert "symbiont-ups-shutdown.sh" in pathlib.Path("/etc/nut/upsmon.conf").read_text(encoding="utf-8")
     r_in2 = subprocess.run(["sudo", "env", f"PATH={ipath}", f"SUDO_USER={os.environ['USER']}", "bash", str(inst_file), "--skip-guesthouse", "--skip-viewer"], capture_output=True, text=True)

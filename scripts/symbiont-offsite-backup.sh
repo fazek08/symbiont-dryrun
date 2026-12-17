@@ -14,9 +14,18 @@ SYMB_UID="${SYMB_UID:-1000}"
 SYMB_USER="$(id -nu "$SYMB_UID" 2>/dev/null || echo developer)"
 
 RCLONE_REMOTE=""
-BWLIMIT="10M"
+BWLIMIT=""
+RCLONE_BWLIMIT=""
+RCLONE_CONFIG="${RCLONE_CONFIG:-}"
 # shellcheck source=/dev/null
 [[ -r "$CONF_FILE" ]] && source "$CONF_FILE"
+BWLIMIT="${BWLIMIT:-${RCLONE_BWLIMIT:-10M}}"
+if [[ -z "$RCLONE_CONFIG" && ! -r "/root/.config/rclone/rclone.conf" ]]; then
+    SYMB_HOME="$(getent passwd "$SYMB_USER" | cut -d: -f6 || true)"
+    if [[ -n "$SYMB_HOME" && -r "${SYMB_HOME}/.config/rclone/rclone.conf" ]]; then
+        export RCLONE_CONFIG="${SYMB_HOME}/.config/rclone/rclone.conf"
+    fi
+fi
 
 if [[ -z "$RCLONE_REMOTE" ]]; then
     logger -t symbiont-offsite "RCLONE_REMOTE nincs beállítva (${CONF_FILE}) — mentés kihagyva."

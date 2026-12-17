@@ -113,9 +113,15 @@ if [[ -f "${REPO_DIR}/configs/comfyui.service" ]]; then
 fi
 
 if [[ -f "${REPO_DIR}/configs/symbiont-restore.desktop" ]]; then
-    install -d -m 0755 -o "$SYMB_USER" -g "$SYMB_GID" "${SYMB_HOME}/.local/share/applications"
-    install -m 0644 -o "$SYMB_USER" -g "$SYMB_GID" "${REPO_DIR}/configs/symbiont-restore.desktop" "${SYMB_HOME}/.local/share/applications/symbiont-restore.desktop"
-    run_as_user update-desktop-database "${SYMB_HOME}/.local/share/applications" 2>/dev/null || true
+    install -d -m 0755 -o "$SYMB_USER" -g "$SYMB_GID" "${SYMB_HOME}/.local/share/kio/servicemenus"
+    install -m 0755 -o "$SYMB_USER" -g "$SYMB_GID" "${REPO_DIR}/configs/symbiont-restore.desktop" "${SYMB_HOME}/.local/share/kio/servicemenus/symbiont-restore.desktop"
+    rm -f "${SYMB_HOME}/.local/share/applications/symbiont-restore.desktop"
+fi
+
+if [[ -f "${REPO_DIR}/configs/symbiont-archived.xml" ]]; then
+    install -d -m 0755 -o "$SYMB_USER" -g "$SYMB_GID" "${SYMB_HOME}/.local/share/mime/packages"
+    install -m 0644 -o "$SYMB_USER" -g "$SYMB_GID" "${REPO_DIR}/configs/symbiont-archived.xml" "${SYMB_HOME}/.local/share/mime/packages/symbiont-archived.xml"
+    run_as_user update-mime-database "${SYMB_HOME}/.local/share/mime" 2>/dev/null || true
 fi
 
 install -d -m 0755 /etc/symbiont
@@ -124,7 +130,7 @@ if [[ ! -f /etc/symbiont/offsite-backup.conf ]]; then
 # Symbiont V6 3-2-1 Off-Site Rclone konfiguráció
 # Állítsd be a titkosított rclone remote nevét (pl. "gdrive_crypt:symbiont-v6"):
 RCLONE_REMOTE=""
-RCLONE_BWLIMIT="0"
+BWLIMIT="10M"
 EOF
     chmod 0600 /etc/symbiont/offsite-backup.conf
 fi

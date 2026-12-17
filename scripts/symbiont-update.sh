@@ -34,7 +34,7 @@ echo "[3/3] NVIDIA DKMS és kernel-kompatibilitás ellenőrzése..."
 ERR=0
 
 # Legfrissebb telepített CachyOS kernel felderítése
-LATEST_KVER="$(find /usr/lib/modules -maxdepth 1 -mindepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -nr | awk 'NR==1{print $2}')"
+LATEST_KVER="$(find /usr/lib/modules -maxdepth 1 -mindepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tail -n 1)"
 RUNNING_KVER="$(uname -r)"
 
 if command -v dkms >/dev/null 2>&1; then

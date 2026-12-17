@@ -106,6 +106,30 @@ def save_zram_s4_state() -> None:
         list(pool.map(_save_one, ZRAM_LABELS.keys()))
 
 
+def _stamp_ntfs_serial(dev: str, idx: int) -> None:
+    """Fix 8-bájtos NTFS Volume Serial (primary + backup boot sector), hogy MountMgr cold booton is felismerje P:/Q:-t."""
+    serial = f"SYMBZRM{idx}"[:8].encode("ascii")
+    with open(dev, "r+b") as f:
+        hdr = f.read(512)
+        if len(hdr) < 512 or hdr[3:11] != b"NTFS    ":
+            return
+        bps = int.from_bytes(hdr[0x0B:0x0D], "little") or 512
+        total_sectors = int.from_bytes(hdr[0x28:0x30], "little")
+        f.seek(0x48)
+        f.write(serial)
+        if total_sectors > 0:
+            backup_off = total_sectors * bps
+            try:
+                f.seek(backup_off)
+                bk = f.read(512)
+                if len(bk) == 512 and bk[3:11] == b"NTFS    ":
+                    f.seek(backup_off + 0x48)
+                    f.write(serial)
+            except OSError:
+                pass
+        f.flush()
+
+
 def ensure_zram_disks() -> None:
     for idx in ZRAM_LABELS:
         dev = f"/dev/zram{idx}"
@@ -155,6 +179,7 @@ def ensure_zram_disks() -> None:
             probe_type = probe.stdout.strip()
         if restore_failed or probe_type != "ntfs":
             subprocess.run(["mkfs.ntfs", "-F", "-q", "-L", label, dev], check=True)
+            _stamp_ntfs_serial(dev, idx)
 
 
 def spawn_virtiofsd(core: int, tag: str, shared_dir: str, extra_args: list[str], threads: int = 4) -> subprocess.Popen:

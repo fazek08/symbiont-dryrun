@@ -1151,3 +1151,57 @@ async def _test_patch25_fixes():
     print("OK [7J] Patch 25 (ZRAM idle, QMP GUEST_PANICKED, SAS temp, run READY=1, user D-Bus, mklink /D) zöld!")
 
 asyncio.run(_test_patch25_fixes())
+# 7K. Patch 26 teszt: dinamikus C6 cpuidle keresés, determinisztikus NTFS serial (zram2..3), Q:\Temp prioritás + UTF-8 BOM
+def _test_patch26_fixes():
+    import importlib.util as _ilu, pathlib as _pl, struct as _st, tempfile as _tf
+    _spec_d = _ilu.spec_from_file_location("dm_p26", str(_pl.Path("daemon/symbiont-host-daemon.py")))
+    _dm = _ilu.module_from_spec(_spec_d); _spec_d.loader.exec_module(_dm)
+
+    _spec_q = _ilu.spec_from_file_location("ql_p26", str(_pl.Path("scripts/qemu-launch.py")))
+    _ql = _ilu.module_from_spec(_spec_q); _spec_q.loader.exec_module(_ql)
+
+    with _tf.TemporaryDirectory(prefix="symbiont-p26-") as _td:
+        _tdir = _pl.Path(_td)
+
+        # 1) C6 dinamikus keresés: C3 tiltva -> C6 a state2-n van (state3 nincs)
+        _orig_p = _dm.Path
+        for _c in (0, 1):
+            _s2 = _tdir / f"sys/devices/system/cpu/cpu{_c}/cpuidle/state2"
+            _s2.mkdir(parents=True)
+            (_s2 / "name").write_text("C6-HSW\n", encoding="utf-8")
+            (_s2 / "disable").write_text("0", encoding="utf-8")
+        _dm.Path = lambda arg: (_tdir / str(arg).lstrip("/")) if str(arg).startswith("/sys/devices/system/cpu") else _orig_p(arg)
+        try:
+            _dm.SymbiontHostDaemon.set_ring0_c6_disable(True)
+            assert (_tdir / "sys/devices/system/cpu/cpu0/cpuidle/state2/disable").read_text() == "1"
+            _dm.SymbiontHostDaemon.set_ring0_c6_disable(False)
+            assert (_tdir / "sys/devices/system/cpu/cpu0/cpuidle/state2/disable").read_text() == "0"
+        finally:
+            _dm.Path = _orig_p
+
+        # 2) Determinisztikus NTFS Volume Serial (primary + backup boot sector)
+        _img = _tdir / "fake_zram2.img"
+        _hdr = bytearray(512)
+        _hdr[0:11] = b"\xeb\x52\x90NTFS    "
+        _st.pack_into("<H", _hdr, 0x0B, 512)   # bytes/sector
+        _st.pack_into("<Q", _hdr, 0x28, 7)     # total_sectors -> backup at sector 7
+        _buf = bytearray(_hdr) + bytearray(512 * 6) + bytearray(_hdr)
+        _img.write_bytes(_buf)
+        _ql._stamp_ntfs_serial(str(_img), 2)
+        _out = _img.read_bytes()
+        _expected = b"SYMBZRM2"
+        assert _out[0x48:0x50] == _expected, f"Primary serial hibás: {_out[0x48:0x50]!r}"
+        assert _out[7 * 512 + 0x48:7 * 512 + 0x50] == _expected, "Backup boot sector serial hibás!"
+
+    # 3) guest-setup.ps1: UTF-8 BOM + Q:\Temp létrehozás és prioritás P:\Temp előtt
+    _gs = _pl.Path("guest/guest-setup.ps1")
+    if _gs.is_file():
+        _raw = _gs.read_bytes()
+        assert _raw.startswith(b"\xef\xbb\xbf"), "guest-setup.ps1 UTF-8 BOM elveszett!"
+        _txt = _raw.decode("utf-8-sig")
+        assert 'Q:\\Temp' in _txt, "guest-setup.ps1 nem állítja be a Q:\\Temp-et!"
+        assert _txt.index('Q:\\Temp') < _txt.index('P:\\Temp', _txt.index('$tempTarget')), "Q:\\Temp nincs P:\\Temp előtt!"
+
+    print("OK [7K] Patch 26 (dinamikus C6 state, determinisztikus NTFS serial, Q:\\Temp prioritás) zöld!")
+
+_test_patch26_fixes()

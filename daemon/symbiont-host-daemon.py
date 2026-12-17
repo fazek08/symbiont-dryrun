@@ -514,10 +514,24 @@ class SymbiontHostDaemon:
     # HARDVERES RING 0 C6 & SLICE ISOLATION (session.slice érintetlen!)
     # ==========================================================================
     @staticmethod
+    def _find_c6_disable_path(cpu: int) -> Path:
+        idle_dir = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpuidle")
+        if idle_dir.is_dir():
+            for st in sorted(idle_dir.glob("state*")):
+                name_f = st / "name"
+                if name_f.exists():
+                    try:
+                        if "C6" in name_f.read_text(encoding="utf-8", errors="ignore").upper():
+                            return st / "disable"
+                    except OSError:
+                        pass
+        return Path(f"/sys/devices/system/cpu/cpu{cpu}/cpuidle/state3/disable")
+
+    @staticmethod
     def set_ring0_c6_disable(disable: bool) -> None:
         val = "1" if disable else "0"
         for cpu in RING0_CPUS:
-            p = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpuidle/state3/disable")
+            p = SymbiontHostDaemon._find_c6_disable_path(cpu)
             if p.exists():
                 try:
                     p.write_text(val)

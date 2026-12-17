@@ -104,7 +104,7 @@ $initLines = @(
     '    if ($vol.DriveLetter -ne $targetLetter) { Set-CimInstance -InputObject $vol -Property @{ DriveLetter = $targetLetter } -ErrorAction SilentlyContinue }',
     '}',
     'if (Test-Path "P:\") { New-Item -ItemType Directory -Path "P:\Temp" -Force | Out-Null }',
-    'if (Test-Path "Q:\") { New-Item -ItemType Directory -Path "Q:\PhotoshopScratch" -Force | Out-Null }',
+    'if (Test-Path "Q:\") { New-Item -ItemType Directory -Path "Q:\PhotoshopScratch", "Q:\Temp" -Force | Out-Null }',
     'if (Test-Path "R:\") { New-Item -ItemType Directory -Path "R:\FontCache", "R:\ThumbCache" -Force | Out-Null }',
     'if (Test-Path "S:\") { New-Item -ItemType Directory -Path "S:\Temp" -Force | Out-Null }',
     'if (Test-Path "Z:\") {',
@@ -160,7 +160,7 @@ if (Test-Path "P:\") {
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management" -Name "PagingFiles" -Value @("P:\pagefile.sys 8192 8192") -Type MultiString
 }
 
-$tempTarget = if (Test-Path "S:\") { "S:\Temp" } elseif (Test-Path "P:\") { "P:\Temp" } else { $null }
+$tempTarget = if (Test-Path "Q:\") { "Q:\Temp" } elseif (Test-Path "S:\") { "S:\Temp" } elseif (Test-Path "P:\") { "P:\Temp" } else { $null }
 if ($tempTarget) {
     New-Item -ItemType Directory -Path $tempTarget -Force | Out-Null
     [Environment]::SetEnvironmentVariable("TEMP", $tempTarget, "Machine")

@@ -100,7 +100,7 @@ while IFS= read -r -d '' proj_dir; do
     proj_name="$(basename "$proj_dir")"
 
     [[ "$proj_name" == *_ACTIVE ]] && continue
-    [[ "$proj_name" == "Desktop" || "$proj_name" == "Documents" || "$proj_name" == "Downloads" || "$proj_name" == "Exports" ]] && continue
+    [[ "$proj_name" == "Desktop" || "$proj_name" == "Documents" || "$proj_name" == "Downloads" || "$proj_name" == "Exports" || "$proj_name" == "ComfyOutputs" ]] && continue
     [[ -f "${proj_dir}/.keep" ]] && continue
 
     if find "$proj_dir" -mtime -30 -print -quit | grep -q .; then

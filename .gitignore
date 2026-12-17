@@ -1,7 +1,8 @@
 
 __pycache__/
-*.pyc
+*.py
 guest/bin/
 guest/obj/
 patch_logs/
 patches/
+*.md

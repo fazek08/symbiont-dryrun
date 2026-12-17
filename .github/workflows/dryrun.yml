@@ -1140,7 +1140,7 @@ jobs:
           foreach ($sf in @("Z:\Desktop", "Z:\Documents", "Z:\Downloads")) {
             if ($rtxt -notmatch ("User Shell Folders.*" + [regex]::Escape($sf))) { throw "[4/7] User Shell Folders hiányzó Z: átirányítás: $sf" }
           }
-          if ($ctxt -notmatch "mklink.*/J.*ProgAdobe.*W:\\" -or $ctxt -notmatch "mklink.*/J.*ProgDataAdobe.*U:\\") { throw "[4/7] Hiányzó mklink /D (W:\ vagy U:\) junction parancs a cmd.log-ból!" }
+          if ($ctxt -notmatch "mklink.*/D.*ProgAdobe.*W:\\" -or $ctxt -notmatch "mklink.*/D.*ProgDataAdobe.*U:\\") { throw "[4/7] Hiányzó mklink /D (W:\ vagy U:\) junction parancs a cmd.log-ból!" }
           if ($ctxt -match "mklink.*Adobe Desktop Common") { throw "Tiltott Adobe Desktop Common junction!" }
           if ($ctxt -notmatch "Set-Service.*VirtioFsSvc.*Disabled") { throw "Régi VirtioFsSvc letiltása hiányzik a cmd.log-ból!" }
           foreach ($vtag in @("win_static","creative_assets","win_apps","adobe_scratch","render_cache","creative_projects")) {

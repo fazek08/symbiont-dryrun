@@ -173,6 +173,37 @@ if [[ -d /etc/nut && -f "${REPO_DIR}/configs/upsmon-symbiont.conf" ]]; then
     if [[ -f /etc/nut/upsmon.conf ]] && ! grep -q "symbiont-ups-shutdown.sh" /etc/nut/upsmon.conf; then
         printf '\n# Symbiont V6 S4 + ZFS atomikus vészleállítás\nSHUTDOWNCMD "/usr/local/bin/symbiont-ups-shutdown.sh"\n' >> /etc/nut/upsmon.conf
     fi
+    if [[ "$SETUP_UPS" -eq 1 ]] || (command -v lsusb >/dev/null 2>&1 && lsusb 2>/dev/null | grep -qi "0463:"); then
+        if [[ ! -f /etc/nut/nut.conf ]] || ! grep -Eq "^MODE=" /etc/nut/nut.conf; then
+            echo "MODE=standalone" > /etc/nut/nut.conf
+        fi
+        if [[ ! -f /etc/nut/ups.conf ]] || ! grep -q "^\[symbiont-ups\]" /etc/nut/ups.conf; then
+            cat << 'UPS_EOF' >> /etc/nut/ups.conf
+
+[symbiont-ups]
+    driver = usbhid-ups
+    port = auto
+    desc = "Symbiont V6 UPS"
+    override.battery.charge.low = 25
+    override.battery.runtime.low = 300
+UPS_EOF
+        fi
+        if [[ ! -f /etc/nut/upsd.users ]] || ! grep -q "^\[monuser\]" /etc/nut/upsd.users; then
+            cat << 'USR_EOF' >> /etc/nut/upsd.users
+
+[monuser]
+    password = symbiont-nut-local
+    upsmon primary
+USR_EOF
+            chmod 0640 /etc/nut/upsd.users
+            chown root:nut /etc/nut/upsd.users 2>/dev/null || true
+        fi
+        if ! grep -q "MONITOR symbiont-ups@localhost" /etc/nut/upsmon.conf 2>/dev/null; then
+            printf '\nMONITOR symbiont-ups@localhost 1 monuser symbiont-nut-local primary\nFINALDELAY 5\nHOSTSYNC 15\n' >> /etc/nut/upsmon.conf
+        fi
+        systemctl enable --now nut-server.service nut-monitor.service 2>/dev/null || true
+        echo "[OK] NUT UPS (symbiont-ups / usbhid-ups) automatikusan konfigurálva és elindítva."
+    fi
 fi
 shopt -u nullglob
 echo "[OK] Binárisok (/usr/local/bin), unitok (/etc/systemd/system) és konfigok telepítve."

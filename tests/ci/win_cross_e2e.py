@@ -25,6 +25,34 @@ p5001, p5002, p5003, p8188_in, p8188_up = free_port(), free_port(), free_port(),
 exe = pathlib.Path("_published_guest/SymbiontGuestCore.exe").resolve()
 fix_bytes = pathlib.Path("_abi_fixture/input_packet_fixture.bin").read_bytes()
 assert exe.is_file() and len(fix_bytes) == 64
+def _win_get_clipboard() -> str:
+    import ctypes, time
+    u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    u32.GetClipboardData.argtypes = [ctypes.c_uint]
+    u32.GetClipboardData.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = [ctypes.c_void_p]
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    for _ in range(20):
+        if u32.OpenClipboard(None):
+            try:
+                h = u32.GetClipboardData(13)  # CF_UNICODETEXT
+                if not h:
+                    return ""
+                ptr = k32.GlobalLock(h)
+                if not ptr:
+                    return ""
+                try:
+                    return ctypes.wstring_at(ptr)
+                finally:
+                    k32.GlobalUnlock(h)
+            finally:
+                u32.CloseClipboard()
+        time.sleep(0.05)
+    return ""
+
+
 async def main():
     daemon = mod.SymbiontHostDaemon()
     daemon.set_ring0_c6_disable = lambda _: None
@@ -98,7 +126,7 @@ async def main():
         w1.close()
         _got_clip = ""
         for _ in range(30):
-            _cr = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"], capture_output=True, text=True, encoding="utf-8", timeout=10)
+            import types as _types; _cr = _types.SimpleNamespace(stdout=_win_get_clipboard(), returncode=0)
             if _cr.returncode == 0 and _cr.stdout.strip() == _h2g_txt:
                 _got_clip = _cr.stdout.strip(); break
             await asyncio.sleep(0.1)

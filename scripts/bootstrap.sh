@@ -176,7 +176,7 @@ pacstrap -K "$TARGET" \
     efibootmgr mkinitcpio sudo zsh git curl msr-tools ntfs-3g pciutils \
     python rust clang wayland wayland-protocols libxkbcommon libdrm \
     desktop-file-utils gtk-update-icon-cache kdialog libnotify \
-    inotify-tools duperemove rsync rclone psmisc ffmpeg sdparm nut \
+    inotify-tools sg3_utils smartmontools rsync rclone psmisc ffmpeg sdparm nut \
     networkmanager plasma-desktop sddm kwin dolphin \
     konsole systemsettings plasma-nm plasma-pa powerdevil \
     polkit-kde-agent zram-generator xdg-user-dirs \
@@ -312,6 +312,9 @@ echo "KWIN_DRM_USE_MODIFIERS=1" >> "${TARGET}/etc/environment"
 mkdir -p "${TARGET}/etc/udev/rules.d" "${TARGET}/etc/systemd/system/systemd-zram-setup@.service.d"
 printf '\133Service\135\nExecStartPre=-/bin/sh -c '\''echo "algo=zstd priority=1" > /sys/block/%%i/recomp_algorithm'\''\n' > "${TARGET}/etc/systemd/system/systemd-zram-setup@.service.d/recomp.conf"
 printf '\133zram0\135\nzram-size = 16384\ncompression-algorithm = lz4\nwriteback-device = %s-part4\nswap-priority = 32767\n\n\133zram1\135\nzram-size = 16384\ncompression-algorithm = lz4\nwriteback-device = %s-part4\nswap-priority = 32767\n' "${NVME0_BY_ID}" "${NVME1_BY_ID}" > "${TARGET}/etc/systemd/zram-generator.conf"
+cat << 'EOF' > "${TARGET}/etc/udev/rules.d/99-symbiont-zram.rules"
+ACTION=="add", KERNEL=="zram[23]", ATTR{disksize}=="0", ATTR{comp_algorithm}="lz4", ATTR{recomp_algorithm}="algo=zstd priority=1", ATTR{disksize}="10737418240", ATTR{queue/read_ahead_kb}="0"
+EOF
 
 echo "=== [6/7] ZFSBootMenu és Dupla Fallback EFI Telepítés ==="
 mkdir -p "${TARGET}/boot/efi/EFI/ZBM"

@@ -50,7 +50,7 @@ done
 NITRO_TRIM_FILE="${STATE_DIR}/last_trim_nitro"
 if (( $(days_since "$NITRO_TRIM_FILE") >= 7 )); then
     if ! pool_busy nitro; then
-        if zpool trim nitro 2>/dev/null; then
+        if zpool trim -w nitro 2>/dev/null; then
             echo "$NOW_EPOCH" > "$NITRO_TRIM_FILE"
             logger -t symbiont-zfs-maint "Heti zpool trim nitro elindítva."
         fi

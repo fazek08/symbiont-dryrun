@@ -23,7 +23,8 @@ systemctl stop symbiont-nvenc-watcher.service symbiont-tiering-gc.service symbio
 # 2. VM szabályos leállítása (qemu-launch.py: PREPARE_S4 -> HIBERNATE_NOW -> ZRAM snap -> zfs-sync)
 if systemctl is-active --quiet symbiont-vm.service 2>/dev/null; then
     timeout "$VM_STOP_TIMEOUT" systemctl stop symbiont-vm.service || true
-elif [[ -x /usr/local/bin/symbiont-zfs-sync.sh ]]; then
+fi
+if [[ -x /usr/local/bin/symbiont-zfs-sync.sh ]]; then
     timeout 45 /usr/local/bin/symbiont-zfs-sync.sh || true
 fi
 

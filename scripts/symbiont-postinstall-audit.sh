@@ -179,10 +179,17 @@ else
   fail "app.slice AllowedCPUs nem egyezik az elvárttal (8-13,24-29 vagy 0-13,16-29): ${ALLOWED}"
 fi
 
-if C6_VAL="$(read_val /sys/devices/system/cpu/cpu0/cpuidle/state3/disable)"; then
-  ok "Ring 0 C6 vezérlő elérhető (cpu0 state3/disable=${C6_VAL})"
+C6_NODE="/sys/devices/system/cpu/cpu0/cpuidle/state3/disable"
+for _st in /sys/devices/system/cpu/cpu0/cpuidle/state*; do
+  if [[ -r "${_st}/name" ]] && grep -qi "C6" "${_st}/name" 2>/dev/null; then
+    C6_NODE="${_st}/disable"
+    break
+  fi
+done
+if C6_VAL="$(read_val "$C6_NODE")"; then
+  ok "Ring 0 C6 vezérlő elérhető (${C6_NODE}=${C6_VAL})"
 else
-  warn "Ring 0 cpuidle state3/disable nem elérhető"
+  warn "Ring 0 cpuidle C6 vezérlő nem elérhető (${C6_NODE})"
 fi
 
 # 5. ZFS tároló, Special VDEV & SAS diszkek

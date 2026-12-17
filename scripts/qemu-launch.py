@@ -664,7 +664,7 @@ def main() -> int:
             if iot["id"] in IOTHREAD_CORES:
                 os.sched_setaffinity(iot["thread-id"], IOTHREAD_CORES[iot["id"]])
 
-        return run_lifecycle_loop(qemu, qmp_sock, qmp_buf, lambda: stop_requested)
+        return run_lifecycle_loop(qemu, qmp_sock, qmp_buf, lambda: stop_requested, virtiofsd_procs=vfs_procs)
     finally:
         if qmp_sock is not None:
             try:

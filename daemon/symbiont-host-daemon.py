@@ -84,6 +84,7 @@ def _escape_xdg_exec_arg(value: str) -> str:
 VRAM_PRESSURE_PCT = float(os.environ.get("SYMBIONT_VRAM_PRESSURE_PCT", "90.0"))
 VRAM_CHECK_INTERVAL_SEC = float(os.environ.get("SYMBIONT_VRAM_CHECK_INTERVAL_SEC", "4.0"))
 HEALTH_CHECK_INTERVAL_SEC = float(os.environ.get("SYMBIONT_HEALTH_CHECK_INTERVAL_SEC", "30.0"))
+HEALTH_CHECK_TIMEOUT_SEC = 12.0
 THERMAL_CPU_WARN_C = float(os.environ.get("SYMBIONT_THERMAL_CPU_WARN_C", "85.0"))
 THERMAL_HDD_WARN_C = float(os.environ.get("SYMBIONT_THERMAL_HDD_WARN_C", "55.0"))
 SPECIAL_VDEV_WARN_PCT = float(os.environ.get("SYMBIONT_SPECIAL_VDEV_WARN_PCT", "85.0"))
@@ -919,11 +920,23 @@ class SymbiontHostDaemon:
             if tool:
                 devs = [d.strip() for d in os.environ.get("SYMBIONT_SAS_DEVS", "").split(",") if d.strip()]
                 if not devs and Path("/dev/disk/by-id").is_dir():
-                    devs = [str(p) for p in sorted(Path("/dev/disk/by-id").glob("scsi-*")) if "-part" not in p.name][:16]
+                    seen_real: set[str] = set()
+                    for p in sorted(Path("/dev/disk/by-id").glob("scsi-*")):
+                        if "-part" in p.name:
+                            continue
+                        rp = os.path.realpath(str(p))
+                        if rp not in seen_real:
+                            seen_real.add(rp)
+                            devs.append(rp)
+                        if len(devs) >= 12:
+                            break
+                sas_deadline = time.monotonic() + 8.0
                 for dev in devs:
+                    if time.monotonic() >= sas_deadline:
+                        break
                     try:
                         cmd = [tool, "-p", "0x0d", dev] if tool.endswith("sg_logs") else [tool, "-A", dev]
-                        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2.0)
+                        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=1.0)
                         tc = SymbiontHostDaemon._parse_sas_temp_c(out)
                         if tc is not None and tc >= THERMAL_HDD_WARN_C:
                             issues.append(("thermal_hdd", "SAS HDD Hőriasztás", f"{Path(dev).name}: {tc:.1f}°C (>= {THERMAL_HDD_WARN_C:.0f}°C)"))
@@ -963,7 +976,14 @@ class SymbiontHostDaemon:
         # 6. ZFS + X99/SAS hő-watchdog (30s)
         if (now - self._last_health_check_ts) >= HEALTH_CHECK_INTERVAL_SEC:
             self._last_health_check_ts = now
-            for key, title, body in await asyncio.to_thread(self._sample_zfs_and_thermals):
+            try:
+                _issues = await asyncio.wait_for(
+                    asyncio.to_thread(self._sample_zfs_and_thermals),
+                    timeout=HEALTH_CHECK_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                _issues = []
+            for key, title, body in _issues:
                 self._emit_alert(key, title, body, urgency="critical")
 
     async def _wake_active_state(self, wakeup_delay: float = 0.0) -> None:

@@ -1205,3 +1205,44 @@ def _test_patch26_fixes():
     print("OK [7K] Patch 26 (dinamikus C6 state, determinisztikus NTFS serial, Q:\\Temp prioritás) zöld!")
 
 _test_patch26_fixes()
+# 7L. Patch 27 teszt: qemu-launch virtiofsd_watchdog bekötés, SAS realpath dedup, watchdog wait_for védelem, audit dinamikus C6
+async def _test_patch27_fixes():
+    import importlib.util as _ilu, os as _os, pathlib as _pl, re as _re, tempfile as _tf, time as _time
+
+    # 1) qemu-launch.py: virtiofsd_procs= átadva a hívási oldalon is (nem csak default paraméter)
+    _ql_src = _pl.Path("scripts/qemu-launch.py").read_text(encoding="utf-8")
+    assert "virtiofsd_procs=" in _ql_src, "qemu-launch.py nem tartalmazza a virtiofsd_procs= hívást!"
+    _non_def_hits = [ln for ln in _ql_src.splitlines() if "virtiofsd_procs=" in ln and "virtiofsd_procs=None" not in ln]
+    assert len(_non_def_hits) >= 1, "virtiofsd_procs nincs átadva a fő ciklus hívásakor!"
+
+    # 2) daemon: _run_watchdogs_tick nem akadhat el lassú _sample_zfs_and_thermals miatt (wait_for timeout)
+    _spec_d = _ilu.spec_from_file_location("dm_p27", str(_pl.Path("daemon/symbiont-host-daemon.py")))
+    _dm = _ilu.module_from_spec(_spec_d); _spec_d.loader.exec_module(_dm)
+    _d_src = _pl.Path("daemon/symbiont-host-daemon.py").read_text(encoding="utf-8")
+    assert "realpath" in _d_src, "SAS /dev/disk/by-id realpath deduplikáció hiányzik!"
+    assert "asyncio.wait_for(" in _d_src and "_sample_zfs_and_thermals" in _d_src, "wait_for védelem hiányzik a health checkről!"
+
+    _d = _dm.SymbiontHostDaemon()
+    _d._last_health_check_ts = 0.0
+    _d._poll_kmsg_xid_lines = lambda: []
+    async def _noop_vram(): pass
+    _d._check_vram_pressure = _noop_vram
+    _d._sample_zfs_and_thermals = staticmethod(lambda: (_time.sleep(0.5), [])[1])
+    _orig_ht = getattr(_dm, "HEALTH_CHECK_TIMEOUT_SEC", 12.0)
+    _dm.HEALTH_CHECK_TIMEOUT_SEC = 0.05
+    try:
+        _t0 = _time.monotonic()
+        await _d._run_watchdogs_tick()
+        assert (_time.monotonic() - _t0) < 0.4, "_run_watchdogs_tick nem szakította meg a lassú health checket!"
+    finally:
+        _dm.HEALTH_CHECK_TIMEOUT_SEC = _orig_ht
+
+    # 3) symbiont-postinstall-audit.sh: dinamikus C6 keresés (nem csak state3)
+    _aud = _pl.Path("scripts/symbiont-postinstall-audit.sh")
+    if _aud.is_file():
+        _atxt = _aud.read_text(encoding="utf-8")
+        assert "/cpuidle/state*" in _atxt and "C6" in _atxt, "symbiont-postinstall-audit.sh még hardkódolt state3-at használ!"
+
+    print("OK [7L] Patch 27 (virtiofsd_procs hívás, SAS realpath dedup, watchdog wait_for, audit dinamikus C6) zöld!")
+
+asyncio.run(_test_patch27_fixes())

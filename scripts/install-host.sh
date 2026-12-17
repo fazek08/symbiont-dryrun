@@ -28,6 +28,9 @@ SKIP_VIEWER=0
 WIN_ISO=""
 GH_CMD=""
 GH_DISK=""
+GH_VM=""
+FETCH_DEPS=0
+SETUP_UPS=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,6 +39,9 @@ while [[ $# -gt 0 ]]; do
         --win-iso)         WIN_ISO="${2:?Hiányzó érték a --win-iso kapcsolóhoz}"; shift 2 ;;
         --gh-cmd)          GH_CMD="${2:?Hiányzó érték a --gh-cmd kapcsolóhoz}"; shift 2 ;;
         --gh-disk)         GH_DISK="${2:?Hiányzó érték a --gh-disk kapcsolóhoz}"; shift 2 ;;
+        --gh-vm)           GH_VM="${2:?Hiányzó érték a --gh-vm kapcsolóhoz}"; shift 2 ;;
+        --fetch-deps)      FETCH_DEPS=1; shift ;;
+        --setup-ups)       SETUP_UPS=1; shift ;;
         -h|--help)
             cat << 'USAGE'
 Használat: sudo ./scripts/install-host.sh [opciók]
@@ -44,6 +50,9 @@ Használat: sudo ./scripts/install-host.sh [opciók]
   --win-iso <útvonal>  Preflight után azonnal elindítja a zero-touch Windows telepítést és a VM-et
   --gh-cmd <parancs>   Továbbadva a guesthouse-import.sh-nak
   --gh-disk <útvonal>  Továbbadva a guesthouse-import.sh-nak
+  --gh-vm <név>        Guesthouse v0.21 VM név flag-importhoz (guesthouse-import.sh)
+  --fetch-deps         VirtIO-Win, WinFsp és SymbiontGuestCore.exe automatikus letöltése/fordítása
+  --setup-ups          NUT standalone + usbhid-ups (MGE/Eaton) automatikus konfigurálása
 USAGE
             exit 0
             ;;
@@ -78,6 +87,29 @@ else
     run_as_user cargo build --release -p guesthouse-daemon --features nvidia --manifest-path "${GH_SRC_DIR}/Cargo.toml"
     install -m 0755 "${GH_SRC_DIR}/target/release/guesthouse-daemon" /usr/local/bin/guesthouse-daemon
     echo "[OK] /usr/local/bin/guesthouse-daemon telepítve."
+fi
+# Guesthouse patchelt QEMU automatikus felderítése és symlinkelése (/usr/local/bin)
+if [[ ! -x /usr/local/bin/qemu-system-x86_64 ]]; then
+    for _qcand in \
+        "${SYMB_HOME}/.local/lib/guesthouse/current/qemu/build/qemu-system-x86_64" \
+        "${GH_SRC_DIR}/qemu/build/qemu-system-x86_64"; do
+        if [[ -x "$_qcand" ]]; then
+            ln -sf "$_qcand" /usr/local/bin/qemu-system-x86_64
+            echo "[OK] Guesthouse QEMU symlinkelve: /usr/local/bin/qemu-system-x86_64 -> ${_qcand}"
+            break
+        fi
+    done
+fi
+if [[ ! -x /usr/local/bin/guesthouse-vm ]]; then
+    for _vcand in \
+        "${SYMB_HOME}/.local/bin/guesthouse-vm" \
+        "${SYMB_HOME}/.local/lib/guesthouse/current/guesthouse-vm"; do
+        if [[ -x "$_vcand" ]]; then
+            ln -sf "$_vcand" /usr/local/bin/guesthouse-vm
+            echo "[OK] guesthouse-vm symlinkelve: /usr/local/bin/guesthouse-vm -> ${_vcand}"
+            break
+        fi
+    done
 fi
 
 # ------------------------------------------------------------------------------
@@ -188,10 +220,13 @@ echo -e "\n=== [5/6] Pre-Flight Hardver és Rendszer Audit ==="
 # ------------------------------------------------------------------------------
 echo -e "\n=== [6/6] Következő Lépés / Zero-Touch Windows Telepítés ==="
 # ------------------------------------------------------------------------------
-if [[ -n "$WIN_ISO" ]]; then
-    IMPORT_ARGS=(--iso "$WIN_ISO")
+if [[ -n "$WIN_ISO" || -n "$GH_VM" ]]; then
+    IMPORT_ARGS=()
+    [[ -n "$WIN_ISO" ]] && IMPORT_ARGS+=(--iso "$WIN_ISO")
     [[ -n "$GH_CMD" ]] && IMPORT_ARGS+=(--gh-cmd "$GH_CMD")
     [[ -n "$GH_DISK" ]] && IMPORT_ARGS+=(--gh-disk "$GH_DISK")
+    [[ -n "$GH_VM" ]] && IMPORT_ARGS+=(--gh-vm "$GH_VM")
+    [[ "$FETCH_DEPS" -eq 1 ]] && IMPORT_ARGS+=(--fetch-deps)
     /usr/local/bin/guesthouse-import.sh "${IMPORT_ARGS[@]}"
     systemctl enable --now symbiont-vm.service
     echo "[OK] symbiont-vm.service elindítva! Nyisd meg az asztalt: symbiont-wayland-viewer --desktop"

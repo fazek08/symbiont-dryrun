@@ -28,6 +28,7 @@ WIN_ISO=""
 GH_CMD=""
 GH_DISK=""
 GH_VM=""
+FETCH_DEPS=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -35,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --gh-cmd)  GH_CMD="${2:?Hiányzó érték a --gh-cmd kapcsolóhoz}"; shift 2 ;;
         --gh-disk) GH_DISK="${2:?Hiányzó érték a --gh-disk kapcsolóhoz}"; shift 2 ;;
         --gh-vm) GH_VM="${2:?Hiányzó érték a --gh-vm kapcsolóhoz}"; shift 2 ;;
+        --fetch-deps) FETCH_DEPS=1; shift ;;
         *) echo "Ismeretlen kapcsoló: $1" >&2; exit 1 ;;
     esac
 done
@@ -69,7 +71,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_GUEST_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd)/guest"
 
 shopt -s nullglob
-for search_dir in "$SCRIPT_DIR" "$REPO_GUEST_DIR" "."; do
+GH_USER_HOME=""
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    GH_USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+fi
+for search_dir in "$SCRIPT_DIR" "$REPO_GUEST_DIR" "${REPO_GUEST_DIR}/publish" \
+    "${GH_USER_HOME}/guesthouse" "${GH_USER_HOME}/.local/lib/guesthouse/current" "."; do
     [[ -d "$search_dir" ]] || continue
     for artifact in \
         autounattend.xml \
@@ -91,6 +98,29 @@ for search_dir in "$SCRIPT_DIR" "$REPO_GUEST_DIR" "."; do
     fi
 done
 shopt -u nullglob
+
+# AUTO_FETCH_GUEST_DEPS: opcionális zero-touch artifact letöltés & SymbiontGuestCore.exe cross-compile
+if [[ "$FETCH_DEPS" -eq 1 ]]; then
+    if [[ ! -f "${SETUP_STAGE}/SymbiontGuestCore.exe" && -f "${REPO_GUEST_DIR}/SymbiontGuestCore.csproj" ]] && command -v dotnet >/dev/null 2>&1; then
+        echo "=== SymbiontGuestCore.exe automatikus fordítása (Linux -> win-x64) ==="
+        dotnet publish "${REPO_GUEST_DIR}/SymbiontGuestCore.csproj" -c Release -r win-x64 --self-contained true -o "${REPO_GUEST_DIR}/publish"
+        [[ -f "${REPO_GUEST_DIR}/publish/SymbiontGuestCore.exe" ]] && cp -f "${REPO_GUEST_DIR}/publish/SymbiontGuestCore.exe" "${SETUP_STAGE}/"
+    fi
+    if [[ ! -f "${SETUP_STAGE}/virtio-win-gt-x64.msi" ]] && command -v curl >/dev/null 2>&1; then
+        echo "=== virtio-win-gt-x64.msi letöltése (Fedora stable) ==="
+        curl -fL --retry 3 -o "${SETUP_STAGE}/virtio-win-gt-x64.msi" \
+            "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-gt-x64.msi"
+    fi
+    if ! compgen -G "${SETUP_STAGE}/winfsp-*.msi" >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+        echo "=== Legfrissebb WinFsp MSI letöltése (GitHub Releases) ==="
+        WINFSP_URL="$(curl -fsSL https://api.github.com/repos/winfsp/winfsp/releases/latest | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d.get("assets",[]) if a["name"].endswith(".msi")), ""))' || true)"
+        if [[ -n "$WINFSP_URL" ]]; then
+            curl -fL --retry 3 -o "${SETUP_STAGE}/$(basename "$WINFSP_URL")" "$WINFSP_URL"
+        else
+            echo "[WARN] WinFsp MSI URL nem kérdezhető le — másold be kézzel a ${SETUP_STAGE}/ mappába." >&2
+        fi
+    fi
+fi
 
 if command -v mkisofs >/dev/null 2>&1; then
     mkisofs -quiet -J -R -V "SYMB_SETUP" -o "$SETUP_ISO" "$SETUP_STAGE"
